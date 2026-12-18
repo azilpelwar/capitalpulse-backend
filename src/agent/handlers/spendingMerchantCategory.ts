@@ -1,0 +1,96 @@
+/**
+ * PUT /spending/merchant-category {merchant, category} -> {updated}
+ *
+ * Saves a per-user override (merchant_categories) and re-labels that user's
+ * card rows for the same normalized merchant (category_source = 'user').
+ * Every statement is scoped by the authorizer userId.
+ */
+import type { APIGatewayProxyEvent, APIGatewayProxyResult } from 'aws-lambda';
+import { z } from 'zod';
+import { getAgentPool } from '../db.js';
+import { normalizeMerchantKey, SPENDING_CATEGORIES } from '../spending/categories.js';
+import { withTransaction, type SpendingDb, type SpendingPool } from '../spending/db.js';
+import { corsHeaders, errorBody, INTERNAL_MESSAGE, json, parseJsonBody } from '../spending/http.js';
+import { getAuthorizerUserId } from './auth.js';
+
+const CORS = corsHeaders('PUT,OPTIONS');
+
+const BodySchema = z
+  .object({
+    merchant: z.string().trim().min(1).max(200),
+    category: z.enum(SPENDING_CATEGORIES),
+  })
+  .strict();
+
+/** Apply an override for one user. Returns how many rows changed. */
+export async function setMerchantCategory(
+  pool: SpendingPool,
+  userId: string,
+  merchant: string,
+  category: string,
+): Promise<number | null> {
+  const key = normalizeMerchantKey(merchant);
+  if (!key) return null;
+  return withTransaction(pool, async (db: SpendingDb) => {
+    await db.query(
+      `INSERT INTO merchant_categories (user_id, merchant_key, category, updated_at)
+       VALUES ($1, $2, $3, now())
+       ON CONFLICT (user_id, merchant_key)
+       DO UPDATE SET category = EXCLUDED.category, updated_at = now()`,
+      [userId, key, category],
+    );
+    const candidates = await db.query(
+      `SELECT id, COALESCE(merchant_name, description, '') AS merchant
+         FROM bank_transactions
+        WHERE user_id = $1
+          AND source = 'plaid'
+          AND spend_kind IN ('purchase', 'refund')`,
+      [userId],
+    );
+    const ids = (candidates.rows as Array<{ id: string; merchant: string }>)
+      .filter((r) => normalizeMerchantKey(r.merchant) === key)
+      .map((r) => String(r.id));
+    if (ids.length === 0) return 0;
+    const updated = await db.query(
+      `UPDATE bank_transactions
+          SET category = $3, category_source = 'user', updated_at = CURRENT_TIMESTAMP
+        WHERE user_id = $1 AND id = ANY($2::text[])
+        RETURNING id`,
+      [userId, ids, category],
+    );
+    return updated.rows.length;
+  });
+}
+
+export async function handleMerchantCategory(
+  event: APIGatewayProxyEvent,
+  deps: { pool?: SpendingPool } = {},
+): Promise<APIGatewayProxyResult> {
+  if (event.httpMethod === 'OPTIONS') return { statusCode: 204, headers: CORS, body: '' };
+  const userId = getAuthorizerUserId(event);
+  if (!userId) return json(CORS, 401, errorBody(event, 'UNAUTHORIZED', 'Unauthorized'));
+  if (event.httpMethod !== 'PUT') {
+    return json(CORS, 400, errorBody(event, 'INVALID_INPUT', 'Unsupported request'));
+  }
+  const parsed = BodySchema.safeParse(parseJsonBody(event));
+  if (!parsed.success) {
+    return json(CORS, 400, errorBody(event, 'INVALID_INPUT', 'Expected {merchant, category}'));
+  }
+  try {
+    const updated = await setMerchantCategory(
+      deps.pool ?? getAgentPool(),
+      userId,
+      parsed.data.merchant,
+      parsed.data.category,
+    );
+    if (updated === null) {
+      return json(CORS, 400, errorBody(event, 'INVALID_INPUT', 'Merchant name has no letters'));
+    }
+    return json(CORS, 200, { updated });
+  } catch (error) {
+    console.error('merchant category update failed', { requestId: event.requestContext?.requestId, name: (error as Error)?.name });
+    return json(CORS, 500, errorBody(event, 'INTERNAL', INTERNAL_MESSAGE));
+  }
+}
+
+export const handler = (event: APIGatewayProxyEvent) => handleMerchantCategory(event);

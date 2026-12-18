@@ -119,6 +119,14 @@ PLAID_ENV=sandbox
 PLAID_REDIRECT_URI=http://localhost:3000/broker/plaid/callback
 ```
 
+### Card spending (docs/SPENDING.md)
+
+```bash
+# Public GET /spending/widget (X-Widget-Token auth, no Clerk authorizer).
+# Off by default: every request gets 404. Owner approval needed to set 'true'.
+SPENDING_WIDGET_ENABLED=false
+```
+
 ### Gmail OAuth Integration
 
 ```bash

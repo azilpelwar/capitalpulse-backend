@@ -620,6 +620,135 @@ functions:
     environment:
       FUNCTION_NAME: chart
 
+  # Card spending (docs/SPENDING.md). TypeScript → dist/.
+  spendingSummary:
+    handler: dist/handlers/spendingSummary.handler
+    timeout: 30
+    events:
+      - http:
+          path: /spending/summary
+          method: get
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+    environment:
+      FUNCTION_NAME: spending-summary
+
+  spendingMerchantCategory:
+    handler: dist/handlers/spendingMerchantCategory.handler
+    timeout: 30
+    events:
+      - http:
+          path: /spending/merchant-category
+          method: put
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+    environment:
+      FUNCTION_NAME: spending-merchant-category
+
+  spendingWidgetTokens:
+    handler: dist/handlers/widgetTokens.handler
+    timeout: 30
+    events:
+      - http:
+          path: /spending/widget-tokens
+          method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /spending/widget-tokens
+          method: get
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /spending/widget-tokens/{id}
+          method: delete
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+    environment:
+      FUNCTION_NAME: spending-widget-tokens
+
+  # Home-screen widget feed. INTENTIONAL, FLAGGED EXCEPTION to the
+  # clerkAuthorizer rule: no authorizer, authenticated by a hashed, revocable
+  # X-Widget-Token. Returns 404 for everything unless SPENDING_WIDGET_ENABLED
+  # is 'true'. Turning it on needs owner approval (docs/SPENDING.md).
+  spendingWidget:
+    handler: dist/handlers/spendingWidget.handler
+    timeout: 30
+    events:
+      - http:
+          path: /spending/widget
+          method: get
+          # No authorizer - X-Widget-Token checked in the handler (flagged)
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - X-Widget-Token
+            allowCredentials: false
+    environment:
+      FUNCTION_NAME: spending-widget
+      SPENDING_WIDGET_ENABLED: ${env:SPENDING_WIDGET_ENABLED, 'false'}
+
+  # Plaid Transactions sync every 2 hours.
+  # Schedule disabled by default; enable after migration 007 is applied.
+  spendingSync:
+    handler: dist/handlers/spendingSync.handler
+    timeout: 300
+    events:
+      - schedule:
+          rate: rate(2 hours)
+          enabled: false
+    environment:
+      FUNCTION_NAME: spending-sync
+      PLAID_CLIENT_ID: ${env:PLAID_CLIENT_ID}
+      PLAID_SECRET: ${env:PLAID_SECRET}
+      PLAID_ENV: ${env:PLAID_ENV}
+
   # Email Transaction Parser for Bank Transactions
   emailTransactionParser:
     handler: src/functions/email-transaction-parser/index.handler

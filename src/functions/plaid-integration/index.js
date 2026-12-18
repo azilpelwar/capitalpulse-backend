@@ -1,3 +1,4 @@
+const path = require('path');
 const { requestSummary } = require('../../shared/request-log');
 const { Configuration, PlaidApi, PlaidEnvironments } = require('plaid');
 const { getPool } = require('../../database/connection');
@@ -70,10 +71,19 @@ exports.handler = async (event) => {
     
     switch (action) {
       case 'create_link_token':
+        if (body.purpose === 'spending') {
+          return await createSpendingLinkToken(userId);
+        }
         return await createLinkToken(userId);
         
       case 'exchange_token':
+        if (body.purpose === 'spending') {
+          return await exchangeSpendingPublicToken(userId, body.public_token);
+        }
         return await exchangePublicToken(userId, body.public_token);
+        
+      case 'sync_transactions':
+        return await syncSpendingTransactions(userId);
         
       case 'sync_holdings':
         return await syncHoldings(userId, body.item_id);
@@ -343,8 +353,9 @@ async function syncAllHoldings(userId) {
     let totalHoldingsSynced = 0;
     const syncResults = [];
     
-    // Sync each item
+    // Sync each item (card-spending items have no investments product)
     for (const item of items) {
+      if (!hasInvestmentsProduct(item)) continue;
       const accounts = await PlaidAccounts.findByItemId(client, item.id);
       const syncResult = await syncHoldingsForItem(item.access_token, item.id, accounts, client);
       totalAccounts += accounts.length;
@@ -457,6 +468,16 @@ async function disconnectInstitution(userId, itemId) {
       );
     }
     
+    // Card-spending items: hide their cards from the spending summary.
+    if (Array.isArray(item.products) && item.products.includes('transactions')) {
+      await client.query(
+        `UPDATE bank_accounts SET is_active = false, updated_at = CURRENT_TIMESTAMP
+          WHERE user_id = $1 AND source = 'plaid'
+            AND source_metadata->>'plaidItemId' = $2::text`,
+        [userId, String(item.id)]
+      );
+    }
+
     // Delete accounts
     await client.query('DELETE FROM plaid_accounts WHERE plaid_item_id = $1', [itemId]);
     
@@ -515,6 +536,132 @@ async function getAccountsForItem(userId, itemId) {
     throw error;
   } finally {
     client.release();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Card spending (purpose: 'spending'). Holdings behaviour above is unchanged
+// when `purpose` is absent. Sync logic lives in TypeScript
+// (src/agent/spending, compiled to dist/spending by `yarn build`).
+// ---------------------------------------------------------------------------
+
+/** Items created before migration 007 have products NULL = investments. */
+function hasInvestmentsProduct(item) {
+  return !Array.isArray(item.products) || item.products.includes('investments');
+}
+
+/** Compiled TS entry points; loaded lazily so holdings paths never need dist/. */
+function loadSpendingModule() {
+  return require(path.join(__dirname, '..', '..', '..', 'dist', 'spending', 'plaidRouter.js'));
+}
+
+/** Wrap the SDK client in the one-call shape plaidSync expects. */
+function spendingSyncClient() {
+  return {
+    transactionsSync: async (request) => {
+      const res = await plaidClient.transactionsSync(request);
+      return { data: res.data };
+    },
+  };
+}
+
+async function createSpendingLinkToken(userId) {
+  try {
+    const createTokenResponse = await plaidClient.linkTokenCreate({
+      user: { client_user_id: userId.toString() },
+      client_name: 'Portfolio AI',
+      products: ['transactions'],
+      transactions: { days_requested: 90 },
+      account_filters: { credit: { account_subtypes: ['credit card'] } },
+      country_codes: ['CA', 'US'],
+      language: 'en',
+      redirect_uri: process.env.PLAID_REDIRECT_URI,
+    });
+    return response(200, {
+      link_token: createTokenResponse.data.link_token,
+      expiration: createTokenResponse.data.expiration,
+    });
+  } catch (error) {
+    console.error('Create spending link token error:', {
+      status: error.response?.status,
+      plaidError: error.response?.data?.error_code,
+    });
+    return response(502, { error: 'Could not start the bank connection. Please try again.' });
+  }
+}
+
+async function exchangeSpendingPublicToken(userId, publicToken) {
+  if (!publicToken || typeof publicToken !== 'string') {
+    return response(400, { success: false, message: 'public_token is required' });
+  }
+
+  let plaidItem;
+  let institutionName;
+  try {
+    const exchangeResponse = await plaidClient.itemPublicTokenExchange({
+      public_token: publicToken,
+    });
+    const accessToken = exchangeResponse.data.access_token;
+    const itemId = exchangeResponse.data.item_id;
+
+    const itemResponse = await plaidClient.itemGet({ access_token: accessToken });
+    const institutionId = itemResponse.data.item.institution_id;
+    institutionName = 'Card issuer';
+    if (institutionId) {
+      const instResponse = await plaidClient.institutionsGetById({
+        institution_id: institutionId,
+        country_codes: ['CA', 'US'],
+      });
+      institutionName = instResponse.data.institution.name;
+    }
+
+    const inserted = await getPool().query(
+      `INSERT INTO plaid_items
+         (user_id, plaid_item_id, institution_name, institution_id, access_token, status, products)
+       VALUES ($1, $2, $3, $4, $5, 'active', ARRAY['transactions']::text[])
+       RETURNING id`,
+      [userId, itemId, institutionName, institutionId || null, accessToken]
+    );
+    plaidItem = inserted.rows[0];
+  } catch (error) {
+    console.error('Exchange spending token error:', {
+      status: error.response?.status,
+      plaidError: error.response?.data?.error_code,
+    });
+    return response(500, { success: false, message: 'Could not connect the card. Please try again.' });
+  }
+
+  // Initial transactions sync: awaited, but a failure never fails the exchange.
+  // Plaid often has no transactions ready seconds after Link; the scheduled
+  // sync or `sync_transactions` picks them up later.
+  try {
+    await loadSpendingModule().initialSyncForItem(getPool(), userId, plaidItem.id, spendingSyncClient());
+  } catch (syncError) {
+    console.error('Initial spending sync failed (connection kept):', {
+      itemId: plaidItem.id,
+      plaidError: syncError.response?.data?.error_code,
+    });
+  }
+
+  return response(200, {
+    success: true,
+    item_id: plaidItem.id,
+    institution: institutionName,
+    message: `Connected to ${institutionName}`,
+  });
+}
+
+async function syncSpendingTransactions(userId) {
+  try {
+    const result = await loadSpendingModule().syncTransactionsForUser(getPool(), userId, spendingSyncClient());
+    return response(200, {
+      added: result.added,
+      modified: result.modified,
+      removed: result.removed,
+    });
+  } catch (error) {
+    console.error('Spending sync error:', { name: error?.name });
+    return response(500, { error: 'Internal server error' });
   }
 }
 

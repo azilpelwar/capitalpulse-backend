@@ -8,7 +8,7 @@ applied on the live database).
 
 ## Upcoming (not in this list yet)
 
-- Later agent migrations continue after `006_`.
+- Later migrations continue after `007_`.
 
 Ankur fills the **Date applied to dev** column when a migration is applied to the
 dev database. CI uses this table as the sole ordered source of files to apply
@@ -26,6 +26,7 @@ Postgres container only — never against a real database).
 | 4 | `004_sector_override_check.sql` | 004 | 2026-10-28 |
 | 5 | `005_pgvector_search.sql` | 005 | 2026-10-28 |
 | 6 | `006_user_memories.sql` | 006 | 2026-10-28 |
+| 7 | `007_card_spending.sql` | 007 | |
 <!-- migration-apply-order:end -->
 
 pgvector 0.8.0 installed on the dev Postgres (PG 15, EC2) on 2026-10-28; created by the `postgres` superuser, so migration 005's `CREATE EXTENSION IF NOT EXISTS vector` is a no-op for `portfolio_user`.
