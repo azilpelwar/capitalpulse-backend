@@ -13,7 +13,6 @@ import {
   type PlaidSyncPage,
   type PlaidTransaction,
 } from '../../../src/agent/spending/plaidSync';
-import { syncCardAlertEmails } from '../../../src/agent/spending/emailSync';
 import {
   asDb,
   closeSpendingDb,
@@ -210,27 +209,6 @@ describe('mapPlaidTransaction', () => {
     await syncPlaidItem(db, mockClient({ k1: page({ modified: [txn('u1', 12)], next_cursor: 'k2' }) }), again!);
     const r = await c.query(`SELECT category, category_source, amount::float8 AS amount FROM bank_transactions WHERE external_id = 'u1'`);
     expect(r.rows[0]).toEqual({ category: 'home', category_source: 'user', amount: 12 });
-  });
-
-  it('marks earlier email rows duplicate once Plaid has them', async () => {
-    const db = asDb(c);
-    const date = daysAgo(2);
-    await syncCardAlertEmails(db, SPEND_USER.A, [
-      {
-        id: 'gmail-msg-1',
-        from: 'alerts@rbc.com',
-        subject: 'You made a purchase.',
-        body: `Account: ************1111\nPurchase Amount: $10.00\nTransaction Date: ${date}\nTransaction Description: EXAMPLE GROCER`,
-      },
-    ]);
-    let dup = await c.query(`SELECT is_duplicate FROM bank_transactions WHERE source = 'email' AND user_id = $1`, [SPEND_USER.A]);
-    expect(dup.rows[0]).toEqual({ is_duplicate: false });
-
-    await insertPlaidItem(c, SPEND_USER.A, 'item-spend-a3');
-    const [item] = await loadTransactionItems(db, SPEND_USER.A);
-    await syncPlaidItem(db, mockClient({ '': page({ added: [txn('p1', 10, { date: daysAgo(1), authorized_date: null })], next_cursor: 'x' }) }), item!);
-    dup = await c.query(`SELECT is_duplicate FROM bank_transactions WHERE source = 'email' AND user_id = $1`, [SPEND_USER.A]);
-    expect(dup.rows[0]).toEqual({ is_duplicate: true });
   });
 
   it('one failing item does not stop the others and records the error', async () => {

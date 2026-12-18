@@ -125,10 +125,6 @@ PLAID_REDIRECT_URI=http://localhost:3000/broker/plaid/callback
 # Public GET /spending/widget (X-Widget-Token auth, no Clerk authorizer).
 # Off by default: every request gets 404. Owner approval needed to set 'true'.
 SPENDING_WIDGET_ENABLED=false
-
-# Scheduled sync also reads RBC / MBNA card-alert emails from existing Gmail
-# connections. Off by default.
-SPENDING_EMAIL_SYNC_ENABLED=false
 ```
 
 ### Gmail OAuth Integration

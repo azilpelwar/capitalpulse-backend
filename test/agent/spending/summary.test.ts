@@ -84,7 +84,7 @@ describe('buildSpendingSummary', () => {
     const rows = [
       row({ date: '2026-12-10', amount: 50 }),
       row({ date: '2026-12-11', amount: -20 }), // refund
-      row({ date: '2026-12-10', amount: 50, source: 'email', isDuplicate: true }),
+      row({ date: '2026-12-10', amount: 50, isDuplicate: true }),
       row({ date: '2026-12-12', amount: -500, kind: 'payment', category: 'other' }),
       row({ date: '2026-12-12', amount: 300, kind: 'other', category: 'other' }),
       row({ date: '2026-12-12', amount: 7, kind: null }),
@@ -156,10 +156,10 @@ describe('buildSpendingSummary', () => {
     for (let i = 0; i < 25; i += 1) {
       rows.push(row({ date: addDays('2026-12-14', -i), amount: i + 1 }));
     }
-    rows.push(row({ date: '2026-12-14', amount: 3, pending: true, source: 'email', merchant: 'EXAMPLE CAFE', category: 'dining' }));
+    rows.push(row({ date: '2026-12-14', amount: 3, pending: true, merchant: 'EXAMPLE CAFE', category: 'dining' }));
     const s = buildSpendingSummary(rows, [CARD_A], SOURCES, NOW, TZ);
     expect(s.recent).toHaveLength(20);
-    expect(s.recent[0]).toMatchObject({ merchant: 'EXAMPLE CAFE', pending: true, source: 'email', category: 'dining', cardLabel: 'RBC ••1111' });
+    expect(s.recent[0]).toMatchObject({ merchant: 'EXAMPLE CAFE', pending: true, source: 'plaid', category: 'dining', cardLabel: 'RBC ••1111' });
     const dates = s.recent.map((r) => r.date);
     expect([...dates].sort().reverse()).toEqual(dates);
   });

@@ -734,7 +734,7 @@ functions:
       FUNCTION_NAME: spending-widget
       SPENDING_WIDGET_ENABLED: ${env:SPENDING_WIDGET_ENABLED, 'false'}
 
-  # Plaid transactions (+ card alert emails when flagged) every 2 hours.
+  # Plaid Transactions sync every 2 hours.
   # Schedule disabled by default; enable after migration 007 is applied.
   spendingSync:
     handler: dist/handlers/spendingSync.handler
@@ -748,7 +748,6 @@ functions:
       PLAID_CLIENT_ID: ${env:PLAID_CLIENT_ID}
       PLAID_SECRET: ${env:PLAID_SECRET}
       PLAID_ENV: ${env:PLAID_ENV}
-      SPENDING_EMAIL_SYNC_ENABLED: ${env:SPENDING_EMAIL_SYNC_ENABLED, 'false'}
 
   # Email Transaction Parser for Bank Transactions
   emailTransactionParser:

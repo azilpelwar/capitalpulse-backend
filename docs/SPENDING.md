@@ -10,26 +10,26 @@ Code: `src/agent/spending/` (logic), `src/agent/handlers/spending*.ts` and
 
 ## Data flow
 
+Plaid Transactions is the only source of card spend. Gmail card-alert parsing
+was dropped (Dec 2026): Plaid covers every card, so there is no second source
+and nothing to dedupe.
+
 ```
-Plaid Link (purpose 'spending')            Gmail (existing connections only)
-  products ['transactions'], credit cards    from:(rbc.com OR mbna.ca) newer_than:7d
-        │                                     includeSpamTrash, flag-gated
-        ▼                                            │
-  plaid_items (products, transactions_cursor)        ▼
-        │  /transactions/sync, cursor loop    emailParsers.ts (deterministic,
-        ▼                                      sender allow-list, never an LLM)
-  bank_accounts  (plaid_account_id, last4 = mask)    │
-  bank_transactions source='plaid'                   ▼
-        external_id = transaction_id          bank_accounts per institution+last4
-        pending, merchant_name, spend_kind    bank_transactions source='email'
-        category, category_source                   external_id = Gmail message id
-        │                                            │
-        └────────────── dedupe.ts ───────────────────┘
-          email row = duplicate when a Plaid row has the same card last4,
-          direction and amount within ±3 days (one-to-one). Plaid wins.
-                              │
-                              ▼
-            summary.ts → GET /spending/summary, GET /spending/widget
+Plaid Link (purpose 'spending')
+  products ['transactions'], credit cards
+        │
+        ▼
+  plaid_items (products, transactions_cursor)
+        │  /transactions/sync, cursor loop
+        ▼
+  bank_accounts  (plaid_account_id, last4 = mask)
+  bank_transactions source='plaid'
+        external_id = transaction_id
+        pending, merchant_name, spend_kind
+        category, category_source
+        │
+        ▼
+  summary.ts → GET /spending/summary, GET /spending/widget
 ```
 
 - **Sign.** Plaid amount > 0 is money out of the card (spend), < 0 is money in.
@@ -93,30 +93,10 @@ Turning it on is the owner's decision.
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `SPENDING_WIDGET_ENABLED` | `'false'` | `'true'` enables `GET /spending/widget` |
-| `SPENDING_EMAIL_SYNC_ENABLED` | `'false'` | `'true'` makes `spendingSync` read card-alert emails |
 | `PLAID_CLIENT_ID` / `PLAID_SECRET` / `PLAID_ENV` | existing | Also passed to `spendingSync` |
 
 The `spendingSync` schedule (`rate(2 hours)`) is `enabled: false` in
 `serverless.yml`.
-
-`GMAIL_OAUTH_ENABLED` is unchanged: new Gmail connections stay paused. Email
-sync only reads mailboxes that are already connected.
-
-## Email alerts
-
-- Senders: only addresses whose domain is `rbc.com` or `mbna.ca` (or a
-  subdomain). This is a filter, not authentication — a From header can be
-  forged — so parsed rows are display-only spend data.
-- RBC: subjects "You made a purchase." (purchase), "You received a credit."
-  (refund), "Payment Made" (payment, excluded from spend). Fields
-  `Account: ****1111`, `Purchase Amount` / `Credit Amount`, `Transaction Date`,
-  `Transaction Description`.
-- MBNA: subject "MBNA - Transaction Alert", body "A purchase of $X from M was
-  made at … on YYYY-MM-DD through your MBNA credit card ending in NNNN". The
-  "UTC" time label is really local Eastern time; only the date is used.
-- HTML bodies are stripped; input is capped at 20,000 characters; anything that
-  doesn't match returns null. Email text is never sent to a model.
-- Only last4 is stored; the raw email body is not stored.
 
 ## Plaid production notes
 
@@ -153,16 +133,13 @@ real database.
 3. Deploy (`yarn deploy:dev` builds `dist/` first).
 4. Connect a card from the frontend (Link with `purpose: 'spending'`).
 5. Optional: set the `spendingSync` schedule to `enabled: true` and redeploy.
-6. Optional: `SPENDING_EMAIL_SYNC_ENABLED=true` for RBC / MBNA alert emails
-   (needs an existing Gmail connection).
-7. Optional, needs your explicit approval as a security exception:
+6. Optional, needs your explicit approval as a security exception:
    `SPENDING_WIDGET_ENABLED=true` for the widget endpoint.
 
 ## Known limits
 
-- The chat agent's transaction tools do not filter `is_duplicate` email rows or
-  `spend_kind`, so card payments and email duplicates show there as ordinary
-  transactions.
+- The chat agent's transaction tools do not filter on `spend_kind`, so card
+  payments show there as ordinary transactions.
 - Plaid transactions are assumed to be in the account's currency (Plaid reports
   card transactions that way); `bank_transactions` has no currency column.
 - `recent` and `byCard` show primary-currency cards only, because those fields

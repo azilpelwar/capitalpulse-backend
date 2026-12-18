@@ -2,7 +2,7 @@
  * SpendingSummary for GET /spending/summary and GET /spending/widget.
  *
  * `buildSpendingSummary` is pure. Rules:
- * - Only spend rows count: not duplicates, spend_kind purchase (+) or refund
+ * - Only spend rows count: not flagged is_duplicate, spend_kind purchase (+) or refund
  *   (−). Card payments, transfers and other movements are left out.
  * - Primary currency = the most common currency among the user's card
  *   accounts (CAD when none / on a tie that includes CAD). Every total,
@@ -24,7 +24,7 @@ export interface SpendingSummary {
   timezone: string;
   lastTransactionAt: string | null;
   sources: {
-    source: 'plaid' | 'email';
+    source: 'plaid';
     institution: string;
     lastSyncAt: string | null;
     status: SpendingSourceStatus;
@@ -50,7 +50,7 @@ export interface SpendingSummary {
     category: SpendingCategory;
     cardLabel: string;
     pending: boolean;
-    source: 'plaid' | 'email';
+    source: 'plaid';
   }[];
   otherCurrencies: { currency: string; monthTotal: number }[];
 }
@@ -66,7 +66,7 @@ export type SummaryRow = {
   merchant: string;
   accountId: string;
   pending: boolean;
-  source: 'plaid' | 'email';
+  source: 'plaid';
   isDuplicate: boolean;
   createdAt?: string | null;
 };
@@ -341,11 +341,11 @@ export async function loadSpendingSummary(
   const from = w.prevMonthStart < w.dailyStart ? w.prevMonthStart : w.dailyStart;
 
   const accountsResult = await db.query(
-    `SELECT id, bank_name, account_number_last4, currency, source, last_synced
+    `SELECT id, bank_name, account_number_last4, currency
        FROM bank_accounts
       WHERE user_id = $1
         AND is_active = true
-        AND source IN ('plaid', 'email')
+        AND source = 'plaid'
         AND source_metadata->>'feature' = 'spending'
       ORDER BY created_at, id`,
     [userId],
@@ -355,8 +355,6 @@ export async function loadSpendingSummary(
     bank_name: string;
     account_number_last4: string | null;
     currency: string;
-    source: string;
-    last_synced: unknown;
   }>;
   const accounts: SummaryAccount[] = accountRows.map((a) => ({
     id: String(a.id),
@@ -368,11 +366,11 @@ export async function loadSpendingSummary(
   const rowsResult = await db.query(
     `SELECT bt.id, bt.transaction_date::text AS date, bt.amount, bt.transaction_type,
             bt.spend_kind, bt.category, COALESCE(bt.merchant_name, bt.description, '') AS merchant,
-            bt.bank_account_id, bt.pending, bt.source, bt.is_duplicate, bt.created_at
+            bt.bank_account_id, bt.pending, bt.is_duplicate, bt.created_at
        FROM bank_transactions bt
        JOIN bank_accounts ba ON ba.id = bt.bank_account_id AND ba.user_id = bt.user_id
       WHERE bt.user_id = $1
-        AND bt.source IN ('plaid', 'email')
+        AND bt.source = 'plaid'
         AND bt.spend_kind IS NOT NULL
         AND bt.transaction_date >= $2::date
       ORDER BY bt.transaction_date DESC, bt.created_at DESC`,
@@ -389,7 +387,7 @@ export async function loadSpendingSummary(
       merchant: String(r.merchant ?? '').slice(0, 200),
       accountId: String(r.bank_account_id),
       pending: r.pending === true,
-      source: r.source === 'email' ? 'email' : 'plaid',
+      source: 'plaid',
       isDuplicate: r.is_duplicate === true,
       createdAt: toIsoOrNull(r.created_at),
     };
@@ -408,16 +406,6 @@ export async function loadSpendingSummary(
     lastSyncAt: toIsoOrNull(i.last_sync),
     status: mapItemStatus(i.status),
   }));
-  const emailByInstitution = new Map<string, string | null>();
-  for (const a of accountRows) {
-    if (a.source !== 'email') continue;
-    const prev = emailByInstitution.get(a.bank_name) ?? null;
-    const cur = toIsoOrNull(a.last_synced);
-    emailByInstitution.set(a.bank_name, prev && cur ? (prev > cur ? prev : cur) : (prev ?? cur));
-  }
-  for (const [institution, lastSyncAt] of emailByInstitution) {
-    sources.push({ source: 'email', institution, lastSyncAt, status: 'ok' });
-  }
 
   return buildSpendingSummary(rows, accounts, sources, now, timezone);
 }

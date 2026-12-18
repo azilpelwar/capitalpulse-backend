@@ -1,5 +1,5 @@
 -- =============================================================================
--- Migration 007: card spending (Plaid Transactions + card alert emails).
+-- Migration 007: card spending (Plaid Transactions).
 --
 -- Purpose: daily credit-card spend for the Spending page and the home-screen
 -- widget. Card spend reuses bank_accounts / bank_transactions so the chat
@@ -87,12 +87,12 @@ BEGIN
 END
 $$;
 
--- Idempotent upserts: Plaid transaction_id or Gmail message id per user+source.
+-- Idempotent upserts: Plaid transaction_id per user+source.
 CREATE UNIQUE INDEX IF NOT EXISTS uq_bank_transactions_user_source_external
     ON bank_transactions (user_id, source, external_id)
     WHERE external_id IS NOT NULL;
 
--- Summary / dedupe reads: one user's card rows by date.
+-- Summary reads: one user's card rows by date.
 CREATE INDEX IF NOT EXISTS idx_bank_transactions_spend
     ON bank_transactions (user_id, transaction_date)
     WHERE spend_kind IS NOT NULL;

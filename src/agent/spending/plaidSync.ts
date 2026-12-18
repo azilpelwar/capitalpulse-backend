@@ -24,7 +24,6 @@ import {
   type SpendingDb,
   type SpendingPool,
 } from './db.js';
-import { reconcileEmailDuplicates } from './dedupe.js';
 
 export type PlaidTransaction = {
   transaction_id: string;
@@ -190,7 +189,7 @@ export function mapPlaidTransaction(
   return {
     externalId: txn.transaction_id,
     plaidAccountId: txn.account_id,
-    // Purchase date is closer to what card alerts show than the posted date.
+    // Purchase date is closer to when the card was used than the posted date.
     date: (txn.authorized_date || txn.date).slice(0, 10),
     amount,
     transactionType: outflow ? 'debit' : 'credit',
@@ -362,7 +361,6 @@ export async function syncPlaidItem(
         WHERE id = $1`,
       [item.id, changes.nextCursor],
     );
-    await reconcileEmailDuplicates(db, item.user_id);
     return { added, modified, removed };
   });
   return counts;
