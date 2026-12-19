@@ -28,12 +28,19 @@ provider:
     DB_PORT: ${env:DB_PORT}
     DB_NAME: ${env:DB_NAME}
     DB_USER: ${env:DB_USER}
-    DB_PASSWORD: ${env:DB_PASSWORD}
+    # Secrets (DB_PASSWORD, PLAID_SECRET, KITE_API_SECRET, TOKEN_ENCRYPTION_KEY,
+    # CLERK_WEBHOOK_SECRET, CLERK_SECRET_KEY, AGENT_DB_RO_PASSWORD) are NOT env
+    # vars. Each Lambda reads them at cold start from SSM SecureString
+    # parameters /capitalpulse/<stage>/<NAME> (src/shared/secrets.js,
+    # docs/SECRETS.md). Create the parameters before deploying.
     DB_SSL: ${env:DB_SSL}
     DB_POOL_MAX: ${env:DB_POOL_MAX}
     DB_POOL_MIN: ${env:DB_POOL_MIN}
     DB_IDLE_TIMEOUT: ${env:DB_IDLE_TIMEOUT}
     DB_CONNECTION_TIMEOUT: ${env:DB_CONNECTION_TIMEOUT}
+    # Read-only DB user for the chat agent's read tools and GET /chart
+    # (migration 008). Empty = use DB_USER, as before.
+    AGENT_DB_RO_USER: ${env:AGENT_DB_RO_USER, ''}
 
   iam:
     role:
@@ -64,6 +71,15 @@ provider:
             - ssm:GetParametersByPath
           Resource:
             - arn:aws:ssm:${self:provider.region}:*:parameter/capitalpulse/dev/*
+        # SecureString parameters are encrypted with the AWS managed key
+        # alias/aws/ssm. Decrypt is only allowed when the call comes through SSM.
+        - Effect: Allow
+          Action:
+            - kms:Decrypt
+          Resource: '*'
+          Condition:
+            StringEquals:
+              kms:ViaService: ssm.${self:provider.region}.amazonaws.com
 
 functions:
   # Clerk JWT Authorizer
@@ -243,9 +259,8 @@ functions:
     environment:
       FUNCTION_NAME: broker-integration
       KITE_API_KEY: ${env:KITE_API_KEY, ''}
-      KITE_API_SECRET: ${env:KITE_API_SECRET, ''}
       KITE_REDIRECT_URL: ${env:KITE_REDIRECT_URL, ''}
-      TOKEN_ENCRYPTION_KEY: ${env:TOKEN_ENCRYPTION_KEY, ''}
+      # KITE_API_SECRET, TOKEN_ENCRYPTION_KEY: SSM (docs/SECRETS.md)
 
   # Clerk Webhook Handler for User Sync
   # NOTE: This is the ONLY way users should be created/updated/deleted
@@ -267,9 +282,8 @@ functions:
             allowCredentials: false
     environment:
       FUNCTION_NAME: user-sync
-      # Required (no default): deploy fails if missing rather than shipping an unverified webhook.
-      CLERK_WEBHOOK_SECRET: ${env:CLERK_WEBHOOK_SECRET}
-      CLERK_SECRET_KEY: ${env:CLERK_SECRET_KEY, ''}
+      # CLERK_WEBHOOK_SECRET, CLERK_SECRET_KEY: SSM (docs/SECRETS.md). The
+      # handler rejects every webhook when CLERK_WEBHOOK_SECRET is missing.
 
   # Plaid Integration for Investment Account Connections
   plaidIntegration:
@@ -293,7 +307,7 @@ functions:
     environment:
       FUNCTION_NAME: plaid-integration
       PLAID_CLIENT_ID: ${env:PLAID_CLIENT_ID}
-      PLAID_SECRET: ${env:PLAID_SECRET}
+      # PLAID_SECRET: SSM (docs/SECRETS.md)
       PLAID_ENV: ${env:PLAID_ENV}
       PLAID_REDIRECT_URI: ${env:PLAID_REDIRECT_URI}
 
@@ -630,7 +644,7 @@ functions:
     environment:
       FUNCTION_NAME: spending-sync
       PLAID_CLIENT_ID: ${env:PLAID_CLIENT_ID}
-      PLAID_SECRET: ${env:PLAID_SECRET}
+      # PLAID_SECRET: SSM (docs/SECRETS.md)
       PLAID_ENV: ${env:PLAID_ENV}
 
 plugins:

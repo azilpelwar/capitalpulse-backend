@@ -10,11 +10,23 @@ const portfoliosModel = require('../../database/models/portfolios');
 const { Webhook } = require('svix');
 const { createClerkClient } = require('@clerk/backend');
 
-const CLERK_WEBHOOK_SECRET = process.env.CLERK_WEBHOOK_SECRET;
-const CLERK_SECRET_KEY = process.env.CLERK_SECRET_KEY;
+const { getSecrets } = require('../../shared/secrets');
 
-// Initialize Clerk client
-const clerk = CLERK_SECRET_KEY ? createClerkClient({ secretKey: CLERK_SECRET_KEY }) : null;
+// Read from SSM at runtime (src/shared/secrets.js); no longer Lambda env vars.
+// A missing CLERK_WEBHOOK_SECRET still fails closed in verifyWebhookSignature.
+let CLERK_WEBHOOK_SECRET = null;
+let CLERK_SECRET_KEY = null;
+let clerk = null;
+let secretsLoaded = false;
+
+async function loadClerkSecrets() {
+    if (secretsLoaded) return;
+    const secrets = await getSecrets([], { optional: ['CLERK_WEBHOOK_SECRET', 'CLERK_SECRET_KEY'] });
+    CLERK_WEBHOOK_SECRET = secrets.CLERK_WEBHOOK_SECRET || null;
+    CLERK_SECRET_KEY = secrets.CLERK_SECRET_KEY || null;
+    clerk = CLERK_SECRET_KEY ? createClerkClient({ secretKey: CLERK_SECRET_KEY }) : null;
+    secretsLoaded = true;
+}
 
 /**
  * Webhook Handler
@@ -23,6 +35,7 @@ exports.handler = async (event) => {
     console.log('Clerk webhook received');
     
     try {
+        await loadClerkSecrets();
         // Verify webhook signature using Svix library
         // This will throw an error if signature is invalid
         const payload = verifyWebhookSignature(event.body, event.headers);

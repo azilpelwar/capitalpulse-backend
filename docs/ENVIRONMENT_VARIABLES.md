@@ -1,5 +1,7 @@
 # Environment Variables Configuration
 
+> **Secrets moved (Dec 2026).** On Lambda, secrets are read from SSM Parameter Store at runtime and are no longer Lambda environment variables. See [SECRETS.md](SECRETS.md). The `.env` values below are still used for local runs.
+
 This document lists all required and optional environment variables for the Portfolio AI Backend.
 
 ## Required Variables

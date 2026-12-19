@@ -12,12 +12,14 @@ const brokersModel = require('../../database/models/brokers');
 const axios = require('axios');
 const crypto = require('crypto');
 const Joi = require('joi');
+const { getSecrets } = require('../../shared/secrets');
 
 // Kite Connect API configuration
 const KITE_CONFIG = {
     baseUrl: 'https://api.kite.trade',
     loginUrl: 'https://kite.trade/connect/login',
     apiKey: process.env.KITE_API_KEY,
+    // Filled by loadBrokerSecrets() on the first request (SSM at runtime).
     apiSecret: process.env.KITE_API_SECRET,
     redirectUrl: process.env.KITE_REDIRECT_URL || 'https://capitalpulse.app/auth/kite/callback'
 };
@@ -27,23 +29,24 @@ const RATE_LIMIT_DELAY = 100; // 100ms between requests
 const MAX_RETRIES = 3;
 const RETRY_DELAY = 2000; // 2 seconds between retries
 
-// Encryption key for storing tokens (must be 32 bytes for AES-256)
-if (!process.env.TOKEN_ENCRYPTION_KEY) {
-    throw new Error(
-        'TOKEN_ENCRYPTION_KEY environment variable is required. ' +
-        'Generate one with: openssl rand -hex 32'
-    );
-}
+// Encryption key for storing tokens (must be 32 bytes for AES-256).
+// KITE_API_SECRET and TOKEN_ENCRYPTION_KEY are read from SSM at runtime
+// (src/shared/secrets.js) and are no longer Lambda env vars.
+let ENCRYPTION_KEY = null;
 
-const ENCRYPTION_KEY = Buffer.from(process.env.TOKEN_ENCRYPTION_KEY, 'hex');
-
-// Validate key length
-if (ENCRYPTION_KEY.length !== 32) {
-    throw new Error(
-        `TOKEN_ENCRYPTION_KEY must be exactly 32 bytes (64 hex characters). ` +
-        `Current length: ${ENCRYPTION_KEY.length} bytes. ` +
-        `Generate a valid key with: openssl rand -hex 32`
-    );
+async function loadBrokerSecrets() {
+    if (ENCRYPTION_KEY) return;
+    const secrets = await getSecrets(['TOKEN_ENCRYPTION_KEY'], { optional: ['KITE_API_SECRET'] });
+    const key = Buffer.from(secrets.TOKEN_ENCRYPTION_KEY, 'hex');
+    if (key.length !== 32) {
+        throw new Error(
+            `TOKEN_ENCRYPTION_KEY must be exactly 32 bytes (64 hex characters). ` +
+            `Current length: ${key.length} bytes. ` +
+            `Generate a valid key with: openssl rand -hex 32`
+        );
+    }
+    KITE_CONFIG.apiSecret = secrets.KITE_API_SECRET;
+    ENCRYPTION_KEY = key;
 }
 
 // ============================================================================
@@ -738,6 +741,7 @@ async function disconnectBroker(event) {
 
 exports.handler = async (event) => {
     try {
+        await loadBrokerSecrets();
         const path = event.path || event.rawPath || event.requestPath || '';
         const method = event.httpMethod || event.method || event.requestContext?.http?.method || '';
         

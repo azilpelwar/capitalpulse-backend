@@ -72,7 +72,7 @@ async function insertPendingWatchlistAction(
     note,
   };
 
-  const result = await ctx.db.query(
+  const result = await (ctx.writeDb ?? ctx.db).query(
     `
     INSERT INTO pending_actions (
       user_id,

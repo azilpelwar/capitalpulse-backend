@@ -77,6 +77,8 @@ const TOOL_LIMIT_MESSAGE =
 
 export type ChatDeps = {
   db: ToolDb;
+  /** Read-only connection for read tools. Defaults to `db`. */
+  toolDb?: ToolDb;
   bedrock: BedrockClient;
   metrics: MetricsClient;
   now: () => Date;
@@ -924,7 +926,8 @@ async function runTools(args: {
           userId: args.userId,
           conversationId: args.conversationId,
           displayCurrency: args.displayCurrency,
-          db: args.deps.db,
+          db: args.deps.toolDb ?? args.deps.db,
+          writeDb: args.deps.db,
         });
         const ms = Math.max(0, args.deps.now().getTime() - started);
         const split = splitChartForModel(raw);

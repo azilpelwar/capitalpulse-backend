@@ -19,9 +19,9 @@ import {
 export async function syncTransactionsForUser(
   pool: SpendingPool,
   userId: string,
-  client: PlaidSyncClient = getPlaidSyncClient(),
+  client?: PlaidSyncClient,
 ): Promise<SyncCounts & { failedItems: number }> {
-  return syncAllTransactionItems(pool, client, userId);
+  return syncAllTransactionItems(pool, client ?? (await getPlaidSyncClient()), userId);
 }
 
 /** Initial sync right after exchange_token; one item, one user. */
@@ -29,8 +29,9 @@ export async function initialSyncForItem(
   pool: SpendingPool,
   userId: string,
   itemId: number,
-  client: PlaidSyncClient = getPlaidSyncClient(),
+  clientArg?: PlaidSyncClient,
 ): Promise<SyncCounts | null> {
+  const client = clientArg ?? (await getPlaidSyncClient());
   const items = await loadTransactionItems(pool, userId);
   const item = items.find((i) => i.id === itemId);
   if (!item) return null;
