@@ -34,10 +34,6 @@ provider:
     DB_POOL_MIN: ${env:DB_POOL_MIN}
     DB_IDLE_TIMEOUT: ${env:DB_IDLE_TIMEOUT}
     DB_CONNECTION_TIMEOUT: ${env:DB_CONNECTION_TIMEOUT}
-    # Gmail OAuth
-    GMAIL_CLIENT_ID: ${env:GMAIL_CLIENT_ID}
-    GMAIL_CLIENT_SECRET: ${env:GMAIL_CLIENT_SECRET}
-    GMAIL_REDIRECT_URI: ${env:GMAIL_REDIRECT_URI}
 
   iam:
     role:
@@ -76,25 +72,6 @@ functions:
     environment:
       CLERK_JWT_PUBLIC_KEY: ${env:CLERK_JWT_PUBLIC_KEY}
       CLERK_FRONTEND_API: ${env:CLERK_FRONTEND_API}
-
-  dataFetcher:
-    handler: src/functions/data-fetcher/index.handler
-    events:
-      - http:
-          path: /data-fetch
-          method: post
-          authorizer:
-            name: clerkAuthorizer
-            type: token
-            identitySource: method.request.header.Authorization
-            resultTtlInSeconds: 300
-          cors:
-            origin: '*'
-            headers:
-              - Content-Type
-              - Authorization
-    environment:
-      FUNCTION_NAME: data-fetcher
 
   currencyConverter:
     handler: src/functions/currency-converter/index.handler
@@ -209,34 +186,6 @@ functions:
             allowCredentials: false
       - http:
           path: /auth/kite/callback
-          method: post
-          authorizer:
-            name: clerkAuthorizer
-            type: token
-            identitySource: method.request.header.Authorization
-            resultTtlInSeconds: 300
-          cors:
-            origin: '*'
-            headers:
-              - Content-Type
-              - Authorization
-            allowCredentials: false
-      - http:
-          path: /auth/questrade/callback
-          method: post
-          authorizer:
-            name: clerkAuthorizer
-            type: token
-            identitySource: method.request.header.Authorization
-            resultTtlInSeconds: 300
-          cors:
-            origin: '*'
-            headers:
-              - Content-Type
-              - Authorization
-            allowCredentials: false
-      - http:
-          path: /auth/wealthsimple/callback
           method: post
           authorizer:
             name: clerkAuthorizer
@@ -379,71 +328,6 @@ functions:
     environment:
       FUNCTION_NAME: analytics-api
       NODE_ENV: ${env:NODE_ENV, 'production'}
-
-  # Gmail OAuth Integration for Bank Transaction Tracking
-  gmailAuth:
-    handler: src/functions/gmail-auth/index.handler
-    timeout: 30
-    events:
-      - http:
-          path: /gmail/auth-url
-          method: get
-          authorizer:
-            name: clerkAuthorizer
-            type: token
-            identitySource: method.request.header.Authorization
-            resultTtlInSeconds: 300
-          cors:
-            origin: '*'
-            headers:
-              - Content-Type
-              - Authorization
-            allowCredentials: false
-      - http:
-          path: /gmail/callback
-          method: get
-          # No authorizer - callback from Google OAuth
-          cors:
-            origin: '*'
-            headers:
-              - Content-Type
-            allowCredentials: false
-      - http:
-          path: /gmail/status
-          method: get
-          authorizer:
-            name: clerkAuthorizer
-            type: token
-            identitySource: method.request.header.Authorization
-            resultTtlInSeconds: 300
-          cors:
-            origin: '*'
-            headers:
-              - Content-Type
-              - Authorization
-            allowCredentials: false
-      - http:
-          path: /gmail/disconnect
-          method: post
-          authorizer:
-            name: clerkAuthorizer
-            type: token
-            identitySource: method.request.header.Authorization
-            resultTtlInSeconds: 300
-          cors:
-            origin: '*'
-            headers:
-              - Content-Type
-              - Authorization
-            allowCredentials: false
-    environment:
-      FUNCTION_NAME: gmail-auth
-      GMAIL_CLIENT_ID: ${env:GMAIL_CLIENT_ID}
-      GMAIL_CLIENT_SECRET: ${env:GMAIL_CLIENT_SECRET}
-      GMAIL_REDIRECT_URI: ${env:GMAIL_REDIRECT_URI}
-      FRONTEND_URL: ${env:FRONTEND_URL, 'http://localhost:3000'}
-      # New connections paused (see gmail-auth/index.js). Set to 'true' only after state is session-bound.
-      GMAIL_OAUTH_ENABLED: ${env:GMAIL_OAUTH_ENABLED, 'false'}
 
   # Streaming chat agent (TypeScript → dist/). 120s so a 90s turn can finish.
   chat:
@@ -749,63 +633,15 @@ functions:
       PLAID_SECRET: ${env:PLAID_SECRET}
       PLAID_ENV: ${env:PLAID_ENV}
 
-  # Email Transaction Parser for Bank Transactions
-  emailTransactionParser:
-    handler: src/functions/email-transaction-parser/index.handler
-    timeout: 60
-    events:
-      - http:
-          path: /bank/sync
-          method: post
-          authorizer:
-            name: clerkAuthorizer
-            type: token
-            identitySource: method.request.header.Authorization
-            resultTtlInSeconds: 300
-          cors:
-            origin: '*'
-            headers:
-              - Content-Type
-              - Authorization
-            allowCredentials: false
-      - http:
-          path: /bank/transactions
-          method: get
-          authorizer:
-            name: clerkAuthorizer
-            type: token
-            identitySource: method.request.header.Authorization
-            resultTtlInSeconds: 300
-          cors:
-            origin: '*'
-            headers:
-              - Content-Type
-              - Authorization
-            allowCredentials: false
-      - http:
-          path: /bank/accounts
-          method: get
-          authorizer:
-            name: clerkAuthorizer
-            type: token
-            identitySource: method.request.header.Authorization
-            resultTtlInSeconds: 300
-          cors:
-            origin: '*'
-            headers:
-              - Content-Type
-              - Authorization
-            allowCredentials: false
-    environment:
-      FUNCTION_NAME: email-transaction-parser
-
-
 plugins:
   - serverless-offline
 
 package:
   patterns:
     - '!jobs/**'
+    # Parked, not deployed (docs/PARKED_GMAIL.md)
+    - '!src/functions/gmail-auth/**'
+    - '!src/functions/email-transaction-parser/**'
     - 'dist/**'
     - '!src/agent/**/*.ts'
     - '!src/agent/**/*.d.ts'

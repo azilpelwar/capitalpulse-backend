@@ -40,7 +40,7 @@ src/
     memory/         Long-term memory load + policy (refuses account numbers, health details)
     kb/             Embedding + knowledge-base ingest
     contract.ts     Chat API contract types shared with the frontend
-  functions/        Legacy JS handlers (portfolio, analytics, plaid, kite, gmail, fx, user-sync, authorizer)
+  functions/        Legacy JS handlers (portfolio, analytics, plaid, kite, fx, user-sync, authorizer). gmail-auth and email-transaction-parser are parked, not deployed: docs/PARKED_GMAIL.md
   database/         Connection pool, models, migrations/ (numbered, applied in order)
   shared/           Constants and shared models
 jobs/market-data/   Nightly prices + FX + benchmark backfill (separate package)
