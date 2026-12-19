@@ -16,7 +16,7 @@ and nothing to dedupe.
 
 ```
 Plaid Link (purpose 'spending')
-  products ['transactions'], credit cards
+  products ['transactions'], credit cards + chequing/savings
         │
         ▼
   plaid_items (products, transactions_cursor)
@@ -37,6 +37,13 @@ Plaid Link (purpose 'spending')
   `debit` / `credit`. `spend_kind` says what it is: `purchase`, `refund`,
   `payment` (to the card) or `other` (transfers etc.). Only `purchase` and
   `refund` count; legacy rows have `spend_kind` NULL and never count.
+- Chequing and savings accounts (same link, `account_type` `checking` /
+  `savings`): debit purchases, bills and mortgage/car/student loan payments
+  count as spend. Transfers (`TRANSFER_IN` / `TRANSFER_OUT`) and credit card
+  payments (`LOAN_PAYMENTS_CREDIT_CARD_PAYMENT`, or a loan payment with no
+  detail) are `other`, so a card's purchases are never counted a second time
+  when the card is paid. Money in is `other` (income, deposits) unless Plaid
+  gives it a spend category, which makes it a `refund`.
 - **Category.** User override (`merchant_categories`) → Plaid
   `personal_finance_category` → keyword rules → `other`. Overrides are keyed by
   a normalized merchant key (`normalizeMerchantKey`). A row the user

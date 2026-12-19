@@ -560,7 +560,7 @@ function itemPurpose(item) {
   return hasInvestmentsProduct(item) ? 'investments' : 'spending';
 }
 
-/** Cards a spending item created in bank_accounts (plaid_accounts only holds investment accounts). */
+/** Cards and bank accounts a spending item created in bank_accounts (plaid_accounts only holds investment accounts). */
 async function findSpendingCards(client, userId, itemId) {
   const result = await client.query(
     `SELECT id, account_type, account_number_last4, currency, source_metadata->>'accountName' AS account_name
@@ -572,7 +572,7 @@ async function findSpendingCards(client, userId, itemId) {
   );
   return result.rows.map(row => ({
     account_id: row.id,
-    account_name: row.account_name || 'Credit card',
+    account_name: row.account_name || (row.account_type === 'credit_card' ? 'Credit card' : 'Bank account'),
     account_type: row.account_type,
     mask: row.account_number_last4,
     currency: row.currency,
@@ -601,7 +601,11 @@ async function createSpendingLinkToken(userId) {
       client_name: 'Portfolio AI',
       products: ['transactions'],
       transactions: { days_requested: 90 },
-      account_filters: { credit: { account_subtypes: ['credit card'] } },
+      // Cards and everyday bank accounts. Investments use the other link (products: investments).
+      account_filters: {
+        credit: { account_subtypes: ['credit card'] },
+        depository: { account_subtypes: ['checking', 'savings'] },
+      },
       country_codes: ['CA', 'US'],
       language: 'en',
       redirect_uri: process.env.PLAID_REDIRECT_URI,
@@ -635,7 +639,7 @@ async function exchangeSpendingPublicToken(userId, publicToken) {
 
     const itemResponse = await plaidClient.itemGet({ access_token: accessToken });
     const institutionId = itemResponse.data.item.institution_id;
-    institutionName = 'Card issuer';
+    institutionName = 'Bank';
     if (institutionId) {
       const instResponse = await plaidClient.institutionsGetById({
         institution_id: institutionId,
@@ -657,7 +661,7 @@ async function exchangeSpendingPublicToken(userId, publicToken) {
       status: error.response?.status,
       plaidError: error.response?.data?.error_code,
     });
-    return response(500, { success: false, message: 'Could not connect the card. Please try again.' });
+    return response(500, { success: false, message: 'Could not connect the account. Please try again.' });
   }
 
   // Initial transactions sync: awaited, but a failure never fails the exchange.

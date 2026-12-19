@@ -57,14 +57,17 @@ afterEach(() => {
 });
 
 describe('create_link_token', () => {
-  it('purpose spending asks for transactions on credit cards, CA+US, 90 days', async () => {
+  it('purpose spending asks for transactions on cards and chequing/savings, CA+US, 90 days', async () => {
     mockPlaid.linkTokenCreate.mockResolvedValue({ data: { link_token: 'link-sandbox-x', expiration: '2026-12-15T04:00:00Z' } });
     const res = await handler(event({ action: 'create_link_token', purpose: 'spending' }));
     expect(res.statusCode).toBe(200);
     expect(JSON.parse(res.body)).toEqual({ link_token: 'link-sandbox-x', expiration: '2026-12-15T04:00:00Z' });
     const req = mockPlaid.linkTokenCreate.mock.calls[0][0];
     expect(req.products).toEqual(['transactions']);
-    expect(req.account_filters).toEqual({ credit: { account_subtypes: ['credit card'] } });
+    expect(req.account_filters).toEqual({
+      credit: { account_subtypes: ['credit card'] },
+      depository: { account_subtypes: ['checking', 'savings'] },
+    });
     expect(req.country_codes).toEqual(['CA', 'US']);
     expect(req.transactions).toEqual({ days_requested: 90 });
     expect(req.user).toEqual({ client_user_id: 'user_spend_a' });

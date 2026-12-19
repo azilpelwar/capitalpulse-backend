@@ -1,21 +1,32 @@
 /**
- * Plaid /transactions/sync for credit-card spend.
+ * Plaid /transactions/sync for spend on credit cards and chequing/savings accounts.
  *
  * - Pages with the stored cursor until has_more is false. If a page fails
  *   mid-way with TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION, the whole loop
  *   restarts from the original cursor (Plaid's documented recovery).
  * - All pages are applied in one DB transaction, then the new cursor is
  *   stored, so a failure never skips changes.
- * - Credit accounts become bank_accounts rows (last4 = Plaid mask only).
+ * - Credit and depository (chequing, savings) accounts become bank_accounts
+ *   rows (last4 = Plaid mask only). Investment and loan accounts are ignored here.
  * - Sign: Plaid amount > 0 is money out of the card (spend); < 0 is money in
  *   (refund, or a payment to the card). Stored amounts stay positive with
  *   transaction_type debit/credit, as elsewhere in bank_transactions.
  *   Transfers and card payments get spend_kind 'payment' / 'other' and are
  *   left out of spend totals.
+ * - Bank accounts: transfers and credit card payments are left out (the card's
+ *   purchases are counted on the card, so counting the payment would double
+ *   count). Money in is 'other' (income, deposits) unless Plaid categorises it
+ *   as a spend category, in which case it is a refund.
  *
  * The Plaid client and the DB are injected so this is unit-testable.
  */
-import { resolveCategory, isPlaidTransferLike, type PlaidPersonalFinanceCategory } from './categories.js';
+import {
+  isPlaidBankNonSpend,
+  isPlaidIncome,
+  isPlaidTransferLike,
+  resolveCategory,
+  type PlaidPersonalFinanceCategory,
+} from './categories.js';
 import {
   loadMerchantOverrides,
   newAccountId,
@@ -156,18 +167,38 @@ export type MappedPlaidRow = {
   categorySource: 'plaid' | 'rule' | 'user' | null;
 };
 
+/** Our bank_accounts.account_type for the Plaid accounts we track. */
+export type TrackedAccountType = 'credit_card' | 'checking' | 'savings';
+
+/** Credit cards and chequing/savings accounts; null for anything else. */
+export function trackedAccountType(acc: Pick<PlaidAccount, 'type' | 'subtype'>): TrackedAccountType | null {
+  if (acc.type === 'credit') return 'credit_card';
+  if (acc.type === 'depository') return acc.subtype === 'savings' ? 'savings' : 'checking';
+  return null;
+}
+
 /** Pure: Plaid transaction -> our row (sign, kind, category). */
 export function mapPlaidTransaction(
   txn: PlaidTransaction,
   overrides: ReadonlyMap<string, string> = new Map(),
+  accountType: TrackedAccountType = 'credit_card',
 ): MappedPlaidRow {
   const raw = Number(txn.amount);
   const amount = Math.round(Math.abs(raw) * 100) / 100;
   const outflow = raw > 0;
-  const transferLike = isPlaidTransferLike(txn.personal_finance_category);
+  const pfc = txn.personal_finance_category;
   let spendKind: SpendKind;
-  if (transferLike) spendKind = outflow ? 'other' : 'payment';
-  else spendKind = outflow ? 'purchase' : 'refund';
+  if (accountType === 'credit_card') {
+    if (isPlaidTransferLike(pfc)) spendKind = outflow ? 'other' : 'payment';
+    else spendKind = outflow ? 'purchase' : 'refund';
+  } else if (isPlaidBankNonSpend(pfc)) {
+    spendKind = 'other';
+  } else if (outflow) {
+    spendKind = 'purchase';
+  } else {
+    // Money into a bank account is a refund only when Plaid ties it to a spend category.
+    spendKind = !isPlaidIncome(pfc) && typeof pfc?.primary === 'string' && pfc.primary ? 'refund' : 'other';
+  }
   if (raw === 0) spendKind = 'other';
 
   const merchant = String(txn.merchant_name || txn.name || 'Unknown').slice(0, 200);
@@ -213,23 +244,32 @@ function last4(mask: string | null | undefined): string | null {
   return digits.length >= 4 ? digits.slice(-4) : digits.length > 0 ? digits : null;
 }
 
-/** Upsert bank_accounts for the item's credit accounts. Returns plaid id -> our id. */
+type TrackedAccount = { id: string; type: TrackedAccountType };
+
+function defaultAccountName(type: TrackedAccountType): string {
+  if (type === 'credit_card') return 'Credit card';
+  return type === 'savings' ? 'Savings account' : 'Chequing account';
+}
+
+/** Upsert bank_accounts for the item's card and bank accounts. Returns plaid id -> our account. */
 async function upsertAccounts(
   db: SpendingDb,
   item: PlaidItemRow,
   accounts: readonly PlaidAccount[],
-): Promise<Map<string, string>> {
-  const map = new Map<string, string>();
+): Promise<Map<string, TrackedAccount>> {
+  const map = new Map<string, TrackedAccount>();
   for (const acc of accounts) {
-    if (acc.type !== 'credit') continue;
+    const type = trackedAccountType(acc);
+    if (!type) continue;
     const result = await db.query(
       `INSERT INTO bank_accounts
          (id, user_id, bank_name, account_type, account_number_last4, currency,
           current_balance, source, source_metadata, plaid_account_id, is_active, last_synced)
-       VALUES ($1, $2, $3, 'credit_card', $4, $5, $6, 'plaid', $7::jsonb, $8, true, CURRENT_TIMESTAMP)
+       VALUES ($1, $2, $3, $9, $4, $5, $6, 'plaid', $7::jsonb, $8, true, CURRENT_TIMESTAMP)
        ON CONFLICT (user_id, plaid_account_id) WHERE plaid_account_id IS NOT NULL
        DO UPDATE SET
          bank_name = EXCLUDED.bank_name,
+         account_type = EXCLUDED.account_type,
          account_number_last4 = EXCLUDED.account_number_last4,
          current_balance = EXCLUDED.current_balance,
          source_metadata = EXCLUDED.source_metadata,
@@ -247,22 +287,26 @@ async function upsertAccounts(
         JSON.stringify({
           feature: 'spending',
           plaidItemId: item.id,
-          accountName: String(acc.name ?? acc.official_name ?? 'Credit card').slice(0, 100),
+          accountName: String(acc.name ?? acc.official_name ?? defaultAccountName(type)).slice(0, 100),
         }),
         acc.account_id,
+        type,
       ],
     );
     const row = result.rows[0] as { id: string } | undefined;
-    if (row) map.set(acc.account_id, String(row.id));
+    if (row) map.set(acc.account_id, { id: String(row.id), type });
   }
   // Accounts Plaid didn't return in this page set but we already know.
   const known = await db.query(
-    `SELECT id, plaid_account_id FROM bank_accounts
+    `SELECT id, plaid_account_id, account_type FROM bank_accounts
       WHERE user_id = $1 AND plaid_account_id IS NOT NULL`,
     [item.user_id],
   );
-  for (const r of known.rows as Array<{ id: string; plaid_account_id: string }>) {
-    if (!map.has(r.plaid_account_id)) map.set(r.plaid_account_id, String(r.id));
+  for (const r of known.rows as Array<{ id: string; plaid_account_id: string; account_type?: string }>) {
+    if (map.has(r.plaid_account_id)) continue;
+    const type: TrackedAccountType =
+      r.account_type === 'checking' || r.account_type === 'savings' ? r.account_type : 'credit_card';
+    map.set(r.plaid_account_id, { id: String(r.id), type });
   }
   return map;
 }
@@ -333,9 +377,14 @@ export async function syncPlaidItem(
       [changes.modified, 'modified'],
     ] as const) {
       for (const txn of list) {
-        const accountId = accountIds.get(txn.account_id);
-        if (!accountId) continue; // not a credit account we track
-        await upsertTransaction(db, item.user_id, accountId, mapPlaidTransaction(txn, overrides));
+        const account = accountIds.get(txn.account_id);
+        if (!account) continue; // not a card or bank account we track
+        await upsertTransaction(
+          db,
+          item.user_id,
+          account.id,
+          mapPlaidTransaction(txn, overrides, account.type),
+        );
         if (kind === 'added') added += 1;
         else modified += 1;
       }
