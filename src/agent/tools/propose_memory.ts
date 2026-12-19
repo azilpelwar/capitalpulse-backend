@@ -27,7 +27,7 @@ async function insertPending(
   payload: { text: string; memory_id?: string },
   summary: string,
 ): Promise<{ pendingActionId: string; summary: string }> {
-  const result = await ctx.db.query(
+  const result = await (ctx.writeDb ?? ctx.db).query(
     `INSERT INTO pending_actions (
        user_id, conversation_id, action_type, payload, status, expires_at
      )

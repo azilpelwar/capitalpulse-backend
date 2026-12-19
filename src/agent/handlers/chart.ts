@@ -8,7 +8,7 @@ import {
   type ChartQuery,
 } from '../contract.js';
 import { buildChart } from '../charts/buildChart.js';
-import { getAgentPool } from '../db.js';
+import { getAgentReadPool } from '../db.js';
 import type { DisplayCurrency } from '../contract.js';
 import { getAuthorizerUserId } from './auth.js';
 
@@ -122,7 +122,7 @@ export async function handleGetChart(
     const result = await buildChart(query, {
       userId,
       displayCurrency: currency,
-      db: getAgentPool(),
+      db: getAgentReadPool(),
     });
 
     if (!result.ok) {

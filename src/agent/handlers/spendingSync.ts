@@ -23,7 +23,7 @@ export type SpendingSyncResult = {
 
 export async function runSpendingSync(deps: SpendingSyncDeps = {}): Promise<SpendingSyncResult> {
   const pool = deps.pool ?? getAgentPool();
-  const plaid = await syncAllTransactionItems(pool, deps.plaid ?? getPlaidSyncClient());
+  const plaid = await syncAllTransactionItems(pool, deps.plaid ?? (await getPlaidSyncClient()));
   console.log('spending sync done', { plaid });
   return { plaid };
 }

@@ -7,19 +7,30 @@ const PlaidAccounts = require('../../database/models/plaidAccounts');
 const Holdings = require('../../database/models/holdings');
 const portfoliosModel = require('../../database/models/portfolios');
 const { plaidHoldingMoney } = require('./cost-basis');
+const { getSecrets } = require('../../shared/secrets');
 
-// Initialize Plaid client
-const configuration = new Configuration({
-  basePath: PlaidEnvironments[process.env.PLAID_ENV || 'sandbox'],
-  baseOptions: {
-    headers: {
-      'PLAID-CLIENT-ID': process.env.PLAID_CLIENT_ID,
-      'PLAID-SECRET': process.env.PLAID_SECRET,
-    },
-  },
-});
+// Plaid client. Built on the first request, because PLAID_SECRET is read from
+// SSM at runtime (src/shared/secrets.js) and is no longer a Lambda env var.
+let plaidClient = null;
+let plaidSecretSet = false;
 
-const plaidClient = new PlaidApi(configuration);
+async function ensurePlaidClient() {
+  if (plaidClient) return plaidClient;
+  const { PLAID_SECRET } = await getSecrets([], { optional: ['PLAID_SECRET'] });
+  plaidSecretSet = !!PLAID_SECRET;
+  plaidClient = new PlaidApi(
+    new Configuration({
+      basePath: PlaidEnvironments[process.env.PLAID_ENV || 'sandbox'],
+      baseOptions: {
+        headers: {
+          'PLAID-CLIENT-ID': process.env.PLAID_CLIENT_ID,
+          'PLAID-SECRET': PLAID_SECRET,
+        },
+      },
+    }),
+  );
+  return plaidClient;
+}
 
 // Helper: Response with CORS headers
 const response = (statusCode, body) => ({
@@ -63,6 +74,7 @@ exports.handler = async (event) => {
   }
   
   try {
+    await ensurePlaidClient();
     const body = JSON.parse(event.body || '{}');
     const action = body.action || event.queryStringParameters?.action;
     const userId = getUserIdFromToken(event);
@@ -120,7 +132,7 @@ async function createLinkToken(userId) {
     console.log('Plaid configuration:', {
       environment: process.env.PLAID_ENV,
       clientIdSet: !!process.env.PLAID_CLIENT_ID,
-      secretSet: !!process.env.PLAID_SECRET,
+      secretSet: plaidSecretSet,
       redirectUri: process.env.PLAID_REDIRECT_URI,
       clientIdPrefix: process.env.PLAID_CLIENT_ID?.substring(0, 8) + '...'
     });

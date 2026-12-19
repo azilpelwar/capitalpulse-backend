@@ -27,7 +27,13 @@ export type ToolContext = {
   userId: string;
   conversationId: string;
   displayCurrency: DisplayCurrency;
+  /** Read tools use this. In production it is the read-only DB role. */
   db: ToolDb;
+  /**
+   * Read-write connection for the propose_* tools, which insert a
+   * pending_actions row. Falls back to `db` when not set (tests, local).
+   */
+  writeDb?: ToolDb;
 };
 
 export type ToolDefinition<I extends z.ZodTypeAny = z.ZodTypeAny> = {

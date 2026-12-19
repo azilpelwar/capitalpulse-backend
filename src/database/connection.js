@@ -6,6 +6,7 @@
  */
 
 const { Pool } = require('pg');
+const { dbPassword } = require('../shared/secrets');
 
 // ============================================================================
 // CONNECTION CONFIGURATION
@@ -19,7 +20,8 @@ const DB_CONFIG = {
     port: parseInt(process.env.DB_PORT || '5432'),
     database: process.env.DB_NAME || 'portfolio_ai',
     user: process.env.DB_USER || 'postgres',
-    password: process.env.DB_PASSWORD || 'postgres',
+    // On Lambda this is a function: pg reads the secret from SSM on first connect.
+    password: dbPassword('DB_PASSWORD'),
     
     // Connection pool settings
     max: parseInt(process.env.DB_POOL_MAX || '5'),

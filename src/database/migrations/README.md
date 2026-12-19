@@ -27,6 +27,7 @@ Postgres container only — never against a real database).
 | 5 | `005_pgvector_search.sql` | 005 | 2026-10-28 |
 | 6 | `006_user_memories.sql` | 006 | 2026-10-28 |
 | 7 | `007_card_spending.sql` | 007 | |
+| 8 | `008_agent_readonly_role.sql` | 008 (run as a superuser, see docs/SECRETS.md) | |
 <!-- migration-apply-order:end -->
 
 pgvector 0.8.0 installed on the dev Postgres (PG 15, EC2) on 2026-10-28; created by the `postgres` superuser, so migration 005's `CREATE EXTENSION IF NOT EXISTS vector` is a no-op for `portfolio_user`.

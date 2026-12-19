@@ -1,0 +1,89 @@
+# Secrets
+
+Secrets are not Lambda environment variables. Each Lambda reads the ones it
+needs at cold start from **SSM Parameter Store** SecureString parameters and
+keeps them in memory (`src/shared/secrets.js`). An environment variable with
+the same name always wins, so local runs, tests and CI still work from `.env`
+with no AWS call.
+
+Cost: standard SSM parameters and the AWS managed key (`alias/aws/ssm`) have no
+monthly fee. Do not use Secrets Manager for these; it charges per secret.
+
+## Parameters
+
+Path: `/capitalpulse/<stage>/<NAME>` (the live stage is `dev`).
+
+| Name | Used by | Required |
+| --- | --- | --- |
+| `DB_PASSWORD` | every function that talks to Postgres | yes |
+| `PLAID_SECRET` | `plaidIntegration`, `spendingSync` | for Plaid |
+| `KITE_API_SECRET` | `brokerIntegration` | for Kite |
+| `TOKEN_ENCRYPTION_KEY` | `brokerIntegration` (64 hex characters) | yes for that function |
+| `CLERK_WEBHOOK_SECRET` | `userSync` (rejects every webhook if missing) | yes |
+| `CLERK_SECRET_KEY` | `userSync` (email lookup fallback) | no |
+| `AGENT_DB_RO_PASSWORD` | `chat`, `chart` when `AGENT_DB_RO_USER` is set | with the read-only role |
+
+Gmail is parked. `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET` and
+`GMAIL_REDIRECT_URI` are still environment variables, but only on the two Gmail
+functions now, not on every function.
+
+## One-time setup (owner, before the first deploy of this change)
+
+**Order matters. Create the parameters first, then deploy.** A deploy without
+them leaves the API unable to reach the database.
+
+1. Create the parameters. Use the same values as in `.env`. Run each line with
+   the real value; the leading space keeps it out of shell history.
+
+   ```bash
+    aws ssm put-parameter --region us-east-1 --type SecureString --name /capitalpulse/dev/DB_PASSWORD --value '<value>'
+    aws ssm put-parameter --region us-east-1 --type SecureString --name /capitalpulse/dev/PLAID_SECRET --value '<value>'
+    aws ssm put-parameter --region us-east-1 --type SecureString --name /capitalpulse/dev/KITE_API_SECRET --value '<value>'
+    aws ssm put-parameter --region us-east-1 --type SecureString --name /capitalpulse/dev/TOKEN_ENCRYPTION_KEY --value '<value>'
+    aws ssm put-parameter --region us-east-1 --type SecureString --name /capitalpulse/dev/CLERK_WEBHOOK_SECRET --value '<value>'
+    aws ssm put-parameter --region us-east-1 --type SecureString --name /capitalpulse/dev/CLERK_SECRET_KEY --value '<value>'
+   ```
+
+2. Check the names (values are not shown):
+
+   ```bash
+   aws ssm get-parameters-by-path --region us-east-1 --path /capitalpulse/dev --query 'Parameters[].Name'
+   ```
+
+3. Deploy (`yarn deploy:dev`), then smoke test: load the Overview page, open
+   Connections (Plaid and Kite status), send one chat message.
+
+4. Rollback if anything fails: redeploy the previous commit. The `.env` values
+   are untouched, so the old build works as before.
+
+To rotate a secret later: `put-parameter --overwrite`, then redeploy (or wait
+for the Lambdas to cold start).
+
+## Read-only database user for the chat agent
+
+The agent's read tools and `GET /chart` can connect as a read-only Postgres
+role, so a bug or an injected query in a tool cannot change data. Chat history,
+pending actions and confirmed writes keep using the normal user. Until
+`AGENT_DB_RO_USER` is set, everything uses `DB_USER` as before, so this can be
+switched on separately from the deploy above.
+
+1. On the EC2 box, as the `postgres` superuser:
+
+   ```bash
+   sudo -u postgres psql -d portfolio_ai -f src/database/migrations/008_agent_readonly_role.sql
+   sudo -u postgres psql -d portfolio_ai -c "ALTER ROLE capitalpulse_agent_ro PASSWORD '<long random value>'"
+   ```
+
+2. Store the password and set the user name:
+
+   ```bash
+    aws ssm put-parameter --region us-east-1 --type SecureString --name /capitalpulse/dev/AGENT_DB_RO_PASSWORD --value '<value>'
+   ```
+
+   Add `AGENT_DB_RO_USER=capitalpulse_agent_ro` to `.env`, then deploy.
+
+3. Test: ask the assistant a portfolio question (read), then ask it to add a
+   symbol to the watchlist and confirm (write path still works).
+
+`pg_hba.conf` already allows every database user from the internet rule, so no
+change is needed there.

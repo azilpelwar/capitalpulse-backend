@@ -3,6 +3,7 @@
  * legacy /plaid handler (PLAID_CLIENT_ID, PLAID_SECRET, PLAID_ENV).
  */
 import { Configuration, PlaidApi, PlaidEnvironments } from 'plaid';
+import { getSecrets } from '../secrets.js';
 import type { PlaidSyncClient, PlaidSyncPage } from './plaidSync.js';
 
 let cached: PlaidSyncClient | null = null;
@@ -28,7 +29,17 @@ export function createPlaidSyncClient(env: NodeJS.ProcessEnv = process.env): Pla
   };
 }
 
-export function getPlaidSyncClient(): PlaidSyncClient {
-  if (!cached) cached = createPlaidSyncClient();
+/**
+ * PLAID_SECRET is read from SSM at runtime (src/shared/secrets.js), so the
+ * shared client is built asynchronously.
+ */
+export async function getPlaidSyncClient(): Promise<PlaidSyncClient> {
+  if (!cached) {
+    const secrets = await getSecrets([], { optional: ['PLAID_SECRET'] });
+    cached = createPlaidSyncClient({
+      ...process.env,
+      PLAID_SECRET: secrets.PLAID_SECRET ?? '',
+    });
+  }
   return cached;
 }

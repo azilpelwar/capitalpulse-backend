@@ -9,7 +9,7 @@ import {
   type ApiError,
   type DisplayCurrency,
 } from '../contract.js';
-import { getAgentPool } from '../db.js';
+import { getAgentPool, getAgentReadPool } from '../db.js';
 import { getBedrockClient } from '../loop/bedrock.js';
 import { getMetricsClient } from '../loop/metrics.js';
 import { resolveTiming, runChatTurn } from '../loop/turn.js';
@@ -102,6 +102,7 @@ export async function handleChatStream(
     displayCurrency: parsed.data.displayCurrency ?? DEFAULT_CURRENCY,
     deps: {
       db: getAgentPool(),
+      toolDb: getAgentReadPool(),
       bedrock: getBedrockClient(),
       metrics: getMetricsClient(),
       ...resolveTiming(),
