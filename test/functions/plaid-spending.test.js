@@ -150,3 +150,47 @@ describe('sync_transactions', () => {
     expect(res.body).not.toContain('password');
   });
 });
+
+describe('get_institutions purpose', () => {
+  it('labels investment and spending items and lists a spending item\'s cards', async () => {
+    const client = {
+      release: jest.fn(),
+      query: jest.fn(async (sql, params) => {
+        if (sql.includes('FROM plaid_items')) {
+          return {
+            rows: [
+              { id: 1, institution_name: 'Broker A', products: null, status: 'active' },
+              { id: 2, institution_name: 'Bank B', products: ['transactions'], status: 'active' },
+            ],
+          };
+        }
+        if (sql.includes('FROM plaid_accounts')) {
+          return params[0] === 1
+            ? { rows: [{ id: 10, account_name: 'TFSA', account_type: 'tfsa', mask: '1111', currency: 'CAD' }] }
+            : { rows: [] };
+        }
+        if (sql.includes('FROM bank_accounts')) {
+          expect(params).toEqual(['user_spend_a', '2']);
+          return {
+            rows: [{ id: 'ba_1', account_type: 'credit_card', account_number_last4: '4242', currency: 'CAD', account_name: 'Visa' }],
+          };
+        }
+        return { rows: [] };
+      }),
+    };
+    mockPool.connect.mockResolvedValue(client);
+
+    const res = await handler(event({ action: 'get_institutions' }));
+    expect(res.statusCode).toBe(200);
+    const body = JSON.parse(res.body);
+    expect(body.institutions.map((i) => [i.institution_name, i.purpose])).toEqual([
+      ['Broker A', 'investments'],
+      ['Bank B', 'spending'],
+    ]);
+    expect(body.institutions[0].accounts[0]).toMatchObject({ account_name: 'TFSA', mask: '1111' });
+    expect(body.institutions[1].accounts).toEqual([
+      { account_id: 'ba_1', account_name: 'Visa', account_type: 'credit_card', mask: '4242', currency: 'CAD' },
+    ]);
+    expect(client.release).toHaveBeenCalled();
+  });
+});

@@ -396,21 +396,26 @@ async function getConnectedInstitutions(userId) {
     
     const institutions = await Promise.all(
       items.map(async (item) => {
-        const accounts = await PlaidAccounts.findByItemId(client, item.id);
+        const purpose = itemPurpose(item);
+        const accounts = purpose === 'spending'
+          ? await findSpendingCards(client, userId, item.id)
+          : (await PlaidAccounts.findByItemId(client, item.id)).map(acc => ({
+              account_id: acc.id,
+              account_name: acc.account_name,
+              account_type: acc.account_type,
+              mask: acc.mask,
+              currency: acc.currency,
+            }));
         return {
           item_id: item.id,
           institution_name: item.institution_name,
           institution_id: item.institution_id,
           status: item.status,
+          // 'investments' feeds Holdings; 'spending' feeds the Spending dashboard.
+          purpose,
           connected_at: item.created_at,
           last_synced: item.last_sync,
-          accounts: accounts.map(acc => ({
-            account_id: acc.id,
-            account_name: acc.account_name,
-            account_type: acc.account_type,
-            mask: acc.mask,
-            currency: acc.currency,
-          })),
+          accounts,
         };
       })
     );
@@ -548,6 +553,30 @@ async function getAccountsForItem(userId, itemId) {
 /** Items created before migration 007 have products NULL = investments. */
 function hasInvestmentsProduct(item) {
   return !Array.isArray(item.products) || item.products.includes('investments');
+}
+
+/** Which part of the app an item feeds. Transactions-only items are card spending. */
+function itemPurpose(item) {
+  return hasInvestmentsProduct(item) ? 'investments' : 'spending';
+}
+
+/** Cards a spending item created in bank_accounts (plaid_accounts only holds investment accounts). */
+async function findSpendingCards(client, userId, itemId) {
+  const result = await client.query(
+    `SELECT id, account_type, account_number_last4, currency, source_metadata->>'accountName' AS account_name
+       FROM bank_accounts
+      WHERE user_id = $1 AND source = 'plaid' AND is_active = true
+        AND source_metadata->>'plaidItemId' = $2::text
+      ORDER BY created_at`,
+    [userId, String(itemId)]
+  );
+  return result.rows.map(row => ({
+    account_id: row.id,
+    account_name: row.account_name || 'Credit card',
+    account_type: row.account_type,
+    mask: row.account_number_last4,
+    currency: row.currency,
+  }));
 }
 
 /** Compiled TS entry points; loaded lazily so holdings paths never need dist/. */
