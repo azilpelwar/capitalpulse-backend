@@ -23,9 +23,8 @@ Path: `/capitalpulse/<stage>/<NAME>` (the live stage is `dev`).
 | `CLERK_SECRET_KEY` | `userSync` (email lookup fallback) | no |
 | `AGENT_DB_RO_PASSWORD` | `chat`, `chart` when `AGENT_DB_RO_USER` is set | with the read-only role |
 
-Gmail is parked. `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET` and
-`GMAIL_REDIRECT_URI` are still environment variables, but only on the two Gmail
-functions now, not on every function.
+Gmail is parked and not deployed (docs/PARKED_GMAIL.md), so its OAuth settings
+are no longer on any Lambda.
 
 ## One-time setup (owner, before the first deploy of this change)
 

@@ -736,22 +736,6 @@ async function disconnectBroker(event) {
 }
 
 // ============================================================================
-// PLACEHOLDER FUNCTIONS FOR FUTURE BROKERS
-// ============================================================================
-
-async function handleQuestradeSpecificCallback(event) {
-    return createResponse(501, {
-        error: 'Questrade integration not yet implemented'
-    });
-}
-
-async function handleWealthsimpleSpecificCallback(event) {
-    return createResponse(501, {
-        error: 'Wealthsimple integration not yet implemented'
-    });
-}
-
-// ============================================================================
 // MAIN HANDLER
 // ============================================================================
 
@@ -768,14 +752,6 @@ exports.handler = async (event) => {
         
         if (method === 'POST' && path.includes('/auth/kite/callback')) {
             return await handleKiteSpecificCallback(event);
-        }
-        
-        if (method === 'POST' && path.includes('/auth/questrade/callback')) {
-            return await handleQuestradeSpecificCallback(event);
-        }
-        
-        if (method === 'POST' && path.includes('/auth/wealthsimple/callback')) {
-            return await handleWealthsimpleSpecificCallback(event);
         }
         
         if (method === 'GET' && path.includes('/broker/status')) {

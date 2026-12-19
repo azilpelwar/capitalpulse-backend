@@ -129,7 +129,9 @@ PLAID_REDIRECT_URI=http://localhost:3000/broker/plaid/callback
 SPENDING_WIDGET_ENABLED=false
 ```
 
-### Gmail OAuth Integration
+### Gmail OAuth Integration (parked)
+
+> Gmail is parked and not deployed. These variables are not read by any deployed Lambda. See [PARKED_GMAIL.md](PARKED_GMAIL.md).
 
 ```bash
 # Gmail OAuth Client ID (from Google Cloud Console → APIs & Services → Credentials)

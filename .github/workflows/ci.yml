@@ -79,9 +79,6 @@ jobs:
           DB_POOL_MIN: '1'
           DB_IDLE_TIMEOUT: '10000'
           DB_CONNECTION_TIMEOUT: '10000'
-          GMAIL_CLIENT_ID: ci-placeholder
-          GMAIL_CLIENT_SECRET: ci-placeholder
-          GMAIL_REDIRECT_URI: http://localhost/oauth
           CLERK_JWT_PUBLIC_KEY: ci-placeholder
           CLERK_FRONTEND_API: ci-placeholder
           CLERK_WEBHOOK_SECRET: whsec_ci-placeholder

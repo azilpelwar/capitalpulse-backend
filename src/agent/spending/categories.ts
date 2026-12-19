@@ -61,6 +61,12 @@ const DETAILED_MAP: Record<string, SpendingCategory> = {
   TRAVEL_RENTAL_CARS: 'travel',
   PERSONAL_CARE_GYMS_AND_FITNESS_CENTERS: 'personal',
   PERSONAL_CARE_HAIR_AND_BEAUTY: 'personal',
+  // Loan payments from a chequing account are real spending (card payments are not; see isPlaidCardPayment).
+  LOAN_PAYMENTS_MORTGAGE_PAYMENT: 'home',
+  LOAN_PAYMENTS_CAR_PAYMENT: 'transport',
+  LOAN_PAYMENTS_PERSONAL_LOAN_PAYMENT: 'bills',
+  LOAN_PAYMENTS_STUDENT_LOAN_PAYMENT: 'bills',
+  LOAN_PAYMENTS_OTHER_PAYMENT: 'bills',
 };
 
 const PRIMARY_MAP: Record<string, SpendingCategory> = {
@@ -107,6 +113,35 @@ export function mapPlaidCategory(
 export function isPlaidTransferLike(pfc: PlaidPersonalFinanceCategory): boolean {
   const primary = typeof pfc?.primary === 'string' ? pfc.primary.toUpperCase() : '';
   return primary === 'TRANSFER_IN' || primary === 'TRANSFER_OUT' || primary === 'LOAN_PAYMENTS';
+}
+
+/**
+ * Money movement out of a chequing or savings account that is not spend:
+ * transfers (to savings, a brokerage, another person) and credit card payments
+ * (the card's own purchases are already counted). Other loan payments
+ * (mortgage, car, student) do count. A loan payment Plaid gives no detail for
+ * is left out, so a card payment is never counted twice.
+ */
+export function isPlaidBankNonSpend(pfc: PlaidPersonalFinanceCategory): boolean {
+  const primary = typeof pfc?.primary === 'string' ? pfc.primary.toUpperCase() : '';
+  const detailed = typeof pfc?.detailed === 'string' ? pfc.detailed.toUpperCase() : '';
+  if (primary === 'TRANSFER_IN' || primary === 'TRANSFER_OUT') return true;
+  if (primary === 'LOAN_PAYMENTS' || detailed.startsWith('LOAN_PAYMENTS_')) {
+    return !(
+      detailed === 'LOAN_PAYMENTS_MORTGAGE_PAYMENT' ||
+      detailed === 'LOAN_PAYMENTS_CAR_PAYMENT' ||
+      detailed === 'LOAN_PAYMENTS_PERSONAL_LOAN_PAYMENT' ||
+      detailed === 'LOAN_PAYMENTS_STUDENT_LOAN_PAYMENT' ||
+      detailed === 'LOAN_PAYMENTS_OTHER_PAYMENT'
+    );
+  }
+  return false;
+}
+
+/** Money into a bank account that is income (pay, interest), not a refund of spend. */
+export function isPlaidIncome(pfc: PlaidPersonalFinanceCategory): boolean {
+  const primary = typeof pfc?.primary === 'string' ? pfc.primary.toUpperCase() : '';
+  return primary === 'INCOME';
 }
 
 /**

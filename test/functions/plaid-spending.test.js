@@ -57,14 +57,17 @@ afterEach(() => {
 });
 
 describe('create_link_token', () => {
-  it('purpose spending asks for transactions on credit cards, CA+US, 90 days', async () => {
+  it('purpose spending asks for transactions on cards and chequing/savings, CA+US, 90 days', async () => {
     mockPlaid.linkTokenCreate.mockResolvedValue({ data: { link_token: 'link-sandbox-x', expiration: '2026-12-15T04:00:00Z' } });
     const res = await handler(event({ action: 'create_link_token', purpose: 'spending' }));
     expect(res.statusCode).toBe(200);
     expect(JSON.parse(res.body)).toEqual({ link_token: 'link-sandbox-x', expiration: '2026-12-15T04:00:00Z' });
     const req = mockPlaid.linkTokenCreate.mock.calls[0][0];
     expect(req.products).toEqual(['transactions']);
-    expect(req.account_filters).toEqual({ credit: { account_subtypes: ['credit card'] } });
+    expect(req.account_filters).toEqual({
+      credit: { account_subtypes: ['credit card'] },
+      depository: { account_subtypes: ['checking', 'savings'] },
+    });
     expect(req.country_codes).toEqual(['CA', 'US']);
     expect(req.transactions).toEqual({ days_requested: 90 });
     expect(req.user).toEqual({ client_user_id: 'user_spend_a' });
@@ -148,5 +151,49 @@ describe('sync_transactions', () => {
     const res = await handler(event({ action: 'sync_transactions' }));
     expect(res.statusCode).toBe(500);
     expect(res.body).not.toContain('password');
+  });
+});
+
+describe('get_institutions purpose', () => {
+  it('labels investment and spending items and lists a spending item\'s cards', async () => {
+    const client = {
+      release: jest.fn(),
+      query: jest.fn(async (sql, params) => {
+        if (sql.includes('FROM plaid_items')) {
+          return {
+            rows: [
+              { id: 1, institution_name: 'Broker A', products: null, status: 'active' },
+              { id: 2, institution_name: 'Bank B', products: ['transactions'], status: 'active' },
+            ],
+          };
+        }
+        if (sql.includes('FROM plaid_accounts')) {
+          return params[0] === 1
+            ? { rows: [{ id: 10, account_name: 'TFSA', account_type: 'tfsa', mask: '1111', currency: 'CAD' }] }
+            : { rows: [] };
+        }
+        if (sql.includes('FROM bank_accounts')) {
+          expect(params).toEqual(['user_spend_a', '2']);
+          return {
+            rows: [{ id: 'ba_1', account_type: 'credit_card', account_number_last4: '4242', currency: 'CAD', account_name: 'Visa' }],
+          };
+        }
+        return { rows: [] };
+      }),
+    };
+    mockPool.connect.mockResolvedValue(client);
+
+    const res = await handler(event({ action: 'get_institutions' }));
+    expect(res.statusCode).toBe(200);
+    const body = JSON.parse(res.body);
+    expect(body.institutions.map((i) => [i.institution_name, i.purpose])).toEqual([
+      ['Broker A', 'investments'],
+      ['Bank B', 'spending'],
+    ]);
+    expect(body.institutions[0].accounts[0]).toMatchObject({ account_name: 'TFSA', mask: '1111' });
+    expect(body.institutions[1].accounts).toEqual([
+      { account_id: 'ba_1', account_name: 'Visa', account_type: 'credit_card', mask: '4242', currency: 'CAD' },
+    ]);
+    expect(client.release).toHaveBeenCalled();
   });
 });

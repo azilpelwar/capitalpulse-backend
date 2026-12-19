@@ -5,6 +5,7 @@
 import {
   fetchAllChanges,
   mapPlaidTransaction,
+  trackedAccountType,
   syncAllTransactionItems,
   syncPlaidItem,
   loadTransactionItems,
@@ -35,7 +36,8 @@ const CARD: PlaidAccount = {
   subtype: 'credit card',
   balances: { current: 120.5, iso_currency_code: 'CAD' },
 };
-const CHEQUING: PlaidAccount = { account_id: 'acc_chq', mask: '9999', type: 'depository', balances: { iso_currency_code: 'CAD' } };
+const CHEQUING: PlaidAccount = { account_id: 'acc_chq', mask: '9999', type: 'depository', subtype: 'checking', balances: { iso_currency_code: 'CAD' } };
+const BROKERAGE: PlaidAccount = { account_id: 'acc_inv', mask: '7777', type: 'investment', subtype: 'tfsa', balances: { iso_currency_code: 'CAD' } };
 
 function txn(id: string, amount: number, extra: Partial<PlaidTransaction> = {}): PlaidTransaction {
   return {
@@ -138,6 +140,49 @@ describe('mapPlaidTransaction', () => {
     expect(out.spendKind).toBe('other');
   });
 
+  describe('chequing and savings accounts', () => {
+    const pfc = (primary: string, detailed: string | null = null) => ({ personal_finance_category: { primary, detailed } });
+
+    it('a debit purchase counts as spend', () => {
+      expect(mapPlaidTransaction(txn('t', 20), new Map(), 'checking')).toMatchObject({ spendKind: 'purchase', category: 'groceries' });
+    });
+
+    it('a credit card payment from chequing is not spend (no double count)', () => {
+      const r = mapPlaidTransaction(txn('t', 500, pfc('LOAN_PAYMENTS', 'LOAN_PAYMENTS_CREDIT_CARD_PAYMENT')), new Map(), 'checking');
+      expect(r).toMatchObject({ spendKind: 'other', category: 'other' });
+      // No detail from Plaid: stay on the safe side.
+      expect(mapPlaidTransaction(txn('t', 500, pfc('LOAN_PAYMENTS')), new Map(), 'checking').spendKind).toBe('other');
+    });
+
+    it('transfers in and out are not spend', () => {
+      expect(mapPlaidTransaction(txn('t', 300, pfc('TRANSFER_OUT', 'TRANSFER_OUT_SAVINGS')), new Map(), 'checking').spendKind).toBe('other');
+      expect(mapPlaidTransaction(txn('t', -300, pfc('TRANSFER_IN', 'TRANSFER_IN_SAVINGS')), new Map(), 'savings').spendKind).toBe('other');
+    });
+
+    it('a mortgage payment counts as spend under home', () => {
+      const r = mapPlaidTransaction(
+        txn('t', 1800, { name: 'MORTGAGE PMT', merchant_name: null, ...pfc('LOAN_PAYMENTS', 'LOAN_PAYMENTS_MORTGAGE_PAYMENT') }),
+        new Map(),
+        'checking',
+      );
+      expect(r).toMatchObject({ spendKind: 'purchase', category: 'home' });
+    });
+
+    it('pay and interest are not refunds; a categorised refund is', () => {
+      expect(mapPlaidTransaction(txn('t', -2500, pfc('INCOME', 'INCOME_WAGES')), new Map(), 'checking').spendKind).toBe('other');
+      expect(mapPlaidTransaction(txn('t', -10, { personal_finance_category: null }), new Map(), 'checking').spendKind).toBe('other');
+      expect(mapPlaidTransaction(txn('t', -10), new Map(), 'checking').spendKind).toBe('refund');
+    });
+  });
+
+  it('maps Plaid account types to ours', () => {
+    expect(trackedAccountType({ type: 'credit', subtype: 'credit card' })).toBe('credit_card');
+    expect(trackedAccountType({ type: 'depository', subtype: 'checking' })).toBe('checking');
+    expect(trackedAccountType({ type: 'depository', subtype: 'savings' })).toBe('savings');
+    expect(trackedAccountType({ type: 'investment', subtype: 'tfsa' })).toBeNull();
+    expect(trackedAccountType({ type: 'loan', subtype: 'mortgage' })).toBeNull();
+  });
+
   it('uses authorized_date when present and applies overrides', () => {
     const r = mapPlaidTransaction(txn('t', 3, { authorized_date: '2026-12-01', date: '2026-12-03' }), new Map([['EXAMPLE GROCER', 'home']]));
     expect(r.date).toBe('2026-12-01');
@@ -162,15 +207,31 @@ describe('mapPlaidTransaction', () => {
     const [item] = await loadTransactionItems(db, SPEND_USER.A);
     const first = mockClient({
       '': page({
-        added: [txn('t1', 10), txn('t2', -4), txn('t3', 7, { pending: true }), txn('tx', 99, { account_id: CHEQUING.account_id })],
-        accounts: [CARD, CHEQUING],
+        added: [
+          txn('t1', 10),
+          txn('t2', -4),
+          txn('t3', 7, { pending: true }),
+          // Paying the card from chequing: stored, but never counted as spend.
+          txn('tp', 99, {
+            account_id: CHEQUING.account_id,
+            personal_finance_category: { primary: 'LOAN_PAYMENTS', detailed: 'LOAN_PAYMENTS_CREDIT_CARD_PAYMENT' },
+          }),
+          txn('tx', 50, { account_id: BROKERAGE.account_id }),
+        ],
+        accounts: [CARD, CHEQUING, BROKERAGE],
         next_cursor: 'cur1',
       }),
     });
-    expect(await syncPlaidItem(db, first, item!)).toEqual({ added: 3, modified: 0, removed: 0 });
+    expect(await syncPlaidItem(db, first, item!)).toEqual({ added: 4, modified: 0, removed: 0 });
 
-    const accounts = await c.query(`SELECT account_number_last4, currency, account_type, plaid_account_id FROM bank_accounts WHERE user_id = $1`, [SPEND_USER.A]);
-    expect(accounts.rows).toEqual([{ account_number_last4: '1111', currency: 'CAD', account_type: 'credit_card', plaid_account_id: 'acc_card_1' }]);
+    const accounts = await c.query(
+      `SELECT account_number_last4, currency, account_type, plaid_account_id FROM bank_accounts WHERE user_id = $1 ORDER BY plaid_account_id`,
+      [SPEND_USER.A],
+    );
+    expect(accounts.rows).toEqual([
+      { account_number_last4: '1111', currency: 'CAD', account_type: 'credit_card', plaid_account_id: 'acc_card_1' },
+      { account_number_last4: '9999', currency: 'CAD', account_type: 'checking', plaid_account_id: 'acc_chq' },
+    ]);
 
     const [item2] = await loadTransactionItems(db, SPEND_USER.A);
     expect(item2!.transactions_cursor).toBe('cur1');
@@ -194,6 +255,7 @@ describe('mapPlaidTransaction', () => {
       { external_id: 't1', amount: 11, transaction_type: 'debit', spend_kind: 'purchase', pending: false, source: 'plaid', category: 'groceries' },
       { external_id: 't2', amount: 4, transaction_type: 'credit', spend_kind: 'refund', pending: false, source: 'plaid', category: 'groceries' },
       { external_id: 't4', amount: 2, transaction_type: 'debit', spend_kind: 'purchase', pending: false, source: 'plaid', category: 'groceries' },
+      { external_id: 'tp', amount: 99, transaction_type: 'debit', spend_kind: 'other', pending: false, source: 'plaid', category: 'other' },
     ]);
     const status = await c.query(`SELECT status, error_code, last_sync IS NOT NULL AS synced FROM plaid_items WHERE id = $1`, [itemId]);
     expect(status.rows[0]).toEqual({ status: 'active', error_code: null, synced: true });

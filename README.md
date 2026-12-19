@@ -19,7 +19,7 @@ The frontend lives in [`portfolio-ai-frontend`](https://github.com/azilpelwar/po
 - **Usage limits**: $0.50 per user per day, $5 per user per month, a $5 per day global kill switch, and 6 messages per user per minute.
 - **Knowledge base**: Markdown articles in `kb/` embedded into Postgres with `pgvector`. Transaction search is hybrid (keyword + vector).
 - **Market data**: nightly ECS Fargate jobs on weekdays (Step Functions + EventBridge Scheduler) store end-of-day prices, FX rates and portfolio snapshots.
-- **Bank transactions**: Gmail OAuth plus an email-transaction parser. New Gmail connections are currently paused (see [Security](#security)).
+- **Bank transactions from email**: parked. The Gmail OAuth and email-parser code is kept in the repo but not deployed (see [docs/PARKED_GMAIL.md](docs/PARKED_GMAIL.md)).
 
 ## Architecture
 
@@ -30,7 +30,7 @@ Browser (capitalpulse.app, S3 + Cloudflare)
 API Gateway (REST) ── clerkAuthorizer (Lambda, JWT)
    │
    ├── src/functions/*  JS handlers: portfolio, analytics, brokers (Kite, Plaid),
-   │                    currency, data-fetch, Gmail + email parser, Clerk webhook
+   │                    currency, Clerk webhook
    └── src/agent/*      TS agent: /chat (streaming NDJSON), /chat/confirm, /chart,
                         /conversations, /memories  ──►  Amazon Bedrock
    │
@@ -115,7 +115,7 @@ The `kb:*` scripts read `.env` and write to whichever database `DB_HOST` points 
 - **Errors and logs:** clients get generic 5xx messages. Logs record a request summary, not the full event or tokens.
 - **Kite tokens:** encrypted with AES-256.
 - **Database:** connections use TLS.
-- **Gmail:** new Gmail connections are paused (`GMAIL_OAUTH_ENABLED=false`) until OAuth `state` is bound to the signed-in session.
+- **Gmail:** parked and not deployed. Before re-enabling, OAuth `state` must be bound to the signed-in session (see [docs/PARKED_GMAIL.md](docs/PARKED_GMAIL.md)).
 - **CI:** GitHub Actions run with read-only token permissions, and actions are pinned to commit SHAs.
 - **Reporting:** to report a vulnerability, open a GitHub issue without exploit details, or contact the author directly.
 
@@ -127,7 +127,7 @@ src/
                 charts, confirm, memory, kb
   functions/    JS Lambda handlers (authorizer, user-sync, portfolio-api, analytics-api,
                 broker-integration, plaid-integration, currency-converter,
-                data-fetcher, gmail-auth, email-transaction-parser)
+                plus parked, undeployed: gmail-auth, email-transaction-parser)
   database/     connection pool, models, schema.sql (CI only), migrations/
   shared/       request logging and helpers
 jobs/market-data/   nightly prices + FX + snapshot job (Docker, ECS Fargate)
@@ -169,7 +169,7 @@ This project is also a working example of agent-driven development.
 ## Status
 
 - **Live:** auth, portfolio, analytics, the AI assistant, nightly market data, and Kite and Plaid (sandbox).
-- **In progress:** bank-transaction capture (Gmail paused), transaction categorization, family view, Flinks, and moving the remaining handlers to TypeScript.
+- **In progress:** transaction categorization, family view, Flinks, and moving the remaining handlers to TypeScript.
 
 ## License
 
