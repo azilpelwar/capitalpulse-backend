@@ -99,6 +99,11 @@ describe('exchange_token purpose spending', () => {
     const [sql, params] = mockPool.query.mock.calls[0];
     expect(sql).toContain("ARRAY['transactions']");
     expect(params[0]).toBe('user_spend_a');
+    // The access token is stored encrypted (AES-256-GCM), never in plaintext.
+    expect(params[4]).toMatch(/^enc:v1:/);
+    expect(JSON.stringify(params)).not.toContain('access-sandbox-x');
+    const { decryptToken } = require('../../src/shared/token-crypto');
+    await expect(decryptToken(params[4])).resolves.toBe('access-sandbox-x');
     expect(mockSpending.initialSyncForItem).toHaveBeenCalledWith(mockPool, 'user_spend_a', 42, expect.any(Object));
     expect(mockPool.connect).not.toHaveBeenCalled();
   });

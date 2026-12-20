@@ -20,6 +20,7 @@
  *
  * The Plaid client and the DB are injected so this is unit-testable.
  */
+import { decryptToken } from '../tokenCrypto.js';
 import {
   isPlaidBankNonSpend,
   isPlaidIncome,
@@ -444,13 +445,16 @@ export async function loadTransactionItems(
       ORDER BY id`,
     [userId ?? null],
   );
-  return (result.rows as PlaidItemRow[]).map((r) => ({
-    id: Number(r.id),
-    user_id: String(r.user_id),
-    access_token: String(r.access_token),
-    institution_name: String(r.institution_name),
-    transactions_cursor: r.transactions_cursor == null ? null : String(r.transactions_cursor),
-  }));
+  // access_token is encrypted at rest; decrypt it here, in memory only.
+  return Promise.all(
+    (result.rows as PlaidItemRow[]).map(async (r) => ({
+      id: Number(r.id),
+      user_id: String(r.user_id),
+      access_token: await decryptToken(String(r.access_token)),
+      institution_name: String(r.institution_name),
+      transactions_cursor: r.transactions_cursor == null ? null : String(r.transactions_cursor),
+    })),
+  );
 }
 
 /**

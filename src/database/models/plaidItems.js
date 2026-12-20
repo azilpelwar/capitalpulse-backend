@@ -14,7 +14,7 @@
  * @param {string} data.plaid_item_id - Plaid's Item ID
  * @param {string} data.institution_name - Institution name (e.g., "TD Ameritrade")
  * @param {string} data.institution_id - Plaid's institution ID
- * @param {string} data.access_token - Plaid access token (should be encrypted)
+ * @param {string} data.access_token - Plaid access token, already encrypted with shared/token-crypto encryptToken()
  * @param {string} data.status - Status: 'active', 'error', 'login_required'
  * @returns {Promise<Object>} Created Plaid Item
  */
