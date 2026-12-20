@@ -67,7 +67,7 @@ export type HoldingMap =
       isin: string | null;
       currency: string;
     }
-  | { skip: true; reason: string };
+  | { skip: true; reason: string; cash?: boolean };
 
 export interface PriceBar extends DailyBar {
   securityId: number;

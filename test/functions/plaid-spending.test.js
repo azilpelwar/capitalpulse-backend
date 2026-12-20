@@ -10,6 +10,8 @@ const mockPlaid = {
   itemGet: jest.fn(),
   institutionsGetById: jest.fn(),
   transactionsSync: jest.fn(),
+  accountsGet: jest.fn(),
+  itemRemove: jest.fn(),
 };
 
 jest.mock('plaid', () => ({
@@ -114,7 +116,11 @@ describe('exchange_token purpose spending', () => {
     mockPlaid.itemPublicTokenExchange.mockResolvedValue({ data: { access_token: 'access-sandbox-x', item_id: 'item-x' } });
     mockPlaid.itemGet.mockResolvedValue({ data: { item: { institution_id: 'ins_1' } } });
     mockPlaid.institutionsGetById.mockResolvedValue({ data: { institution: { name: 'Example Bank' } } });
-    mockPool.query.mockResolvedValue({ rows: [{ id: 42 }] });
+    mockPlaid.accountsGet.mockResolvedValue({ data: { accounts: [
+      { account_id: 'acc-card', name: 'Visa', type: 'credit', subtype: 'credit card', mask: '1234' },
+    ] } });
+    mockPool.query.mockImplementation(async (sql) =>
+      (String(sql).includes('INSERT INTO plaid_items') ? { rows: [{ id: 42 }] } : { rows: [] }));
   });
 
   it('stores a transactions item and runs the initial sync, no holdings sync', async () => {
@@ -122,7 +128,7 @@ describe('exchange_token purpose spending', () => {
     const res = await handler(event({ action: 'exchange_token', public_token: 'public-sandbox-x', purpose: 'spending' }));
     expect(res.statusCode).toBe(200);
     expect(JSON.parse(res.body)).toMatchObject({ success: true, message: 'Connected to Example Bank' });
-    const [sql, params] = mockPool.query.mock.calls[0];
+    const [sql, params] = mockPool.query.mock.calls.find(([q]) => String(q).includes('INSERT INTO plaid_items'));
     expect(sql).toContain("ARRAY['transactions']");
     expect(params[0]).toBe('user_spend_a');
     // The access token is stored encrypted (AES-256-GCM), never in plaintext.
@@ -149,6 +155,24 @@ describe('exchange_token purpose spending', () => {
     expect(res.statusCode).toBe(500);
     expect(res.body).not.toContain('upstream detail');
     expect(JSON.parse(res.body).success).toBe(false);
+  });
+
+  it('refuses a card that is already connected and removes the new Plaid item', async () => {
+    mockPool.query.mockImplementation(async (sql) => {
+      const q = String(sql);
+      if (q.includes('FROM plaid_items WHERE user_id = $1 AND institution_id')) {
+        return { rows: [{ id: 7, products: ['transactions'], institution_name: 'Example Bank' }] };
+      }
+      if (q.includes('FROM bank_accounts')) {
+        return { rows: [{ account_name: 'Visa', account_type: 'credit_card', account_number_last4: '1234' }] };
+      }
+      return { rows: [{ id: 42 }] };
+    });
+    const res = await handler(event({ action: 'exchange_token', public_token: 'public-sandbox-x', purpose: 'spending' }));
+    expect(res.statusCode).toBe(409);
+    expect(mockPlaid.itemRemove).toHaveBeenCalledWith({ access_token: 'access-sandbox-x' });
+    expect(mockPool.query.mock.calls.some(([q]) => String(q).includes('INSERT INTO plaid_items'))).toBe(false);
+    expect(mockSpending.initialSyncForItem).not.toHaveBeenCalled();
   });
 
   it('requires public_token', async () => {

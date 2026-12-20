@@ -14,6 +14,7 @@ const mockPlaid = {
   institutionsGetById: jest.fn(),
   accountsGet: jest.fn(),
   investmentsHoldingsGet: jest.fn(),
+  itemRemove: jest.fn(),
 };
 
 jest.mock('plaid', () => ({
@@ -73,6 +74,17 @@ function fakeDb({ items = [], accounts = [], holdings = [] } = {}) {
     if (sql.startsWith('SELECT * FROM plaid_items WHERE id')) {
       return { rows: db.items.filter((i) => String(i.id) === String(params[0])) };
     }
+    if (sql.startsWith('SELECT id, products, institution_name FROM plaid_items WHERE user_id = $1 AND institution_id = $2')) {
+      return { rows: db.items.filter((i) => i.user_id === params[0] && i.institution_id === params[1]) };
+    }
+    if (sql.startsWith('SELECT account_name, account_type, mask FROM plaid_accounts WHERE plaid_item_id')) {
+      return { rows: db.accounts.filter((a) => String(a.plaid_item_id) === String(params[0])) };
+    }
+    if (sql.startsWith('UPDATE plaid_accounts SET account_type')) {
+      const acc = db.accounts.find((a) => a.id === params[0]);
+      if (acc) acc.account_type = params[1];
+      return { rows: [], rowCount: acc ? 1 : 0 };
+    }
     if (sql.startsWith('SELECT * FROM plaid_items WHERE user_id')) {
       return { rows: db.items.filter((i) => i.user_id === params[0]) };
     }
@@ -115,6 +127,7 @@ function fakeDb({ items = [], accounts = [], holdings = [] } = {}) {
 
 // Wealthsimple-shaped link: 2 investment accounts + 1 cash account Plaid also returns.
 const PLAID_ACCOUNTS = [
+  { account_id: 'fhsaACCT', name: 'Self-directed FHSA', type: 'investment', subtype: 'brokerage', mask: '4444', balances: { iso_currency_code: 'CAD' } },
   { account_id: 'pgqj9XEN', name: 'TFSA', type: 'investment', subtype: 'tfsa', mask: '1111', balances: { iso_currency_code: 'CAD' } },
   { account_id: 'nomVgqOK', name: 'RRSP', type: 'investment', subtype: 'rrsp', mask: '2222', balances: { iso_currency_code: 'CAD' } },
   { account_id: 'cashACCT', name: 'Cash', type: 'depository', subtype: 'checking', mask: '3333', balances: { iso_currency_code: 'CAD' } },
@@ -151,12 +164,12 @@ describe('exchange_token initial holdings sync', () => {
     const body = JSON.parse(res.body);
 
     expect(res.statusCode).toBe(200);
-    expect(db.accounts.map((a) => a.plaid_account_id)).toEqual(['pgqj9XEN', 'nomVgqOK']); // cash account filtered
+    expect(db.accounts.map((a) => a.plaid_account_id)).toEqual(['fhsaACCT', 'pgqj9XEN', 'nomVgqOK']); // cash account filtered
     expect(body.initialSync).toMatchObject({ success: true, synced: 2 });
     expect(db.holdings.map((h) => h.symbol).sort()).toEqual(['VFV', 'XEQT']);
     expect(console.warn).not.toHaveBeenCalledWith(expect.stringContaining('no matching account'));
     // Response shape for the web app is unchanged.
-    expect(body.accounts[0]).toEqual({ id: 5, name: 'TFSA', type: 'tfsa', mask: '1111' });
+    expect(body.accounts[1]).toEqual({ id: 6, name: 'TFSA', type: 'tfsa', mask: '1111' });
   });
 
   it('uses the security or account currency when the holding has none (not USD)', async () => {
@@ -230,5 +243,82 @@ describe('sync_all', () => {
     expect(res.statusCode).toBe(200);
     expect(body.items_synced).toBe(1);
     expect(db.holdings.map((h) => h.symbol)).toEqual(['XEQT']);
+  });
+});
+
+describe('account type', () => {
+  it('stores FHSA from the account name when Plaid says only "brokerage"', async () => {
+    const db = fakeDb();
+    await handler(event({ action: 'exchange_token', public_token: 'public-x' }));
+    expect(db.accounts.find((a) => a.plaid_account_id === 'fhsaACCT').account_type).toBe('fhsa');
+  });
+
+  it('fixes an FHSA already stored as brokerage on the next sync', async () => {
+    const db = fakeDb({
+      items: [{ id: 3, user_id: USER, institution_name: 'Wealthsimple', access_token: 'enc:a', products: null }],
+      accounts: [{ id: 7, plaid_item_id: 3, plaid_account_id: 'fhsaACCT', account_name: 'Self-directed FHSA', account_type: 'brokerage', currency: 'CAD' }],
+    });
+    await handler(event({ action: 'sync_holdings', item_id: '3' }));
+    expect(db.accounts[0].account_type).toBe('fhsa');
+  });
+});
+
+describe('US stocks in a CAD account (Wealthsimple values were 20-30% low)', () => {
+  it('stores US listings in USD and keeps a same-ticker CAD CDR separate', async () => {
+    mockPlaid.investmentsHoldingsGet.mockResolvedValue({
+      data: {
+        securities: [
+          { security_id: 's-amzn', ticker_symbol: 'AMZN', iso_currency_code: 'USD', market_identifier_code: 'XNAS' },
+          { security_id: 's-amzn-cdr', ticker_symbol: 'AMZN', iso_currency_code: 'CAD', market_identifier_code: null },
+          { security_id: 's-zmmk', ticker_symbol: 'ZMMK', iso_currency_code: 'CAD', market_identifier_code: 'XTSE' },
+        ],
+        holdings: [
+          { account_id: 'nomVgqOK', security_id: 's-amzn', quantity: 2.4193, institution_price: 266.18, iso_currency_code: 'CAD' },
+          { account_id: 'nomVgqOK', security_id: 's-amzn-cdr', quantity: 5, institution_price: 30, iso_currency_code: 'CAD' },
+          { account_id: 'nomVgqOK', security_id: 's-zmmk', quantity: 201, institution_price: 49.89, iso_currency_code: 'CAD' },
+        ],
+      },
+    });
+    const db = fakeDb();
+    await handler(event({ action: 'exchange_token', public_token: 'public-x' }));
+    const bySymbol = Object.fromEntries(db.holdings.map((h) => [h.symbol, h.currency]));
+    expect(bySymbol).toEqual({ AMZN: 'USD', 'AMZN.NE': 'CAD', 'ZMMK.TO': 'CAD' });
+  });
+});
+
+describe('duplicate links', () => {
+  function existingWealthsimple() {
+    return fakeDb({
+      items: [{ id: 3, user_id: USER, institution_id: 'ins_ws', institution_name: 'Wealthsimple', access_token: 'enc:a', products: null }],
+      accounts: [{ id: 5, plaid_item_id: 3, plaid_account_id: 'old-tfsa', account_name: 'TFSA', account_type: 'tfsa', mask: '1111', currency: 'CAD' }],
+    });
+  }
+
+  it('refuses accounts that are already connected, and removes the new Plaid item', async () => {
+    const db = existingWealthsimple();
+    const res = await handler(event({ action: 'exchange_token', public_token: 'public-x' }));
+    expect(res.statusCode).toBe(409);
+    expect(JSON.parse(res.body).message).toMatch(/disconnect the existing connection/i);
+    expect(mockPlaid.itemRemove).toHaveBeenCalledWith({ access_token: 'access-prod-ws' });
+    expect(db.items).toHaveLength(1);
+    expect(mockPlaid.investmentsHoldingsGet).not.toHaveBeenCalled();
+  });
+
+  it("lets a second person's login at the same institution through", async () => {
+    const db = existingWealthsimple();
+    mockPlaid.accountsGet.mockResolvedValue({ data: { accounts: [
+      { account_id: 'wife-tfsa', name: 'TFSA', type: 'investment', subtype: 'tfsa', mask: '9999', balances: { iso_currency_code: 'CAD' } },
+    ] } });
+    const res = await handler(event({ action: 'exchange_token', public_token: 'public-x' }));
+    expect(res.statusCode).toBe(200);
+    expect(db.items).toHaveLength(2);
+    expect(mockPlaid.itemRemove).not.toHaveBeenCalled();
+  });
+
+  it("does not compare against another user's connections", async () => {
+    const db = existingWealthsimple();
+    db.items[0].user_id = 'someone_else';
+    const res = await handler(event({ action: 'exchange_token', public_token: 'public-x' }));
+    expect(res.statusCode).toBe(200);
   });
 });
