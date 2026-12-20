@@ -26,7 +26,7 @@ interface TransactionSymbolRow {
   security_name: string | null;
 }
 
-/** investment_transactions arrives with backend migration 009; the job must run before and after it. */
+/** investment_transactions arrives with backend migration 010; the job must run before and after it. */
 async function hasTransactionsTable(pool: DbPool): Promise<boolean> {
   const result = await pool.query<{ t: string | null }>(
     "SELECT to_regclass('public.investment_transactions')::text AS t",

@@ -1,5 +1,5 @@
 -- =============================================================================
--- Migration 009: Plaid investment transactions (real net worth history).
+-- Migration 010: Plaid investment transactions (real net worth history).
 --
 -- Purpose: store up to 24 months of buys, sells, dividends, contributions,
 -- withdrawals and fees from Plaid Investments, so net worth history can be

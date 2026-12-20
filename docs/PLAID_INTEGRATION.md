@@ -129,7 +129,7 @@ Use these to test in Sandbox mode:
 
 ## Investment transactions and net worth history
 
-Every investments holdings sync (link, Sync, Sync all) also calls `/investments/transactions/get` for the last 24 months and stores the result in `investment_transactions` (migration 009). Code: `src/functions/plaid-integration/investment-transactions.js`.
+Every investments holdings sync (link, Sync, Sync all) also calls `/investments/transactions/get` for the last 24 months and stores the result in `investment_transactions` (migration 010). Code: `src/functions/plaid-integration/investment-transactions.js`.
 
 - `quantity` is the share change: buys positive, sells negative (forced, since some institutions send both positive), cash-only rows 0.
 - `symbol` is the symbol the holdings sync stored for the same account, so a trade joins its holding on `(plaid_account_id, symbol)`.

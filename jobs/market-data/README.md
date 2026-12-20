@@ -9,7 +9,7 @@ Nightly sync and historical backfill for securities, prices, and FX rates.
 - `fx_rates`
 - `job_runs`
 - `holdings.security_id`
-- `investment_transactions.security_id` (backend migration 009; skipped while the table does not exist)
+- `investment_transactions.security_id` (backend migration 010; skipped while the table does not exist)
 
 `sync` also prices securities that only appear in Plaid investment transactions from the last 400 days (positions sold since), so net worth history can value them.
 

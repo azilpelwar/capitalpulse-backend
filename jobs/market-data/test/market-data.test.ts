@@ -572,7 +572,7 @@ describe('investment transaction securities', () => {
     expect(active?.sql).toContain('FROM investment_transactions t');
   });
 
-  it('skips transactions before backend migration 009 exists', async () => {
+  it('skips transactions before backend migration 010 exists', async () => {
     const sqls: string[] = [];
     const pool = {
       query: async (sql: string) => {
