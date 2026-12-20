@@ -327,6 +327,9 @@ describe('dry-run security ids', () => {
     ];
     const pool = {
       query: async (sql: string) => {
+        if (sql.includes('to_regclass')) {
+          return { rows: [{ t: null }], rowCount: 1 };
+        }
         if (sql.includes('FROM holdings')) {
           return { rows: holdings, rowCount: holdings.length };
         }
@@ -486,6 +489,9 @@ describe('unsupported instruments', () => {
     const pool = {
       query: async (sql: string) => {
         sqls.push(sql);
+        if (sql.includes('to_regclass')) {
+          return { rows: [{ t: null }], rowCount: 1 };
+        }
         if (sql.includes('FROM securities s')) {
           return { rows: [], rowCount: 0 };
         }
@@ -518,6 +524,74 @@ describe('unsupported instruments', () => {
     expect(deactivated.every((sql) => sql.includes('is_active = false'))).toBe(true);
     const inserts = sqls.filter((sql) => sql.includes('INSERT INTO securities'));
     expect(inserts.length).toBeGreaterThanOrEqual(BENCHMARKS.length);
+  });
+});
+
+describe('investment transaction securities', () => {
+  it('creates and links securities for positions sold since, and prices them', async () => {
+    const sqls: Array<{ sql: string; params?: unknown[] }> = [];
+    let inserted = 0;
+    const pool = {
+      query: async (sql: string, params?: unknown[]) => {
+        sqls.push({ sql, params });
+        if (sql.includes('to_regclass')) {
+          return { rows: [{ t: 'investment_transactions' }], rowCount: 1 };
+        }
+        if (sql.includes('SELECT DISTINCT ON (symbol, currency)')) {
+          return {
+            rows: [{ symbol: 'ZSOLD.TO', currency: 'CAD', isin: null, security_name: 'Sold ETF' }],
+            rowCount: 1,
+          };
+        }
+        if (sql.includes('INSERT INTO securities')) {
+          inserted += 1;
+          return { rows: [{ id: 100 + inserted, inserted: true }], rowCount: 1 };
+        }
+        if (sql.includes('symbol_overrides')) {
+          return { rows: [{ symbol_overrides: {}, first_price_date: null }], rowCount: 1 };
+        }
+        if (sql.includes('UPDATE investment_transactions')) {
+          return { rows: [], rowCount: 2 };
+        }
+        if (sql.includes('FROM securities s')) {
+          return { rows: [], rowCount: 0 };
+        }
+        if (sql.includes('FROM holdings')) {
+          return { rows: [], rowCount: 0 };
+        }
+        throw new Error(sql);
+      },
+    } as unknown as DbPool;
+    const stats = emptyStats();
+    await syncSecurities(pool, stats, false);
+
+    const link = sqls.find((call) => call.sql.includes('UPDATE investment_transactions'));
+    expect(link?.params).toEqual([100 + inserted, 'ZSOLD.TO', 'CAD']);
+    const active = sqls.find((call) => call.sql.includes('FROM securities s'));
+    expect(active?.sql).toContain('(true AND EXISTS');
+    expect(active?.sql).toContain('FROM investment_transactions t');
+  });
+
+  it('skips transactions before backend migration 009 exists', async () => {
+    const sqls: string[] = [];
+    const pool = {
+      query: async (sql: string) => {
+        sqls.push(sql);
+        if (sql.includes('to_regclass')) {
+          return { rows: [{ t: null }], rowCount: 1 };
+        }
+        if (sql.includes('INSERT INTO securities')) {
+          return { rows: [{ id: 1, inserted: false }], rowCount: 1 };
+        }
+        if (sql.includes('FROM securities s') || sql.includes('FROM holdings')) {
+          return { rows: [], rowCount: 0 };
+        }
+        throw new Error(sql);
+      },
+    } as unknown as DbPool;
+    await syncSecurities(pool, emptyStats(), false);
+    expect(sqls.some((sql) => sql.includes('SELECT DISTINCT ON (symbol, currency)'))).toBe(false);
+    expect(sqls.find((sql) => sql.includes('FROM securities s'))).toContain('(false AND EXISTS');
   });
 });
 

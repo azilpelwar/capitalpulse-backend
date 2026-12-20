@@ -127,6 +127,30 @@ Use these to test in Sandbox mode:
 
 ---
 
+## Investment transactions and net worth history
+
+Every investments holdings sync (link, Sync, Sync all) also calls `/investments/transactions/get` for the last 24 months and stores the result in `investment_transactions` (migration 009). Code: `src/functions/plaid-integration/investment-transactions.js`.
+
+- `quantity` is the share change: buys positive, sells negative (forced, since some institutions send both positive), cash-only rows 0.
+- `symbol` is the symbol the holdings sync stored for the same account, so a trade joins its holding on `(plaid_account_id, symbol)`.
+- Rows Plaid stops returning inside the window are deleted (canceled/corrected trades).
+- `plaid_items.investment_tx_since` is the earliest trade date imported. It only ever moves earlier.
+- A failure (for example `PRODUCT_NOT_READY` right after a link) is logged and never fails the holdings sync. The next Sync retries.
+
+`GET /analytics?action=history` rebuilds shares per day as `shares today - sum(quantity after that day)` per (account, security), including positions sold since. Each point has `source`:
+
+| source | meaning |
+| --- | --- |
+| `actual` | nightly `portfolio_snapshots` row |
+| `rebuilt` | every position on that day is covered by imported transactions |
+| `estimated` | some position has no transactions that far back (before `investment_tx_since`, or Kite/manual holdings): today's shares at that day's close |
+
+The nightly market-data job links transaction symbols to `securities` and prices sold positions (`jobs/market-data/README.md`).
+
+### Pricing new holdings right away
+
+After a sync, if this user has holdings or trades with no matched security that were added after the last market-data run started, the Lambda starts the `capitalpulse-nightly-jobs` state machine (`price-new-holdings.js`). The execution is named after the 30-minute window (`on-sync-2026-12-20T2330`), so there is at most one extra run per 30 minutes for the whole app. Needs `NIGHTLY_JOBS_STATE_MACHINE_ARN` and `states:StartExecution` (both in `serverless.yml`).
+
 ## API Actions Reference
 
 | Action | Payload | Description |

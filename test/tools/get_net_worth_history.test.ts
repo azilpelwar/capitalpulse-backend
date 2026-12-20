@@ -3,6 +3,7 @@ import { registerReadTools } from '../../src/agent/tools/registerReadTools';
 import {
   buildNetWorthHistorySql,
   getNetWorthHistoryTool,
+  NET_WORTH_POSITIONS_SQL,
 } from '../../src/agent/tools/get_net_worth_history';
 import { FOOTNOTE_NET_WORTH_SHARE_COUNTS } from '../../src/agent/tools/shared/footnotes';
 import { SERIES_POINT_CAP } from '../../src/agent/tools/shared/downsample';
@@ -20,66 +21,15 @@ import {
 } from './harness';
 
 /**
- * Exact SQL from `analytics.getNetWorthHistory` (JS, untouched). Run via the
- * harness client so tests never open the production connection pool.
+ * SQL from `analytics.getNetWorthHistory` (JS). Run via the harness client so
+ * tests never open the production connection pool (the pool is lazy).
  */
-const JS_NET_WORTH_HISTORY_SQL = `
-WITH held AS (
-  SELECT h.id, h.shares, h.currency, h.security_id
-  FROM holdings h
-  JOIN securities s ON s.id = h.security_id
-  WHERE h.user_id = $1 AND h.shares > 0 AND s.is_active AND s.currency = h.currency
-),
-days AS (
-  SELECT DISTINCT sp.price_date AS d
-  FROM security_prices sp
-  WHERE sp.security_id IN (SELECT security_id FROM held)
-    AND sp.price_date >= $2::date
-),
-est AS (
-  SELECT days.d, held.currency, SUM(held.shares * px.close) AS value
-  FROM days
-  CROSS JOIN held
-  JOIN LATERAL (
-    SELECT p.close FROM security_prices p
-    WHERE p.security_id = held.security_id AND p.price_date <= days.d
-    ORDER BY p.price_date DESC LIMIT 1
-  ) px ON true
-  GROUP BY days.d, held.currency
-),
-snap AS (
-  SELECT snapshot_date AS d, currency, market_value AS value
-  FROM portfolio_snapshots
-  WHERE user_id = $1 AND snapshot_date >= $2::date
-),
-merged AS (
-  SELECT d, currency, value, true AS estimated FROM est
-  WHERE d NOT IN (SELECT d FROM snap)
-  UNION ALL
-  SELECT d, currency, value, false FROM snap
-),
-converted AS (
-  SELECT m.d, m.estimated, m.currency, m.value,
-         CASE WHEN m.currency = 'USD' THEN 1 ELSE src.rate END AS usd_per_unit_inv,
-         CASE WHEN $3 = 'USD' THEN 1 ELSE tgt.rate END AS usd_to_target
-  FROM merged m
-  LEFT JOIN LATERAL (
-    SELECT rate FROM fx_rates WHERE base = 'USD' AND quote = m.currency AND rate_date <= m.d
-    ORDER BY rate_date DESC LIMIT 1
-  ) src ON true
-  LEFT JOIN LATERAL (
-    SELECT rate FROM fx_rates WHERE base = 'USD' AND quote = $3 AND rate_date <= m.d
-    ORDER BY rate_date DESC LIMIT 1
-  ) tgt ON true
-)
-SELECT d AS date,
-       round(SUM(value / usd_per_unit_inv * usd_to_target), 2) AS value,
-       bool_or(estimated) AS estimated,
-       count(*) FILTER (WHERE usd_per_unit_inv IS NULL OR usd_to_target IS NULL) AS missing_fx
-FROM converted
-GROUP BY d
-ORDER BY d
-`;
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const analyticsModel = require('../../src/database/models/analytics') as {
+  NET_WORTH_HISTORY_SQL: string;
+  NET_WORTH_POSITIONS_SQL: string;
+};
+const JS_NET_WORTH_HISTORY_SQL = analyticsModel.NET_WORTH_HISTORY_SQL;
 
 if (process.env.CI === 'true' && !shouldRunToolsDb) {
   throw new Error(
@@ -160,22 +110,10 @@ if (process.env.CI === 'true' && !shouldRunToolsDb) {
     );
   });
 
-  it('guards JS SQL copy still matches analytics.js [test]', async () => {
-    // N7: byte-check the inlined JS SQL against the model source.
-    const fs = await import('node:fs');
-    const path = await import('node:path');
-    const analyticsPath = path.join(
-      __dirname,
-      '../../src/database/models/analytics.js',
-    );
-    const src = fs.readFileSync(analyticsPath, 'utf8');
-    // Extract the getNetWorthHistory query template loosely — require key CTEs.
-    expect(src).toContain('WITH held AS');
-    expect(src).toContain('FROM portfolio_snapshots');
-    expect(JS_NET_WORTH_HISTORY_SQL).toContain('WITH held AS');
-    expect(JS_NET_WORTH_HISTORY_SQL.replace(/\s+/g, ' ').trim()).toContain(
-      'bool_or(estimated) AS estimated',
-    );
+  it('keeps the positions SQL identical to analytics.js [test]', () => {
+    expect(NET_WORTH_POSITIONS_SQL).toBe(analyticsModel.NET_WORTH_POSITIONS_SQL);
+    expect(JS_NET_WORTH_HISTORY_SQL).toContain(NET_WORTH_POSITIONS_SQL.trim());
+    expect(buildNetWorthHistorySql()).toContain(NET_WORTH_POSITIONS_SQL.trim());
   });
 
   it('matches analytics.getNetWorthHistory converted per day on the seed [test]', async () => {

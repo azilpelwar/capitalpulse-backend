@@ -44,6 +44,76 @@ type NetWorthSqlRow = {
 const EMPTY_MESSAGE = 'No net worth history found for this account.';
 
 /**
+ * Positions over time: shares today minus Plaid transactions after each day.
+ * Identical copy of NET_WORTH_POSITIONS_SQL in src/database/models/analytics.js
+ * (the agent's tsconfig cannot import it); a test checks they match.
+ */
+export const NET_WORTH_POSITIONS_SQL = `
+cur AS (
+  SELECT h.plaid_account_id AS acct, h.security_id, h.currency, SUM(h.shares) AS shares
+  FROM holdings h
+  JOIN securities s ON s.id = h.security_id
+  WHERE h.user_id = $1 AND h.shares > 0 AND s.is_active AND s.currency = h.currency
+  GROUP BY h.plaid_account_id, h.security_id, h.currency
+),
+tx AS (
+  SELECT t.plaid_account_id AS acct,
+         COALESCE(t.security_id, hh.security_id) AS security_id,
+         t.trade_date, t.quantity
+  FROM investment_transactions t
+  LEFT JOIN LATERAL (
+    SELECT h.security_id FROM holdings h
+    WHERE h.user_id = t.user_id AND h.broker_source = 'plaid'
+      AND h.plaid_account_id = t.plaid_account_id AND h.symbol = t.symbol
+      AND h.security_id IS NOT NULL
+    LIMIT 1
+  ) hh ON true
+  WHERE t.user_id = $1 AND t.quantity <> 0 AND t.trade_date > $2::date
+),
+keys AS (
+  SELECT acct, security_id, currency FROM cur
+  UNION
+  SELECT tx.acct, tx.security_id, s.currency
+  FROM tx JOIN securities s ON s.id = tx.security_id
+  WHERE s.is_active
+),
+cov AS (
+  SELECT pa.id AS acct, pi.investment_tx_since AS since
+  FROM plaid_accounts pa
+  JOIN plaid_items pi ON pi.id = pa.plaid_item_id
+  WHERE pi.user_id = $1 AND pi.investment_tx_since IS NOT NULL
+),
+days AS (
+  SELECT DISTINCT sp.price_date AS d
+  FROM security_prices sp
+  WHERE sp.security_id IN (SELECT security_id FROM keys)
+    AND sp.price_date >= $2::date
+),
+pos AS (
+  SELECT days.d, k.security_id, k.currency,
+         GREATEST(COALESCE(c.shares, 0) - COALESCE((
+           SELECT SUM(tx.quantity) FROM tx
+           WHERE tx.acct = k.acct AND tx.security_id = k.security_id AND tx.trade_date > days.d
+         ), 0), 0) AS shares,
+         (cov.since IS NULL OR days.d < cov.since) AS estimated
+  FROM days
+  CROSS JOIN keys k
+  LEFT JOIN cur c ON c.acct IS NOT DISTINCT FROM k.acct AND c.security_id = k.security_id
+  LEFT JOIN cov ON cov.acct = k.acct
+),
+est AS (
+  SELECT pos.d, pos.currency, SUM(pos.shares * px.close) AS value, bool_or(pos.estimated) AS estimated
+  FROM pos
+  JOIN LATERAL (
+    SELECT p.close FROM security_prices p
+    WHERE p.security_id = pos.security_id AND p.price_date <= pos.d
+    ORDER BY p.price_date DESC LIMIT 1
+  ) px ON true
+  WHERE pos.shares > 0
+  GROUP BY pos.d, pos.currency
+)`;
+
+/**
  * Core SQL port of analytics.getNetWorthHistory, with FX via fxRateSql
  * (same-currency=1, ≤5-day lookback, else NULL → dropped).
  */
@@ -53,36 +123,14 @@ export function buildNetWorthHistorySql(): string {
   const rateToTarget = fxRateSql('m.currency', '$3::text', 'm.d');
 
   return `
-WITH held AS (
-  SELECT h.id, h.shares, h.currency, h.security_id
-  FROM holdings h
-  JOIN securities s ON s.id = h.security_id
-  WHERE h.user_id = $1 AND h.shares > 0 AND s.is_active AND s.currency = h.currency
-),
-days AS (
-  SELECT DISTINCT sp.price_date AS d
-  FROM security_prices sp
-  WHERE sp.security_id IN (SELECT security_id FROM held)
-    AND sp.price_date >= $2::date
-),
-est AS (
-  SELECT days.d, held.currency, SUM(held.shares * px.close) AS value
-  FROM days
-  CROSS JOIN held
-  JOIN LATERAL (
-    SELECT p.close FROM security_prices p
-    WHERE p.security_id = held.security_id AND p.price_date <= days.d
-    ORDER BY p.price_date DESC LIMIT 1
-  ) px ON true
-  GROUP BY days.d, held.currency
-),
+WITH ${NET_WORTH_POSITIONS_SQL.trim()},
 snap AS (
   SELECT snapshot_date AS d, currency, market_value AS value
   FROM portfolio_snapshots
   WHERE user_id = $1 AND snapshot_date >= $2::date
 ),
 merged AS (
-  SELECT d, currency, value, true AS estimated FROM est
+  SELECT d, currency, value, estimated FROM est
   WHERE d NOT IN (SELECT d FROM snap)
   UNION ALL
   SELECT d, currency, value, false FROM snap

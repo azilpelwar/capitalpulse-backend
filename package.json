@@ -46,6 +46,7 @@
   "dependencies": {
     "@aws-sdk/client-bedrock-runtime": "^3.1194.0",
     "@aws-sdk/client-cloudwatch": "^3.1194.0",
+    "@aws-sdk/client-sfn": "^3.1194.0",
     "@aws-sdk/client-ssm": "^3.1194.0",
     "@clerk/backend": "^1.0.0",
     "axios": "^1.22.0",

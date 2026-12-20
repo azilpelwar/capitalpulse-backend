@@ -283,7 +283,11 @@ const HISTORY_RANGES = {
 
 const HISTORY_CURRENCIES = ['USD', 'CAD', 'INR', 'EUR', 'GBP'];
 
-const HISTORY_METHOD = "Before firstActualDate: current holdings valued at each day's close. From firstActualDate: nightly snapshots. Converted with each day's FX rate.";
+const HISTORY_METHOD = "actual: nightly snapshot. rebuilt: positions rebuilt from Plaid investment transactions, valued at that day's close. estimated: today's holdings at that day's close (no transactions that far back). Converted with each day's FX rate.";
+
+function isTrue(value) {
+  return value === true || value === 't' || value === 'true';
+}
 
 /**
  * Net worth history. Rejects unknown range or currency with 400.
@@ -315,20 +319,25 @@ async function getHistoryData(userId, query) {
         console.warn('Dropping net worth history point with non-numeric value', { date });
         return;
       }
+      const estimated = isTrue(row.estimated);
+      const rebuilt = !estimated && isTrue(row.rebuilt);
       points.push({
         date,
         value,
-        estimated: row.estimated === true || row.estimated === 't' || row.estimated === 'true'
+        estimated,
+        source: estimated ? 'estimated' : rebuilt ? 'rebuilt' : 'actual'
       });
     });
 
-    const firstActual = points.find((point) => point.estimated === false);
+    const firstActual = points.find((point) => point.source === 'actual');
+    const firstRebuilt = points.find((point) => point.source === 'rebuilt');
 
     return createResponse(200, {
       currency: parsed.currency,
       range: parsed.range,
       points,
       firstActualDate: firstActual ? firstActual.date : null,
+      firstRebuiltDate: firstRebuilt ? firstRebuilt.date : null,
       method: HISTORY_METHOD
     });
   } catch (error) {

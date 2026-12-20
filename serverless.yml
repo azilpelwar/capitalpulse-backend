@@ -71,6 +71,20 @@ provider:
             - ssm:GetParametersByPath
           Resource:
             - arn:aws:ssm:${self:provider.region}:*:parameter/capitalpulse/dev/*
+        # plaidIntegration starts the nightly market-data job early for new holdings.
+        - Effect: Allow
+          Action:
+            - states:StartExecution
+          Resource:
+            - Fn::Join:
+                - ':'
+                - - arn
+                  - Ref: AWS::Partition
+                  - states
+                  - Ref: AWS::Region
+                  - Ref: AWS::AccountId
+                  - stateMachine
+                  - capitalpulse-nightly-jobs
         # SecureString parameters are encrypted with the AWS managed key
         # alias/aws/ssm. Decrypt is only allowed when the call comes through SSM.
         - Effect: Allow
@@ -310,6 +324,17 @@ functions:
       # PLAID_SECRET: SSM (docs/SECRETS.md)
       PLAID_ENV: ${env:PLAID_ENV}
       PLAID_REDIRECT_URI: ${env:PLAID_REDIRECT_URI, ''}
+      # Started after a link/Sync brings in unpriced securities (at most once per 30 min).
+      NIGHTLY_JOBS_STATE_MACHINE_ARN:
+        Fn::Join:
+          - ':'
+          - - arn
+            - Ref: AWS::Partition
+            - states
+            - Ref: AWS::Region
+            - Ref: AWS::AccountId
+            - stateMachine
+            - capitalpulse-nightly-jobs
 
   # Analytics API for portfolio charts and metrics
   analyticsApi:

@@ -16,6 +16,39 @@ export const BENCHMARKS: Array<{
   { market: 'IN', symbol: 'NIFTYBEES', exchange: 'NSE', currency: 'INR', name: 'Nippon India ETF Nifty BeES' },
 ];
 
+/** Transactions this recent keep their (possibly sold) security priced. */
+const TRANSACTION_PRICE_DAYS = 400;
+
+interface TransactionSymbolRow {
+  symbol: string;
+  currency: string;
+  isin: string | null;
+  security_name: string | null;
+}
+
+/** investment_transactions arrives with backend migration 009; the job must run before and after it. */
+async function hasTransactionsTable(pool: DbPool): Promise<boolean> {
+  const result = await pool.query<{ t: string | null }>(
+    "SELECT to_regclass('public.investment_transactions')::text AS t",
+  );
+  return result.rows[0]?.t != null;
+}
+
+/** Symbols of recent Plaid trades not linked to a security yet. */
+async function unmappedTransactionSymbols(pool: DbPool): Promise<TransactionSymbolRow[]> {
+  if (!(await hasTransactionsTable(pool))) {
+    return [];
+  }
+  const result = await pool.query<TransactionSymbolRow>(
+    `SELECT DISTINCT ON (symbol, currency) symbol, currency, isin, security_name
+     FROM investment_transactions
+     WHERE security_id IS NULL AND symbol IS NOT NULL AND currency IS NOT NULL
+       AND quantity <> 0 AND trade_date >= current_date - ${TRANSACTION_PRICE_DAYS}
+     ORDER BY symbol, currency, trade_date DESC`,
+  );
+  return result.rows;
+}
+
 interface HoldingRow {
   id: number;
   symbol: string;
@@ -138,16 +171,20 @@ export async function syncSecurities(
     dryId -= 1;
     return id;
   };
-  for (const holding of holdings.rows) {
+  /** Find or create the security for one symbol; 0 when it cannot be priced. */
+  const resolve = async (
+    row: { symbol: string; currency: string; exchange: string | null; isin: string | null; name: string | null },
+    logContext: Record<string, unknown>,
+  ): Promise<number> => {
     const mapped = mapHolding({
-      symbol: holding.symbol,
-      currency: holding.currency,
-      exchange: holding.exchange,
-      isin: holding.isin,
+      symbol: row.symbol,
+      currency: row.currency,
+      exchange: row.exchange,
+      isin: row.isin,
     });
     if (mapped.skip) {
-      log(mapped.cash ? 'info' : 'warn', { event: 'holding_skipped', holdingId: holding.id, message: mapped.reason });
-      continue;
+      log(mapped.cash ? 'info' : 'warn', { event: 'holding_skipped', ...logContext, message: mapped.reason });
+      return 0;
     }
     const key = `${mapped.market}:${mapped.symbol}`;
     let securityId: number;
@@ -160,7 +197,7 @@ export async function syncSecurities(
           exchange: mapped.exchange,
           isin: mapped.isin,
           currency: mapped.currency,
-          name: holding.company_name,
+          name: row.name,
         },
         dryRun,
         nextDryId,
@@ -213,7 +250,20 @@ export async function syncSecurities(
     } else {
       securityId = 0;
     }
+    return securityId;
+  };
 
+  for (const holding of holdings.rows) {
+    const securityId = await resolve(
+      {
+        symbol: holding.symbol,
+        currency: holding.currency,
+        exchange: holding.exchange,
+        isin: holding.isin,
+        name: holding.company_name,
+      },
+      { holdingId: holding.id },
+    );
     if (!dryRun && securityId > 0) {
       await pool.query('UPDATE holdings SET security_id = $1 WHERE id = $2', [
         securityId,
@@ -222,6 +272,22 @@ export async function syncSecurities(
     }
   }
 
+  // Positions sold since: net worth history needs their past prices too.
+  for (const tx of await unmappedTransactionSymbols(pool)) {
+    const securityId = await resolve(
+      { symbol: tx.symbol, currency: tx.currency, exchange: null, isin: tx.isin, name: tx.security_name },
+      { transactionSymbol: tx.symbol },
+    );
+    if (!dryRun && securityId > 0) {
+      await pool.query(
+        `UPDATE investment_transactions SET security_id = $1, updated_at = now()
+         WHERE security_id IS NULL AND symbol = $2 AND currency = $3`,
+        [securityId, tx.symbol, tx.currency],
+      );
+    }
+  }
+
+  const txTable = (await hasTransactionsTable(pool)) ? 'true' : 'false';
   const active = await pool.query<{
     id: number;
     market: Market;
@@ -239,6 +305,10 @@ export async function syncSecurities(
          EXISTS (
            SELECT 1 FROM holdings h WHERE h.security_id = s.id AND h.shares > 0
          )
+         OR (${txTable} AND EXISTS (
+           SELECT 1 FROM investment_transactions t
+           WHERE t.security_id = s.id AND t.trade_date >= current_date - ${TRANSACTION_PRICE_DAYS}
+         ))
          OR (s.market, s.symbol) IN (('US', 'SPY'), ('CA', 'XIU'), ('IN', 'NIFTYBEES'))
        )`,
   );

@@ -14,6 +14,9 @@ const mockPlaid = {
   institutionsGetById: jest.fn(),
   accountsGet: jest.fn(),
   investmentsHoldingsGet: jest.fn(),
+  investmentsTransactionsGet: jest.fn(async () => ({
+    data: { investment_transactions: [], securities: [], total_investment_transactions: 0 },
+  })),
   itemRemove: jest.fn(),
 };
 
