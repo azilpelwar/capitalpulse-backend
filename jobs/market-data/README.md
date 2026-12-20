@@ -34,6 +34,11 @@ Every setting is read from the environment. Do not put secrets in the image or i
 | `LOG_LEVEL` | no |
 | `DRY_RUN` | no |
 | `DB_APPLICATION_NAME` | no, default `capitalpulse-market-data` |
+| `LOGO_DEV_SECRET_KEY` | `logos` only (Logo.dev secret key, `sk_…`) |
+| `LOGO_BUCKET` | `logos` only |
+| `LOGO_PUBLIC_BASE_URL` | `logos` only, `https://…` that serves the bucket |
+| `LOGO_RUN_LIMIT` | no, default 40 securities per run |
+| `LOGO_MONTHLY_CALL_BUDGET` | no, default 200 Logo.dev lookups per month |
 
 The job connects as the same database user as the app. `DB_APPLICATION_NAME` is sent as the Postgres `application_name`. `portfolio-snapshot` always sets `application_name` to `capitalpulse-portfolio-snapshot`.
 
@@ -65,6 +70,14 @@ node dist/index.js portfolio-snapshot [--force] [--dry-run]
 ```
 
 `portfolio-snapshot` refreshes holding prices from the latest closes and writes `holding_snapshots` and `portfolio_snapshots` for today in `America/Toronto`. It refuses to run unless today's `market_data_sync` row succeeded or finished partial, unless `--force` is set. `--dry-run` runs the writes in a transaction and rolls them back.
+
+```bash
+node dist/index.js logos [--dry-run] [--limit N]
+```
+
+`logos` gives each active security a company logo. It asks Logo.dev's REST API (`GET /v2/brands/logo`) by ticker with the exchange suffix (`ZMMK.TO`, `INFY.NS`, `AAPL.NE` then `AAPL`), or by ISIN first for Indian securities. It downloads the signed URL as a 128px PNG, writes it to `s3://$LOGO_BUCKET/logos/<security id>-<hash>.png`, and sets `securities.logo_url`. Securities in someone's holdings go first. A miss is retried after 60 days, a found logo is re-checked after 180 days (download skipped when the etag is unchanged), and rows with `logo_source = 'manual'` are never touched. Every lookup, 404s included, costs a Logo.dev credit, so lookups are counted in `job_runs.stats.apiCalls` and capped per calendar month. Out of credits or rate limited ends the run as `partial`; a rejected key fails it. `--dry-run` only logs what it would look up.
+
+To set a logo by hand: `UPDATE securities SET logo_url = 'https://…', logo_source = 'manual' WHERE …`.
 
 Exit codes:
 

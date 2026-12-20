@@ -27,6 +27,7 @@ Metadata:
           - ImageTag
           - AlertEmail
           - ScheduleState
+          - LogoPublicBaseUrl
 
 Parameters:
 
@@ -87,6 +88,17 @@ Parameters:
       - ENABLED
       - DISABLED
     Description: EventBridge Scheduler state. Leave DISABLED until a manual execution succeeds.
+
+  LogoPublicBaseUrl:
+    Type: String
+    Default: ''
+    AllowedPattern: '^(https://[A-Za-z0-9.-]+(/[A-Za-z0-9._/-]*)?)?$'
+    Description: >
+      Optional https base URL that serves the logo bucket (for example a CDN
+      host). Empty = the bucket's own S3 URL.
+
+Conditions:
+  HasLogoPublicBaseUrl: !Not [!Equals [!Ref LogoPublicBaseUrl, '']]
 
 Resources:
 
@@ -247,6 +259,10 @@ Resources:
                   StringLike:
                     s3:prefix:
                       - sector-sources/*
+              - Sid: SecurityLogosWrite
+                Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub ${SecurityLogoBucket.Arn}/logos/*
 
   SyncTaskDefinition:
     Type: AWS::ECS::TaskDefinition
@@ -1059,6 +1075,169 @@ Resources:
         RetryPolicy:
           MaximumRetryAttempts: 0
 
+  # -- Security logos ------------------------------------------------------
+  # Company logos copied from Logo.dev (REST API signed URLs; self-hosting is
+  # allowed). Public read on logos/* only: they are public brand images and
+  # the web app loads them with a plain <img>. Nothing else goes in this bucket.
+
+  SecurityLogoBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub capitalpulse-logos-${AWS::AccountId}
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: false
+        RestrictPublicBuckets: false
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+
+  SecurityLogoBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref SecurityLogoBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: PublicReadLogos
+            Effect: Allow
+            Principal: '*'
+            Action: s3:GetObject
+            Resource: !Sub ${SecurityLogoBucket.Arn}/logos/*
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: s3:*
+            Resource:
+              - !GetAtt SecurityLogoBucket.Arn
+              - !Sub ${SecurityLogoBucket.Arn}/*
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+
+  LogoTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: capitalpulse-security-logos
+      RequiresCompatibilities:
+        - FARGATE
+      NetworkMode: awsvpc
+      RuntimePlatform:
+        CpuArchitecture: ARM64
+        OperatingSystemFamily: LINUX
+      Cpu: '256'
+      Memory: '512'
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      TaskRoleArn: !GetAtt TaskRole.Arn
+      ContainerDefinitions:
+        - Name: market-data
+          Image: !Sub '${Repository.RepositoryUri}:${ImageTag}'
+          Essential: true
+          Command:
+            - logos
+          StopTimeout: 30
+          Environment:
+            - Name: DB_HOST
+              Value: !Ref DbHost
+            - Name: DB_PORT
+              Value: !Sub '${DbPort}'
+            - Name: DB_NAME
+              Value: !Ref DbName
+            - Name: DB_USER
+              Value: !Ref DbUser
+            - Name: DB_SSL
+              Value: 'false'
+            - Name: DB_APPLICATION_NAME
+              Value: capitalpulse-security-logos
+            - Name: LOG_LEVEL
+              Value: info
+            - Name: TZ
+              Value: America/Toronto
+            - Name: LOGO_BUCKET
+              Value: !Ref SecurityLogoBucket
+            - Name: LOGO_PUBLIC_BASE_URL
+              Value: !If
+                - HasLogoPublicBaseUrl
+                - !Ref LogoPublicBaseUrl
+                - !Sub https://${SecurityLogoBucket.RegionalDomainName}
+          Secrets:
+            - Name: DB_PASSWORD
+              ValueFrom: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/capitalpulse/jobs/db-password
+            - Name: LOGO_DEV_SECRET_KEY
+              ValueFrom: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/capitalpulse/jobs/logo-dev-secret-key
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: security-logos
+
+  # Runs the task directly (no state machine): separate from the nightly
+  # market-data chain so a logo failure never touches prices or snapshots.
+  LogoSchedulerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: capitalpulse-security-logos-scheduler
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: scheduler.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: RunLogoTask
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ecs:RunTask
+                Resource: !Sub arn:aws:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/capitalpulse-security-logos:*
+                Condition:
+                  ArnEquals:
+                    ecs:cluster: !GetAtt Cluster.Arn
+              - Effect: Allow
+                Action: iam:PassRole
+                Resource:
+                  - !GetAtt ExecutionRole.Arn
+                  - !GetAtt TaskRole.Arn
+
+  LogoSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: capitalpulse-security-logos
+      Description: Daily 21:30 America/Toronto, after the nightly sync links new holdings to securities.
+      ScheduleExpression: cron(30 21 * * ? *)
+      ScheduleExpressionTimezone: America/Toronto
+      FlexibleTimeWindow:
+        Mode: 'OFF'
+      State: !Ref ScheduleState
+      Target:
+        Arn: !GetAtt Cluster.Arn
+        RoleArn: !GetAtt LogoSchedulerRole.Arn
+        EcsParameters:
+          TaskDefinitionArn: !Ref LogoTaskDefinition
+          LaunchType: FARGATE
+          TaskCount: 1
+          NetworkConfiguration:
+            AwsvpcConfiguration:
+              Subnets: !Ref SubnetIds
+              SecurityGroups:
+                - !GetAtt TaskSecurityGroup.GroupId
+              AssignPublicIp: ENABLED
+        RetryPolicy:
+          MaximumRetryAttempts: 0
+
   # -- Alarms ---------------------------------------------------------------
   # These fire when an execution fails before NotifyFailure runs (IAM, a
   # States.Runtime path error, a timeout of the whole execution). A failure
@@ -1143,3 +1322,11 @@ Outputs:
   SubnetIds:
     Description: Comma-separated subnet ids used by the state machine.
     Value: !Join [',', !Ref SubnetIds]
+
+  SecurityLogoBucketName:
+    Description: Public-read bucket for logos/* (company logos).
+    Value: !Ref SecurityLogoBucket
+
+  LogoTaskDefinitionArn:
+    Description: Security logos task definition ARN (command logos).
+    Value: !Ref LogoTaskDefinition

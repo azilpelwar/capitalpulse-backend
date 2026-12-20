@@ -112,6 +112,8 @@ function transformHoldingToAPI(holding) {
         currency: holding.currency,
         broker: holding.broker_source,
         companyName: holding.company_name,
+        // Company logo from the nightly logos job; null until it finds one.
+        logoUrl: holding.logo_url || null,
         notes: holding.notes,
         tags: holding.tags || [],
         lastUpdated: holding.updated_at,
