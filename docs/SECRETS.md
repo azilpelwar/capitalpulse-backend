@@ -18,7 +18,7 @@ Path: `/capitalpulse/<stage>/<NAME>` (the live stage is `dev`).
 | `DB_PASSWORD` | every function that talks to Postgres | yes |
 | `PLAID_SECRET` | `plaidIntegration`, `spendingSync` | for Plaid |
 | `KITE_API_SECRET` | `brokerIntegration` | for Kite |
-| `TOKEN_ENCRYPTION_KEY` | `brokerIntegration` (64 hex characters) | yes for that function |
+| `TOKEN_ENCRYPTION_KEY` | `brokerIntegration` (Kite), `plaidIntegration` and `spendingSync` (Plaid tokens at rest). 64 hex characters | yes |
 | `CLERK_WEBHOOK_SECRET` | `userSync` (rejects every webhook if missing) | yes |
 | `CLERK_SECRET_KEY` | `userSync` (email lookup fallback) | no |
 | `AGENT_DB_RO_PASSWORD` | `chat`, `chart` when `AGENT_DB_RO_USER` is set | with the read-only role |
@@ -86,3 +86,25 @@ switched on separately from the deploy above.
 
 `pg_hba.conf` already allows every database user from the internet rule, so no
 change is needed there.
+
+## Plaid access tokens are encrypted at rest
+
+`plaid_items.access_token` is stored as `enc:v1:<iv>:<tag>:<ciphertext>`
+(AES-256-GCM, `src/shared/token-crypto.js`) using `TOKEN_ENCRYPTION_KEY`. The
+token is decrypted in memory only when a Plaid call needs it.
+
+- Rows written before this change are plaintext. They keep working, and new
+  connections are encrypted from the first write.
+- After deploying, encrypt the old rows once. `TOKEN_ENCRYPTION_KEY` in `.env`
+  must be the same value as the SSM parameter.
+
+  ```bash
+  node --env-file=.env scripts/encrypt-plaid-tokens.js           # dry run, prints counts
+  node --env-file=.env scripts/encrypt-plaid-tokens.js --apply   # encrypts them
+  ```
+
+- **Do not lose or change `TOKEN_ENCRYPTION_KEY`.** Without it the stored Plaid
+  and Kite tokens cannot be decrypted and every institution must be reconnected.
+  Changing it needs a re-encryption step first; there is no key rotation script yet.
+- Kite tokens still use the older AES-256-CBC format in `broker-integration`.
+  They expire daily, so they were left unchanged here.

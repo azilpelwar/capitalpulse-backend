@@ -20,21 +20,24 @@ type SecretsModule = {
   onLambda: (env?: NodeJS.ProcessEnv) => boolean;
 };
 
+/** Load a CommonJS module from src/shared by file name. */
+export function loadShared<T>(fileName: string): T {
+  const candidates = [
+    path.join(__dirname, '..', 'shared', fileName), // from src/agent
+    path.join(__dirname, '..', 'src', 'shared', fileName), // from dist
+  ];
+  const file = candidates.find((candidate) => existsSync(candidate));
+  if (!file) {
+    throw new Error(`src/shared/${fileName} not found`);
+  }
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  return require(file) as T;
+}
+
 let loaded: SecretsModule | null = null;
 
 function load(): SecretsModule {
-  if (!loaded) {
-    const candidates = [
-      path.join(__dirname, '..', 'shared', 'secrets.js'), // from src/agent
-      path.join(__dirname, '..', 'src', 'shared', 'secrets.js'), // from dist
-    ];
-    const file = candidates.find((candidate) => existsSync(candidate));
-    if (!file) {
-      throw new Error('src/shared/secrets.js not found');
-    }
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    loaded = require(file) as SecretsModule;
-  }
+  if (!loaded) loaded = loadShared<SecretsModule>('secrets.js');
   return loaded;
 }
 

@@ -44,13 +44,13 @@
     "maxWorkers": 1
   },
   "dependencies": {
-    "@aws-sdk/client-bedrock-runtime": "^3.478.0",
-    "@aws-sdk/client-cloudwatch": "3.478.0",
+    "@aws-sdk/client-bedrock-runtime": "^3.1194.0",
+    "@aws-sdk/client-cloudwatch": "^3.1194.0",
     "@aws-sdk/client-ssm": "^3.1194.0",
     "@clerk/backend": "^1.0.0",
-    "axios": "^1.6.2",
-    "joi": "^17.11.0",
-    "jsonwebtoken": "^9.0.2",
+    "axios": "^1.22.0",
+    "joi": "^17.13.9",
+    "jsonwebtoken": "^9.0.3",
     "pg": "^8.11.0",
     "plaid": "^39.1.0",
     "svix": "^1.15.0",

@@ -8,6 +8,7 @@ const Holdings = require('../../database/models/holdings');
 const portfoliosModel = require('../../database/models/portfolios');
 const { plaidHoldingMoney } = require('./cost-basis');
 const { getSecrets } = require('../../shared/secrets');
+const { encryptToken, decryptToken } = require('../../shared/token-crypto');
 
 // Plaid client. Built on the first request, because PLAID_SECRET is read from
 // SSM at runtime (src/shared/secrets.js) and is no longer a Lambda env var.
@@ -217,7 +218,7 @@ async function exchangePublicToken(userId, publicToken) {
       plaid_item_id: itemId,
       institution_name: institutionName,
       institution_id: institution,
-      access_token: accessToken, // In production, encrypt this!
+      access_token: await encryptToken(accessToken), // AES-256-GCM at rest
       status: 'active',
     });
     
@@ -325,7 +326,7 @@ async function syncHoldings(userId, itemId) {
     const accounts = await PlaidAccounts.findByItemId(client, itemId);
     
     // Sync holdings
-    const syncResult = await syncHoldingsForItem(item.access_token, itemId, accounts, client);
+    const syncResult = await syncHoldingsForItem(await decryptToken(item.access_token), itemId, accounts, client);
     
     return response(200, {
       success: true,
@@ -369,7 +370,7 @@ async function syncAllHoldings(userId) {
     for (const item of items) {
       if (!hasInvestmentsProduct(item)) continue;
       const accounts = await PlaidAccounts.findByItemId(client, item.id);
-      const syncResult = await syncHoldingsForItem(item.access_token, item.id, accounts, client);
+      const syncResult = await syncHoldingsForItem(await decryptToken(item.access_token), item.id, accounts, client);
       totalAccounts += accounts.length;
       totalHoldingsSynced += syncResult?.holdingsSynced || 0;
       syncResults.push({
@@ -468,7 +469,7 @@ async function disconnectInstitution(userId, itemId) {
     // Remove access from Plaid
     try {
       await plaidClient.itemRemove({
-        access_token: item.access_token,
+        access_token: await decryptToken(item.access_token),
       });
     } catch (plaidError) {
       console.warn('Plaid item removal warning:', plaidError);
@@ -665,7 +666,7 @@ async function exchangeSpendingPublicToken(userId, publicToken) {
          (user_id, plaid_item_id, institution_name, institution_id, access_token, status, products)
        VALUES ($1, $2, $3, $4, $5, 'active', ARRAY['transactions']::text[])
        RETURNING id`,
-      [userId, itemId, institutionName, institutionId || null, accessToken]
+      [userId, itemId, institutionName, institutionId || null, await encryptToken(accessToken)]
     );
     plaidItem = inserted.rows[0];
   } catch (error) {
