@@ -7,6 +7,7 @@ const PlaidAccounts = require('../../database/models/plaidAccounts');
 const Holdings = require('../../database/models/holdings');
 const portfoliosModel = require('../../database/models/portfolios');
 const { plaidHoldingMoney } = require('./cost-basis');
+const { upsertCashAccounts } = require('./cash-accounts');
 const { getSecrets } = require('../../shared/secrets');
 const { encryptToken, decryptToken } = require('../../shared/token-crypto');
 
@@ -280,7 +281,8 @@ async function exchangePublicToken(userId, publicToken) {
     // Trigger initial holdings sync
     let syncResult = null;
     try {
-      syncResult = await syncHoldingsForItem(accessToken, plaidItem.id, client);
+      // Pass the accounts we already have so chequing/savings get stored without a second call.
+      syncResult = await syncHoldingsForItem(accessToken, plaidItem.id, client, accounts);
       console.log('✅ Initial sync result:', syncResult);
     } catch (syncError) {
       // Log but don't fail the connection if sync fails
@@ -447,13 +449,17 @@ async function getConnectedInstitutions(userId) {
         const purpose = itemPurpose(item);
         const accounts = purpose === 'spending'
           ? await findSpendingCards(client, userId, item.id)
-          : (await PlaidAccounts.findByItemId(client, item.id)).map(acc => ({
-              account_id: acc.id,
-              account_name: acc.account_name,
-              account_type: acc.account_type,
-              mask: acc.mask,
-              currency: acc.currency,
-            }));
+          : [
+              ...(await PlaidAccounts.findByItemId(client, item.id)).map(acc => ({
+                account_id: acc.id,
+                account_name: acc.account_name,
+                account_type: acc.account_type,
+                mask: acc.mask,
+                currency: acc.currency,
+              })),
+              // Chequing/savings on the same login (counted as Cash in net worth).
+              ...(await findSpendingCards(client, userId, item.id)),
+            ];
         return {
           item_id: item.id,
           institution_name: item.institution_name,
@@ -521,15 +527,14 @@ async function disconnectInstitution(userId, itemId) {
       );
     }
     
-    // Card-spending items: hide their cards from the spending summary.
-    if (Array.isArray(item.products) && item.products.includes('transactions')) {
-      await client.query(
-        `UPDATE bank_accounts SET is_active = false, updated_at = CURRENT_TIMESTAMP
-          WHERE user_id = $1 AND source = 'plaid'
-            AND source_metadata->>'plaidItemId' = $2::text`,
-        [userId, String(item.id)]
-      );
-    }
+    // Cards, bank accounts and cash balances this item stored: stop showing
+    // them in Spending and stop counting them in net worth.
+    await client.query(
+      `UPDATE bank_accounts SET is_active = false, updated_at = CURRENT_TIMESTAMP
+        WHERE user_id = $1 AND source = 'plaid'
+          AND source_metadata->>'plaidItemId' = $2::text`,
+      [userId, String(item.id)]
+    );
 
     // Delete accounts
     await client.query('DELETE FROM plaid_accounts WHERE plaid_item_id = $1', [itemId]);
@@ -703,7 +708,11 @@ function itemPurpose(item) {
   return hasInvestmentsProduct(item) ? 'investments' : 'spending';
 }
 
-/** Cards and bank accounts a spending item created in bank_accounts (plaid_accounts only holds investment accounts). */
+/**
+ * Cards and bank accounts an item stored in bank_accounts (plaid_accounts only
+ * holds investment accounts): a spending item's cards and bank accounts, or an
+ * investments item's chequing/savings (cash).
+ */
 async function findSpendingCards(client, userId, itemId) {
   const result = await client.query(
     `SELECT id, account_type, account_number_last4, currency, source_metadata->>'accountName' AS account_name
@@ -859,9 +868,10 @@ async function syncSpendingTransactions(userId) {
  * account id). Callers used to pass their own list, and the exchange path
  * passed objects without plaid_account_id, so every holding was skipped.
  */
-async function syncHoldingsForItem(accessToken, plaidItemId, client) {
+async function syncHoldingsForItem(accessToken, plaidItemId, client, plaidAccounts = null) {
   try {
     const item = await PlaidItems.findById(client, plaidItemId);
+    const cashAccountsSynced = await syncCashBalances(accessToken, item, client, plaidAccounts);
     const accounts = await PlaidAccounts.findByItemId(client, plaidItemId);
     // Fix types stored before FHSA etc. were read from the account name.
     for (const acc of accounts) {
@@ -926,6 +936,7 @@ async function syncHoldingsForItem(accessToken, plaidItemId, client) {
         success: true,
         message: 'No holdings found in Plaid account (common in Sandbox mode)',
         accountsSynced: accounts.length,
+        cashAccountsSynced,
         holdingsSynced: 0,
         holdingsSkipped: 0
       };
@@ -1082,6 +1093,7 @@ async function syncHoldingsForItem(accessToken, plaidItemId, client) {
     return {
       success: true,
       accountsSynced: accounts.length,
+      cashAccountsSynced,
       holdingsRemoved: removedCount,
       holdingsSynced: syncedCount,
       holdingsUpdated: updatedCount,
@@ -1102,6 +1114,29 @@ async function syncHoldingsForItem(accessToken, plaidItemId, client) {
     
     // CRITICAL: Re-throw so calling function knows sync failed
     throw new Error(`Failed to sync holdings: ${error.response?.data?.error_message || error.message}`);
+  }
+}
+
+/**
+ * Store the item's chequing/savings balances (cash in net worth). Runs on
+ * every holdings sync, so an item linked before this existed picks cash up on
+ * its next Sync without a re-link. A failure here never fails the holdings sync.
+ * @returns {Promise<number|null>} cash accounts stored, or null if it failed
+ */
+async function syncCashBalances(accessToken, item, client, plaidAccounts) {
+  if (!item) return null;
+  try {
+    const list = Array.isArray(plaidAccounts)
+      ? plaidAccounts
+      : (await plaidClient.accountsGet({ access_token: accessToken })).data.accounts;
+    return await upsertCashAccounts(client, item, list);
+  } catch (error) {
+    console.error('Cash balance sync failed (holdings sync continues):', {
+      itemId: item.id,
+      plaidError: error.response?.data?.error_code,
+      name: error?.name,
+    });
+    return null;
   }
 }
 

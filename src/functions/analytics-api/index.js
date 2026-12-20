@@ -61,11 +61,12 @@ async function getAllocationData(userId) {
     console.log(`Fetching allocation data for user: ${userId}`);
     
     // Execute all queries in parallel for better performance
-    const [currencyAllocation, brokerAllocation, accountTypeAllocation, topHoldings] = await Promise.all([
+    const [currencyAllocation, brokerAllocation, accountTypeAllocation, topHoldings, cashAccounts] = await Promise.all([
       analyticsModel.getCurrencyAllocation(userId),
       analyticsModel.getBrokerAllocation(userId),
       analyticsModel.getAccountTypeAllocation(userId),
-      analyticsModel.getTopHoldings(userId, 10)
+      analyticsModel.getTopHoldings(userId, 10),
+      analyticsModel.getCashAccounts(userId)
     ]);
     
     // Transform results to match expected format
@@ -97,7 +98,10 @@ async function getAllocationData(userId) {
         pnlPercentage: parseFloat(row.pnl_percentage) || 0,
         currency: row.currency,
         shares: parseFloat(row.shares) || 0
-      }))
+      })),
+      // Chequing/savings balances, each in its own currency (not in the
+      // holdings slices above). The web app converts and adds them as Cash.
+      cash: buildCash(cashAccounts)
     };
     
     // If no holdings found, return empty arrays with message
@@ -114,6 +118,31 @@ async function getAllocationData(userId) {
     console.error('Error fetching allocation data:', error);
     throw new Error(`Failed to fetch allocation data: ${error.message}`);
   }
+}
+
+/**
+ * Cash section of the allocation response. Amounts stay in each account's
+ * currency; byCurrency sums only within one currency (never across).
+ */
+function buildCash(rows) {
+  const accounts = (rows || []).map(row => ({
+    id: String(row.id),
+    institution: row.institution,
+    accountName: row.account_name || null,
+    accountType: row.account_type,
+    mask: row.mask || null,
+    currency: String(row.currency || '').toUpperCase(),
+    balance: parseFloat(row.balance) || 0,
+    asOf: row.last_synced ? new Date(row.last_synced).toISOString() : null
+  }));
+  const totals = new Map();
+  for (const acc of accounts) {
+    const t = totals.get(acc.currency) || { currency: acc.currency, value: 0, accountsCount: 0 };
+    t.value = Math.round((t.value + acc.balance) * 100) / 100;
+    t.accountsCount += 1;
+    totals.set(acc.currency, t);
+  }
+  return { accounts, byCurrency: [...totals.values()] };
 }
 
 /**

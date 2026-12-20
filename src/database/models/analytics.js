@@ -116,6 +116,65 @@ async function getTopHoldings(userId, limit = 10) {
     return await db.queryRows(query, [userId, limit]);
 }
 
+/**
+ * Chequing and savings balances (cash) from active Plaid links, in each
+ * account's own currency. Credit cards are excluded (liabilities, not cash).
+ *
+ * The same account can arrive through two links (an investments link that also
+ * shares chequing, plus a spending link at the same bank). Plaid gives it a
+ * different account_id per link, so a row is dropped when another link at the
+ * same institution has an account with the same last 4, name, type and
+ * currency. The spending link's row wins (it refreshes on every transactions
+ * sync), then the most recently synced.
+ * @param {string} userId
+ * @returns {Promise<Array>} rows: id, institution, account_name, account_type, mask, currency, balance, last_synced
+ */
+async function getCashAccounts(userId) {
+    const query = `
+        WITH cash AS (
+            SELECT
+                ba.id,
+                ba.bank_name AS institution,
+                COALESCE(ba.source_metadata->>'accountName', '') AS account_name,
+                ba.account_type,
+                ba.account_number_last4 AS mask,
+                ba.currency,
+                ba.current_balance AS balance,
+                ba.last_synced,
+                COALESCE(ba.last_synced, 'epoch'::timestamp) AS synced_at,
+                pi.id AS item_id,
+                COALESCE(pi.institution_id, lower(ba.bank_name)) AS inst_key,
+                CASE WHEN ba.source_metadata->>'feature' = 'spending' THEN 0 ELSE 1 END AS priority
+            FROM bank_accounts ba
+            JOIN plaid_items pi
+              ON pi.id::text = ba.source_metadata->>'plaidItemId'
+             AND pi.user_id = ba.user_id
+            WHERE ba.user_id = $1
+              AND ba.is_active = true
+              AND ba.source = 'plaid'
+              AND ba.account_type IN ('checking', 'savings')
+              AND ba.current_balance IS NOT NULL
+        )
+        SELECT id, institution, account_name, account_type, mask, currency, balance, last_synced
+        FROM cash c
+        WHERE NOT EXISTS (
+            SELECT 1 FROM cash o
+            WHERE o.item_id <> c.item_id
+              AND o.inst_key = c.inst_key
+              AND o.account_type = c.account_type
+              AND o.currency = c.currency
+              AND COALESCE(o.mask, '') = COALESCE(c.mask, '')
+              AND lower(o.account_name) = lower(c.account_name)
+              -- o outranks c: spending first, then newest sync, then id as a tiebreak
+              AND (o.priority, -EXTRACT(EPOCH FROM o.synced_at), o.id)
+                < (c.priority, -EXTRACT(EPOCH FROM c.synced_at), c.id)
+        )
+        ORDER BY institution, account_type, account_name
+    `;
+
+    return await db.queryRows(query, [userId]);
+}
+
 // ============================================================================
 // PERFORMANCE ANALYTICS
 // ============================================================================
@@ -510,6 +569,7 @@ module.exports = {
     getBrokerAllocation,
     getAccountTypeAllocation,
     getTopHoldings,
+    getCashAccounts,
     
     // Performance analytics
     getPerformanceSummary,

@@ -58,7 +58,7 @@ function event(body) {
  * Routes on SQL text; anything else returns no rows.
  */
 function fakeDb({ items = [], accounts = [], holdings = [] } = {}) {
-  const db = { items, accounts, holdings, nextAccountId: 5, nextItemId: 3 };
+  const db = { items, accounts, holdings, cash: [], nextAccountId: 5, nextItemId: 3 };
   mockClient.query.mockImplementation(async (text, params = []) => {
     const sql = String(text).replace(/\s+/g, ' ').trim();
     if (/^(BEGIN|COMMIT|ROLLBACK)$/.test(sql)) return { rows: [] };
@@ -119,6 +119,18 @@ function fakeDb({ items = [], accounts = [], holdings = [] } = {}) {
         (h) => !(h.plaid_account_id === accId && h.user_id === userId && !keep.includes(h.symbol)),
       );
       return { rows: [], rowCount: before - db.holdings.length };
+    }
+    if (sql.startsWith('INSERT INTO bank_accounts')) {
+      const [, user_id, bank_name, account_type, last4, currency, balance, meta, plaid_account_id] = params;
+      const existing = db.cash.find((c) => c.user_id === user_id && c.plaid_account_id === plaid_account_id);
+      const row = { user_id, bank_name, account_type, last4, currency, balance, meta: JSON.parse(meta), plaid_account_id, is_active: true };
+      if (existing) Object.assign(existing, row);
+      else db.cash.push(row);
+      return { rows: [], rowCount: 1 };
+    }
+    if (sql.startsWith('UPDATE bank_accounts SET is_active = false')) {
+      db.cashDeactivations = (db.cashDeactivations || []).concat([params]);
+      return { rows: [], rowCount: 0 };
     }
     return { rows: [], rowCount: 0 };
   });
@@ -243,6 +255,61 @@ describe('sync_all', () => {
     expect(res.statusCode).toBe(200);
     expect(body.items_synced).toBe(1);
     expect(db.holdings.map((h) => h.symbol)).toEqual(['XEQT']);
+  });
+});
+
+describe('cash balances (chequing/savings on the same login)', () => {
+  it('stores the depository account from exchange_token without a second accounts call', async () => {
+    const db = fakeDb();
+    await handler(event({ action: 'exchange_token', public_token: 'public-x' }));
+    expect(db.cash).toEqual([
+      expect.objectContaining({
+        plaid_account_id: 'cashACCT', account_type: 'checking', currency: 'CAD', bank_name: 'Wealthsimple',
+        meta: expect.objectContaining({ feature: 'cash', accountName: 'Cash' }),
+      }),
+    ]);
+    expect(mockPlaid.accountsGet).toHaveBeenCalledTimes(1);
+  });
+
+  it('an existing investments link picks up cash on Sync (no re-link), with currency and balance', async () => {
+    mockPlaid.accountsGet.mockResolvedValue({ data: { accounts: [
+      ...PLAID_ACCOUNTS.slice(1, 3),
+      { account_id: 'usdCHQ', name: 'USD Chequing', type: 'depository', subtype: 'checking', mask: '7777', balances: { current: 120.5, iso_currency_code: 'USD' } },
+      { account_id: 'savACCT', name: 'Savings', type: 'depository', subtype: 'savings', mask: '8888', balances: { current: 8016, iso_currency_code: 'CAD' } },
+      { account_id: 'visa', name: 'Visa', type: 'credit', subtype: 'credit card', mask: '9999', balances: { current: 900, iso_currency_code: 'CAD' } },
+    ] } });
+    const db = fakeDb({
+      items: [{ id: 3, user_id: USER, institution_name: 'Wealthsimple', access_token: 'enc:access-prod-ws', products: null }],
+      accounts: [{ id: 5, plaid_item_id: 3, plaid_account_id: 'pgqj9XEN', account_name: 'TFSA', currency: 'CAD' }],
+    });
+    const res = await handler(event({ action: 'sync_holdings', item_id: '3' }));
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body).sync.cashAccountsSynced).toBe(2);
+    expect(db.cash.map((c) => [c.plaid_account_id, c.account_type, c.currency, c.balance])).toEqual([
+      ['usdCHQ', 'checking', 'USD', 120.5],
+      ['savACCT', 'savings', 'CAD', 8016],
+    ]); // the credit card is a liability, never cash
+  });
+
+  it('a failing accounts call does not fail the holdings sync', async () => {
+    mockPlaid.accountsGet.mockRejectedValue(Object.assign(new Error('x'), { response: { data: { error_code: 'INTERNAL_SERVER_ERROR' } } }));
+    const db = fakeDb({
+      items: [{ id: 3, user_id: USER, institution_name: 'Wealthsimple', access_token: 'enc:access-prod-ws', products: null }],
+      accounts: [{ id: 5, plaid_item_id: 3, plaid_account_id: 'pgqj9XEN', account_name: 'TFSA', currency: 'CAD' }],
+    });
+    const res = await handler(event({ action: 'sync_holdings', item_id: '3' }));
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body).holdingsSynced).toBe(1);
+    expect(db.cash).toEqual([]);
+  });
+
+  it('disconnect stops counting cash from an investments link', async () => {
+    const db = fakeDb({
+      items: [{ id: 3, user_id: USER, institution_name: 'Wealthsimple', access_token: 'enc:a', products: null }],
+    });
+    const res = await handler(event({ action: 'disconnect', item_id: '3' }));
+    expect(res.statusCode).toBe(200);
+    expect(db.cashDeactivations).toEqual([[USER, '3']]);
   });
 });
 
