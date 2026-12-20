@@ -42,8 +42,9 @@ PLAID_SECRET=your_plaid_sandbox_secret_here
 PLAID_ENV=sandbox
 # Options: sandbox (free), development (free, real institutions), production (paid)
 
-# Your application redirect URI
-PLAID_REDIRECT_URI=http://localhost:3000/broker/plaid/callback
+# Where OAuth banks (e.g. RBC) send phones back; must be in Plaid Dashboard > Allowed redirect URIs.
+# Leave empty to omit it (OAuth banks then work on desktop only).
+PLAID_REDIRECT_URI=https://capitalpulse.app/connections
 ```
 
 ### Get Plaid Credentials

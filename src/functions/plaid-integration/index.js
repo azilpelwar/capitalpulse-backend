@@ -123,6 +123,18 @@ exports.handler = async (event) => {
 };
 
 /**
+ * redirect_uri for linkTokenCreate. Needed for OAuth banks (e.g. RBC) on phones:
+ * the bank sends the browser back here and the web app reopens Link
+ * (capitalpulse-web src/features/connections/plaidOAuth.ts). It must be listed under
+ * Allowed redirect URIs in the Plaid Dashboard. Empty or unset = omit the field,
+ * because Plaid rejects a blank or unregistered redirect_uri.
+ */
+function plaidRedirectUri() {
+  const value = (process.env.PLAID_REDIRECT_URI || '').trim();
+  return value ? { redirect_uri: value } : {};
+}
+
+/**
  * ACTION 1: Create Link Token
  * Called when user clicks "Connect with Plaid" button
  * Returns token needed to initialize Plaid Link modal
@@ -146,7 +158,7 @@ async function createLinkToken(userId) {
       products: ['investments'],
       country_codes: ['US', 'CA'], // Add 'GB' for UK if needed
       language: 'en',
-      redirect_uri: process.env.PLAID_REDIRECT_URI,
+      ...plaidRedirectUri(),
     };
     
     const createTokenResponse = await plaidClient.linkTokenCreate(request);
@@ -621,7 +633,7 @@ async function createSpendingLinkToken(userId) {
       },
       country_codes: ['CA', 'US'],
       language: 'en',
-      redirect_uri: process.env.PLAID_REDIRECT_URI,
+      ...plaidRedirectUri(),
     });
     return response(200, {
       link_token: createTokenResponse.data.link_token,
