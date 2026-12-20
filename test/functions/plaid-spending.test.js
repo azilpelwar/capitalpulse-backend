@@ -83,6 +83,32 @@ describe('create_link_token', () => {
   });
 });
 
+describe('create_link_token redirect_uri (OAuth banks on phones)', () => {
+  const original = process.env.PLAID_REDIRECT_URI;
+  afterEach(() => {
+    if (original === undefined) delete process.env.PLAID_REDIRECT_URI;
+    else process.env.PLAID_REDIRECT_URI = original;
+  });
+
+  it.each([['spending'], [undefined]])('sends PLAID_REDIRECT_URI when set (purpose %s)', async (purpose) => {
+    process.env.PLAID_REDIRECT_URI = 'https://capitalpulse.app/connections';
+    mockPlaid.linkTokenCreate.mockResolvedValue({ data: { link_token: 'l', expiration: 'e' } });
+    await handler(event({ action: 'create_link_token', purpose }));
+    expect(mockPlaid.linkTokenCreate.mock.calls[0][0].redirect_uri).toBe('https://capitalpulse.app/connections');
+  });
+
+  it.each([[''], ['   '], [undefined]])('omits redirect_uri when the env var is %p', async (value) => {
+    if (value === undefined) delete process.env.PLAID_REDIRECT_URI;
+    else process.env.PLAID_REDIRECT_URI = value;
+    mockPlaid.linkTokenCreate.mockResolvedValue({ data: { link_token: 'l', expiration: 'e' } });
+    await handler(event({ action: 'create_link_token', purpose: 'spending' }));
+    await handler(event({ action: 'create_link_token' }));
+    for (const [req] of mockPlaid.linkTokenCreate.mock.calls) {
+      expect(req).not.toHaveProperty('redirect_uri');
+    }
+  });
+});
+
 describe('exchange_token purpose spending', () => {
   beforeEach(() => {
     mockPlaid.itemPublicTokenExchange.mockResolvedValue({ data: { access_token: 'access-sandbox-x', item_id: 'item-x' } });

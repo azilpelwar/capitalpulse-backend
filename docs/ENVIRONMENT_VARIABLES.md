@@ -117,8 +117,8 @@ PLAID_SECRET=your_plaid_secret_here
 PLAID_ENV=sandbox
 
 # OAuth Redirect URI for Plaid Link
-# Must match URL configured in Plaid Dashboard
-PLAID_REDIRECT_URI=http://localhost:3000/broker/plaid/callback
+# Must match URL configured in Plaid Dashboard (Allowed redirect URIs). Empty = not sent.
+PLAID_REDIRECT_URI=https://capitalpulse.app/connections
 ```
 
 ### Card spending (docs/SPENDING.md)
@@ -221,7 +221,7 @@ CLERK_SECRET_KEY=sk_test_1234567890abcdefghijklmnopqrstuvwxyz
 PLAID_CLIENT_ID=5fhjvjhv1c4jhvjhhtdht9c0d1e
 PLAID_SECRET=1234567890abcdef1234567890abcdef
 PLAID_ENV=sandbox
-PLAID_REDIRECT_URI=http://localhost:3000/broker/plaid/callback
+PLAID_REDIRECT_URI=https://capitalpulse.app/connections
 
 # Gmail OAuth Integration
 GMAIL_CLIENT_ID=123456789-abcdefghijklmnop.apps.googleusercontent.com
@@ -265,7 +265,7 @@ provider:
     PLAID_CLIENT_ID: ${env:PLAID_CLIENT_ID}
     PLAID_SECRET: ${env:PLAID_SECRET}
     PLAID_ENV: ${env:PLAID_ENV}
-    PLAID_REDIRECT_URI: ${env:PLAID_REDIRECT_URI}
+    PLAID_REDIRECT_URI: ${env:PLAID_REDIRECT_URI, ''}
     
     # Gmail OAuth
     GMAIL_CLIENT_ID: ${env:GMAIL_CLIENT_ID}

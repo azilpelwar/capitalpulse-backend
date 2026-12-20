@@ -309,7 +309,7 @@ functions:
       PLAID_CLIENT_ID: ${env:PLAID_CLIENT_ID}
       # PLAID_SECRET: SSM (docs/SECRETS.md)
       PLAID_ENV: ${env:PLAID_ENV}
-      PLAID_REDIRECT_URI: ${env:PLAID_REDIRECT_URI}
+      PLAID_REDIRECT_URI: ${env:PLAID_REDIRECT_URI, ''}
 
   # Analytics API for portfolio charts and metrics
   analyticsApi:
