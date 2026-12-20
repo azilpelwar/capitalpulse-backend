@@ -228,10 +228,11 @@ describe('get_institutions purpose', () => {
             : { rows: [] };
         }
         if (sql.includes('FROM bank_accounts')) {
-          expect(params).toEqual(['user_spend_a', '2']);
-          return {
-            rows: [{ id: 'ba_1', account_type: 'credit_card', account_number_last4: '4242', currency: 'CAD', account_name: 'Visa' }],
-          };
+          expect(params[0]).toBe('user_spend_a');
+          // Investments item 1: its chequing (cash). Spending item 2: its card.
+          return params[1] === '1'
+            ? { rows: [{ id: 'ba_c', account_type: 'checking', account_number_last4: '2222', currency: 'USD', account_name: 'USD Chequing' }] }
+            : { rows: [{ id: 'ba_1', account_type: 'credit_card', account_number_last4: '4242', currency: 'CAD', account_name: 'Visa' }] };
         }
         return { rows: [] };
       }),
@@ -246,6 +247,9 @@ describe('get_institutions purpose', () => {
       ['Bank B', 'spending'],
     ]);
     expect(body.institutions[0].accounts[0]).toMatchObject({ account_name: 'TFSA', mask: '1111' });
+    expect(body.institutions[0].accounts[1]).toEqual(
+      { account_id: 'ba_c', account_name: 'USD Chequing', account_type: 'checking', mask: '2222', currency: 'USD' },
+    );
     expect(body.institutions[1].accounts).toEqual([
       { account_id: 'ba_1', account_name: 'Visa', account_type: 'credit_card', mask: '4242', currency: 'CAD' },
     ]);

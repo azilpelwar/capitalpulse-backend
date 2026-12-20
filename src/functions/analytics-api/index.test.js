@@ -15,7 +15,8 @@ jest.mock('../../database/models/analytics', () => ({
     getCurrencyAllocation: jest.fn(),
     getBrokerAllocation: jest.fn(),
     getAccountTypeAllocation: jest.fn(),
-    getTopHoldings: jest.fn()
+    getTopHoldings: jest.fn(),
+    getCashAccounts: jest.fn()
 }));
 
 const analyticsModel = require('../../database/models/analytics');
@@ -187,5 +188,44 @@ describe('analytics summary and performance display currency', () => {
         expect(body.summary.currency).toBe('USD');
         expect(body.summary.totalPnl).toBe(20);
         expect(body.summary.missingFxCount).toBe(0);
+    });
+});
+
+describe('analytics allocation cash', () => {
+    beforeEach(() => {
+        jest.clearAllMocks();
+        analyticsModel.getCurrencyAllocation.mockResolvedValue([{ currency: 'CAD', value: '100', holdings_count: '1', percentage: '100' }]);
+        analyticsModel.getBrokerAllocation.mockResolvedValue([]);
+        analyticsModel.getAccountTypeAllocation.mockResolvedValue([]);
+        analyticsModel.getTopHoldings.mockResolvedValue([]);
+    });
+
+    test('returns chequing/savings in their own currency, summed per currency only', async () => {
+        analyticsModel.getCashAccounts.mockResolvedValue([
+            { id: 'ba_1', institution: 'Wealthsimple', account_name: 'Chequing', account_type: 'checking', mask: '2222', currency: 'CAD', balance: '1503.12', last_synced: '2026-12-20T20:00:00Z' },
+            { id: 'ba_2', institution: 'Wealthsimple', account_name: 'Savings', account_type: 'savings', mask: null, currency: 'CAD', balance: '8016', last_synced: null },
+            { id: 'ba_3', institution: 'Wealthsimple', account_name: 'USD Chequing', account_type: 'checking', mask: '3333', currency: 'usd', balance: '200.5', last_synced: null },
+        ]);
+        const response = await handler(authed({ action: 'allocation' }));
+        const body = JSON.parse(response.body);
+
+        expect(response.statusCode).toBe(200);
+        expect(analyticsModel.getCashAccounts).toHaveBeenCalledWith('user_123');
+        expect(body.cash.byCurrency).toEqual([
+            { currency: 'CAD', value: 9519.12, accountsCount: 2 },
+            { currency: 'USD', value: 200.5, accountsCount: 1 },
+        ]);
+        expect(body.cash.accounts[0]).toEqual({
+            id: 'ba_1', institution: 'Wealthsimple', accountName: 'Chequing', accountType: 'checking',
+            mask: '2222', currency: 'CAD', balance: 1503.12, asOf: '2026-12-20T20:00:00.000Z',
+        });
+        // Holdings slices are unchanged by cash.
+        expect(body.byCurrency).toEqual([{ currency: 'CAD', value: 100, holdingsCount: 1, percentage: 100 }]);
+    });
+
+    test('returns an empty cash section when nothing is linked', async () => {
+        analyticsModel.getCashAccounts.mockResolvedValue([]);
+        const body = JSON.parse((await handler(authed({ action: 'allocation' }))).body);
+        expect(body.cash).toEqual({ accounts: [], byCurrency: [] });
     });
 });
