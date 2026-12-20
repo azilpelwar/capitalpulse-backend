@@ -224,6 +224,22 @@ async function exchangePublicToken(userId, publicToken) {
     
     const institutionName = instResponse.data.institution.name;
     
+    // Accounts first: a re-link of accounts already connected is refused
+    // before anything is stored.
+    const accountsResponse = await plaidClient.accountsGet({
+      access_token: accessToken,
+    });
+    const accounts = accountsResponse.data.accounts;
+    console.log(`Found ${accounts.length} accounts`);
+    
+    const investmentAccounts = accounts.filter(isInvestmentAccount);
+    const duplicate = await findDuplicateConnection(client, userId, institution, 'investments', investmentAccounts);
+    if (duplicate) {
+      await client.query('ROLLBACK');
+      await removeNewPlaidItem(accessToken);
+      return duplicateConnectionResponse(institutionName);
+    }
+    
     // Store Plaid item in database
     const plaidItem = await PlaidItems.create(client, {
       user_id: userId,
@@ -236,37 +252,26 @@ async function exchangePublicToken(userId, publicToken) {
     
     console.log('Plaid item created:', plaidItem.id);
     
-    // Get accounts for this item
-    const accountsResponse = await plaidClient.accountsGet({
-      access_token: accessToken,
-    });
-    
-    const accounts = accountsResponse.data.accounts;
-    console.log(`Found ${accounts.length} accounts`);
-    
-    // Store each account
+    // Store each investment account
     const createdAccounts = [];
-    for (const account of accounts) {
-      // Only process investment accounts
-      if (account.type === 'investment' || account.subtype === 'brokerage' || 
-          account.subtype === 'ira' || account.subtype === '401k') {
-        
-        const plaidAccount = await PlaidAccounts.create(client, {
-          plaid_item_id: plaidItem.id,
-          plaid_account_id: account.account_id,
-          account_name: account.name,
-          account_type: account.subtype || account.type,
-          mask: account.mask,
-          currency: account.balances.iso_currency_code || 'USD',
-        });
-        
-        createdAccounts.push({
-          id: plaidAccount.id,
-          name: account.name,
-          type: account.subtype || account.type,
-          mask: account.mask,
-        });
-      }
+    for (const account of investmentAccounts) {
+      const plaidAccount = await PlaidAccounts.create(client, {
+        plaid_item_id: plaidItem.id,
+        plaid_account_id: account.account_id,
+        account_name: account.name,
+        account_type: investmentAccountType(account),
+        mask: account.mask,
+        currency: account.balances.iso_currency_code || 'USD',
+      });
+      
+      // Response shape only. The holdings sync reads accounts back from the
+      // DB (with plaid_account_id), never from this list.
+      createdAccounts.push({
+        id: plaidAccount.id,
+        name: account.name,
+        type: investmentAccountType(account),
+        mask: account.mask,
+      });
     }
     
     await client.query('COMMIT');
@@ -275,7 +280,7 @@ async function exchangePublicToken(userId, publicToken) {
     // Trigger initial holdings sync
     let syncResult = null;
     try {
-      syncResult = await syncHoldingsForItem(accessToken, plaidItem.id, createdAccounts, client);
+      syncResult = await syncHoldingsForItem(accessToken, plaidItem.id, client);
       console.log('✅ Initial sync result:', syncResult);
     } catch (syncError) {
       // Log but don't fail the connection if sync fails
@@ -334,16 +339,22 @@ async function syncHoldings(userId, itemId) {
       throw new Error('Item not found or access denied');
     }
     
-    // Get accounts for this item
-    const accounts = await PlaidAccounts.findByItemId(client, itemId);
+    // Card-spending items have no investments product; Plaid would reject the call.
+    if (!hasInvestmentsProduct(item)) {
+      return response(400, {
+        success: false,
+        message: `${item.institution_name} is a spending connection. Use Sync transactions instead.`,
+      });
+    }
     
-    // Sync holdings
-    const syncResult = await syncHoldingsForItem(await decryptToken(item.access_token), itemId, accounts, client);
+    // Sync holdings (accounts are read from the DB inside)
+    const syncResult = await syncHoldingsForItem(await decryptToken(item.access_token), item.id, client);
     
     return response(200, {
       success: true,
       message: `Synced holdings for ${item.institution_name}`,
-      accounts_synced: accounts.length,
+      accounts_synced: syncResult.accountsSynced,
+      holdingsSynced: syncResult.holdingsSynced,
       sync: syncResult
     });
     
@@ -379,23 +390,35 @@ async function syncAllHoldings(userId) {
     const syncResults = [];
     
     // Sync each item (card-spending items have no investments product)
+    // One institution failing (e.g. needs re-login) must not stop the others.
+    let itemsSynced = 0;
     for (const item of items) {
       if (!hasInvestmentsProduct(item)) continue;
-      const accounts = await PlaidAccounts.findByItemId(client, item.id);
-      const syncResult = await syncHoldingsForItem(await decryptToken(item.access_token), item.id, accounts, client);
-      totalAccounts += accounts.length;
-      totalHoldingsSynced += syncResult?.holdingsSynced || 0;
-      syncResults.push({
-        institution: item.institution_name,
-        accounts: accounts.length,
-        sync: syncResult
-      });
+      try {
+        const syncResult = await syncHoldingsForItem(await decryptToken(item.access_token), item.id, client);
+        itemsSynced++;
+        totalAccounts += syncResult.accountsSynced;
+        totalHoldingsSynced += syncResult?.holdingsSynced || 0;
+        syncResults.push({
+          institution: item.institution_name,
+          accounts: syncResult.accountsSynced,
+          sync: syncResult
+        });
+      } catch (itemError) {
+        console.error('Sync all: item failed', { itemId: item.id, message: itemError.message });
+        syncResults.push({
+          institution: item.institution_name,
+          accounts: 0,
+          sync: { success: false, message: 'Sync failed for this institution' }
+        });
+      }
     }
     
     return response(200, {
       success: true,
-      message: `Synced ${items.length} institution(s) with ${totalAccounts} account(s)`,
-      items_synced: items.length,
+      message: `Synced ${itemsSynced} institution(s) with ${totalAccounts} account(s)`,
+      items_synced: itemsSynced,
+      holdingsSynced: totalHoldingsSynced,
       accounts_synced: totalAccounts,
       total_holdings_synced: totalHoldingsSynced,
       results: syncResults
@@ -575,6 +598,101 @@ async function getAccountsForItem(userId, itemId) {
 // (src/agent/spending, compiled to dist/spending by `yarn build`).
 // ---------------------------------------------------------------------------
 
+const REGISTERED_TYPES = ['fhsa', 'tfsa', 'rrsp', 'rrif', 'resp', 'rdsp', 'lira', 'lif'];
+const GENERIC_SUBTYPES = new Set(['', 'brokerage', 'other', 'non-taxable brokerage account', 'investment']);
+
+/**
+ * Account type to store. Plaid has no FHSA subtype, so Wealthsimple's
+ * "Self-directed FHSA" arrives as `brokerage`; take the registered type from
+ * the name when the subtype is generic.
+ */
+function investmentAccountType(account) {
+  const subtype = norm(account.subtype || account.type);
+  if (GENERIC_SUBTYPES.has(subtype)) {
+    const name = norm(account.name || account.account_name);
+    const found = REGISTERED_TYPES.find(t => new RegExp(`\\b${t}\\b`).test(name));
+    if (found) return found;
+  }
+  return subtype || 'investment';
+}
+
+function isInvestmentAccount(account) {
+  return account.type === 'investment' || account.subtype === 'brokerage' ||
+    account.subtype === 'ira' || account.subtype === '401k';
+}
+
+/** Same filter as the spending sync (src/agent/spending/plaidSync.ts trackedAccountType). */
+function isSpendingAccount(account) {
+  return account.type === 'credit' || account.type === 'depository';
+}
+
+const norm = (v) => (v == null ? '' : String(v).trim().toLowerCase());
+
+/**
+ * An existing connection of the same purpose at the same institution that
+ * already holds one of these accounts (same last 4, name and type). Matching
+ * accounts, not the institution, lets a second person's login at the same
+ * bank through. Re-login (Plaid update mode) never calls exchange, so it is
+ * not affected.
+ */
+async function findDuplicateConnection(db, userId, institutionId, purpose, newAccounts) {
+  if (!institutionId || newAccounts.length === 0) return null;
+  const items = (await db.query(
+    'SELECT id, products, institution_name FROM plaid_items WHERE user_id = $1 AND institution_id = $2',
+    [userId, institutionId]
+  )).rows.filter(item => itemPurpose(item) === purpose);
+
+  for (const item of items) {
+    let existing;
+    if (purpose === 'investments') {
+      existing = (await db.query(
+        'SELECT account_name, account_type, mask FROM plaid_accounts WHERE plaid_item_id = $1',
+        [item.id]
+      )).rows.map(r => ({ name: r.account_name, type: r.account_type, mask: r.mask }));
+    } else {
+      existing = (await db.query(
+        `SELECT source_metadata->>'accountName' AS account_name, account_type, account_number_last4
+           FROM bank_accounts
+          WHERE user_id = $1 AND source = 'plaid' AND source_metadata->>'plaidItemId' = $2::text`,
+        [userId, String(item.id)]
+      )).rows.map(r => ({ name: r.account_name, type: r.account_type, mask: r.account_number_last4 }));
+    }
+    const keys = new Set(existing.map(a => `${norm(a.mask)}|${norm(a.name)}`));
+    const hit = newAccounts.find(a => {
+      const mask = purpose === 'spending' ? spendingLast4(a.mask) : a.mask;
+      return keys.has(`${norm(mask)}|${norm(a.name)}`) &&
+        (purpose === 'spending' || existing.some(e => norm(e.type) === norm(investmentAccountType(a))));
+    });
+    if (hit) return item;
+  }
+  return null;
+}
+
+/** Same last-4 rule the spending sync stores in bank_accounts. */
+function spendingLast4(mask) {
+  if (typeof mask !== 'string') return null;
+  const digits = mask.replace(/\D/g, '');
+  return digits.length >= 4 ? digits.slice(-4) : digits.length > 0 ? digits : null;
+}
+
+/** Undo the Item Plaid created for a refused duplicate, so it doesn't use up a connection. */
+async function removeNewPlaidItem(accessToken) {
+  try {
+    await plaidClient.itemRemove({ access_token: accessToken });
+  } catch (error) {
+    console.warn('Could not remove duplicate Plaid item:', error.response?.data?.error_code || error.message);
+  }
+}
+
+function duplicateConnectionResponse(institutionName) {
+  return response(409, {
+    success: false,
+    error: 'duplicate_connection',
+    message: `These ${institutionName} accounts are already connected. To connect them again, ` +
+      'disconnect the existing connection on the Connections page first, then add it again.',
+  });
+}
+
 /** Items created before migration 007 have products NULL = investments. */
 function hasInvestmentsProduct(item) {
   return !Array.isArray(item.products) || item.products.includes('investments');
@@ -673,6 +791,16 @@ async function exchangeSpendingPublicToken(userId, publicToken) {
       institutionName = instResponse.data.institution.name;
     }
 
+    if (institutionId) {
+      const accountsResponse = await plaidClient.accountsGet({ access_token: accessToken });
+      const cards = accountsResponse.data.accounts.filter(isSpendingAccount);
+      const duplicate = await findDuplicateConnection(getPool(), userId, institutionId, 'spending', cards);
+      if (duplicate) {
+        await removeNewPlaidItem(accessToken);
+        return duplicateConnectionResponse(institutionName);
+      }
+    }
+
     const inserted = await getPool().query(
       `INSERT INTO plaid_items
          (user_id, plaid_item_id, institution_name, institution_id, access_token, status, products)
@@ -725,11 +853,24 @@ async function syncSpendingTransactions(userId) {
 
 /**
  * Helper: Sync Holdings for a Plaid Item
- * Fetches holdings from Plaid and stores in database
+ * Fetches holdings from Plaid and stores in database.
+ *
+ * Accounts are always read from plaid_accounts here (full rows, with Plaid's
+ * account id). Callers used to pass their own list, and the exchange path
+ * passed objects without plaid_account_id, so every holding was skipped.
  */
-async function syncHoldingsForItem(accessToken, plaidItemId, accounts, client) {
+async function syncHoldingsForItem(accessToken, plaidItemId, client) {
   try {
-    // Fix 1: Add detailed logging at start
+    const item = await PlaidItems.findById(client, plaidItemId);
+    const accounts = await PlaidAccounts.findByItemId(client, plaidItemId);
+    // Fix types stored before FHSA etc. were read from the account name.
+    for (const acc of accounts) {
+      const type = investmentAccountType({ subtype: acc.account_type, name: acc.account_name });
+      if (type !== norm(acc.account_type)) {
+        await client.query('UPDATE plaid_accounts SET account_type = $2 WHERE id = $1', [acc.id, type]);
+        acc.account_type = type;
+      }
+    }
     console.log(`🔄 Starting holdings sync for item ${plaidItemId}...`);
     console.log(`📊 Accounts to sync:`, JSON.stringify(accounts.map(a => ({ 
       id: a.id, 
@@ -772,6 +913,9 @@ async function syncHoldingsForItem(accessToken, plaidItemId, accounts, client) {
         console.error('Failed to fetch accounts for debugging:', accountsError.message);
       }
       
+      // Plaid says these accounts hold nothing now: drop positions we stored earlier.
+      await removeStaleHoldings(client, item.user_id, accounts, new Map());
+      
       // Update last_sync even if no holdings
       await client.query(
         'UPDATE plaid_items SET last_sync = CURRENT_TIMESTAMP WHERE id = $1',
@@ -781,6 +925,7 @@ async function syncHoldingsForItem(accessToken, plaidItemId, accounts, client) {
       return {
         success: true,
         message: 'No holdings found in Plaid account (common in Sandbox mode)',
+        accountsSynced: accounts.length,
         holdingsSynced: 0,
         holdingsSkipped: 0
       };
@@ -788,20 +933,19 @@ async function syncHoldingsForItem(accessToken, plaidItemId, accounts, client) {
     
     console.log(`✅ Processing ${holdings.length} holdings across ${accounts.length} accounts`);
     
-    // Create map of account_id -> our DB account_id
+    // Plaid account_id -> our plaid_accounts row
     const accountMap = {};
     accounts.forEach(acc => {
-      accountMap[acc.plaid_account_id] = acc.id;
+      accountMap[acc.plaid_account_id] = acc;
     });
+    // Our account id -> symbols Plaid returned this run (for stale-row cleanup)
+    const seenSymbols = new Map();
     
     // Create map of security_id -> security details
     const securityMap = {};
     securities.forEach(sec => {
       securityMap[sec.security_id] = sec;
     });
-    
-    // Get the item to access user_id
-    const item = await PlaidItems.findById(client, plaidItemId);
     
     // Get or create default portfolio for user (required for holdings)
     const portfolio = await portfoliosModel.getOrCreateDefaultPortfolio(item.user_id);
@@ -814,8 +958,8 @@ async function syncHoldingsForItem(accessToken, plaidItemId, accounts, client) {
     
     // Process each holding
     for (const holding of holdings) {
-      const ourAccountId = accountMap[holding.account_id];
-      if (!ourAccountId) {
+      const ourAccount = accountMap[holding.account_id];
+      if (!ourAccount) {
         // Fix 4: Add holding-level logging
         console.warn(`⚠️  Skipping holding - no matching account for ${holding.account_id}`);
         skippedCount++;
@@ -830,29 +974,30 @@ async function syncHoldingsForItem(accessToken, plaidItemId, accounts, client) {
         continue;
       }
       
-      const symbol = security.ticker_symbol;
-      if (!symbol) {
+      if (!security.ticker_symbol) {
         // Fix 4: Add holding-level logging
         console.warn(`⚠️  Skipping holding - no ticker symbol for ${security.name}`);
         skippedCount++;
         continue;
       }
       
-      // Fix 4: Add holding-level logging
-      const shares = parseFloat(holding.quantity) || 0;
-      console.log(`  💼 Processing: ${symbol} (${shares} shares)`);
-      
       // cost_basis is Plaid's total cost for the position; average = cost_basis / quantity.
       // Unknown cost -> average_price 0, total_invested/pnl NULL (never fake it with the current price).
-      const { currentPrice, averagePrice, totalInvested, currentValue, pnl } = plaidHoldingMoney(holding);
+      const { currency, currentPrice, averagePrice, totalInvested, currentValue, pnl } = plaidHoldingMoney(holding, security, ourAccount.currency);
       
-      // Get account name from plaid_accounts
-      const accountInfo = await client.query(
-        'SELECT account_name FROM plaid_accounts WHERE id = $1',
-        [ourAccountId]
-      );
+      const symbol = plaidSymbol(security, currency, seenSymbols.get(ourAccount.id));
+      const shares = parseFloat(holding.quantity) || 0;
+      // Codes only (no amounts): enough to check currency handling per institution.
+      console.log(`  💼 Processing: ${symbol} (${shares} shares)`, JSON.stringify({
+        holdingCcy: holding.iso_currency_code ?? null,
+        securityCcy: security.iso_currency_code ?? null,
+        mic: security.market_identifier_code ?? null,
+        type: security.type ?? null,
+        stored: currency,
+      }));
       
-      const accountName = accountInfo.rows[0]?.account_name || 'Unknown Account';
+      const ourAccountId = ourAccount.id;
+      const accountName = ourAccount.account_name || 'Unknown Account';
       
       // Use atomic UPSERT to prevent duplicates and race conditions
       // This uses the unique index: (user_id, symbol, plaid_account_id, broker_source)
@@ -889,7 +1034,7 @@ async function syncHoldingsForItem(accessToken, plaidItemId, accounts, client) {
           shares,
           averagePrice,
           currentPrice,
-          holding.iso_currency_code || 'USD',
+          currency,
           'plaid',
           ourAccountId,
           accountName,
@@ -911,7 +1056,12 @@ async function syncHoldingsForItem(accessToken, plaidItemId, accounts, client) {
         console.log(`  ✅ Updated ${symbol}`);
       }
       syncedCount++;
+      if (!seenSymbols.has(ourAccountId)) seenSymbols.set(ourAccountId, []);
+      seenSymbols.get(ourAccountId).push(symbol);
     }
+    
+    // Positions sold since the last sync are no longer in Plaid's list.
+    const removedCount = await removeStaleHoldings(client, item.user_id, accounts, seenSymbols);
     
     // Update last_sync timestamp
     await client.query(
@@ -925,11 +1075,14 @@ async function syncHoldingsForItem(accessToken, plaidItemId, accounts, client) {
       synced: syncedCount,
       updated: updatedCount,
       inserted: insertedCount,
-      skipped: skippedCount
+      skipped: skippedCount,
+      removed: removedCount
     });
     
     return {
       success: true,
+      accountsSynced: accounts.length,
+      holdingsRemoved: removedCount,
       holdingsSynced: syncedCount,
       holdingsUpdated: updatedCount,
       holdingsInserted: insertedCount,
@@ -952,3 +1105,40 @@ async function syncHoldingsForItem(accessToken, plaidItemId, accounts, client) {
   }
 }
 
+/** Yahoo-style suffix for Canadian venues, so the price job looks them up there. */
+const MIC_SUFFIX = { XTSE: '.TO', XTSX: '.V', NEOE: '.NE', XNEO: '.NE', XCNQ: '.CN' };
+
+/**
+ * Symbol to store for a Plaid security. A Canadian listing gets its venue
+ * suffix (ZMMK -> ZMMK.TO). If the account already has this ticker in another
+ * currency this run (a CAD-listed CDR next to the US share, both "AMZN"), the
+ * CAD one gets .NE so the two positions don't overwrite each other.
+ */
+function plaidSymbol(security, currency, seenInAccount = []) {
+  let symbol = String(security.ticker_symbol).trim().toUpperCase();
+  const suffix = MIC_SUFFIX[security.market_identifier_code];
+  if (suffix && !symbol.includes('.')) symbol += suffix;
+  if (seenInAccount.includes(symbol) && currency === 'CAD' && !symbol.includes('.')) {
+    symbol += '.NE';
+  }
+  return symbol;
+}
+
+/**
+ * Delete Plaid holdings for these accounts whose symbol Plaid did not return
+ * this run. `seenSymbols`: our plaid_accounts.id -> symbols synced now.
+ */
+async function removeStaleHoldings(client, userId, accounts, seenSymbols) {
+  let removed = 0;
+  for (const acc of accounts) {
+    const keep = seenSymbols.get(acc.id) || [];
+    const result = await client.query(
+      `DELETE FROM holdings
+        WHERE plaid_account_id = $1 AND user_id = $2 AND broker_source = 'plaid'
+          AND NOT (symbol = ANY($3::text[]))`,
+      [acc.id, userId, keep]
+    );
+    removed += result.rowCount || 0;
+  }
+  return removed;
+}

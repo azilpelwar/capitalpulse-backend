@@ -37,3 +37,48 @@ test('a real zero cost_basis is kept (e.g. gifted shares)', () => {
     expect(m.totalInvested).toBe(0);
     expect(m.pnl).toBe(50);
 });
+
+describe('currency (Wealthsimple: US stocks in a CAD account, 2026-12-20)', () => {
+    const usd = { iso_currency_code: 'USD', market_identifier_code: 'XNAS' };
+
+    test('stores the price currency, not the account currency on the holding', () => {
+        const m = plaidHoldingMoney({ quantity: 2, institution_price: 300, iso_currency_code: 'CAD' }, usd, 'CAD');
+        expect(m.currency).toBe('USD');
+        expect(m.currentValue).toBe(600);
+    });
+
+    test('a US venue means USD even when the security is labelled CAD too', () => {
+        const m = plaidHoldingMoney({ quantity: 1, institution_price: 300, iso_currency_code: 'CAD' },
+            { iso_currency_code: 'CAD', market_identifier_code: 'XNYS' }, 'CAD');
+        expect(m.currency).toBe('USD');
+    });
+
+    test('cost in the holding currency is converted with the rate implied by institution_value', () => {
+        // 2 x 300 USD = 600 USD; institution says 840 CAD; cost 700 CAD -> 500 USD
+        const m = plaidHoldingMoney(
+            { quantity: 2, institution_price: 300, institution_value: 840, cost_basis: 700, iso_currency_code: 'CAD' },
+            usd, 'CAD');
+        expect(m.totalInvested).toBeCloseTo(500);
+        expect(m.averagePrice).toBeCloseTo(250);
+        expect(m.pnl).toBeCloseTo(100);
+    });
+
+    test('cost stays as-is when institution_value is in the price currency', () => {
+        const m = plaidHoldingMoney(
+            { quantity: 2, institution_price: 300, institution_value: 600, cost_basis: 500, iso_currency_code: 'CAD' },
+            usd, 'CAD');
+        expect(m.totalInvested).toBeCloseTo(500);
+    });
+
+    test('cost is left unknown when currencies differ and there is no institution_value', () => {
+        const m = plaidHoldingMoney({ quantity: 2, institution_price: 300, cost_basis: 500, iso_currency_code: 'CAD' }, usd, 'CAD');
+        expect(m.costKnown).toBe(false);
+        expect(m.totalInvested).toBeNull();
+    });
+
+    test('a CAD listing stays CAD', () => {
+        const m = plaidHoldingMoney({ quantity: 10, institution_price: 50, iso_currency_code: 'CAD' },
+            { iso_currency_code: 'CAD', market_identifier_code: 'XTSE' }, 'CAD');
+        expect(m.currency).toBe('CAD');
+    });
+});

@@ -51,6 +51,14 @@ function security(partial: Partial<SecurityRef> & Pick<SecurityRef, 'market' | '
 }
 
 describe('mapHolding', () => {
+  it('skips Plaid cash positions (CUR:CAD) without a warning-level reason', () => {
+    expect(mapHolding({ symbol: 'CUR:CAD', currency: 'CAD', exchange: null, isin: null })).toEqual({
+      skip: true,
+      reason: 'cash position',
+      cash: true,
+    });
+  });
+
   it('keeps internal dots and maps currency to market', () => {
     expect(mapHolding({ symbol: 'BRK.B', currency: 'USD', exchange: null, isin: null })).toMatchObject({
       skip: false,

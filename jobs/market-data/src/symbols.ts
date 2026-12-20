@@ -55,6 +55,12 @@ export function mapHolding(input: {
   exchange: string | null;
   isin: string | null;
 }): HoldingMap {
+  // Plaid reports cash as a holding with a CUR:<ccy> symbol (e.g. CUR:CAD).
+  // It is valued at 1 per unit by the sync; there is no price to fetch.
+  if (/^CUR:/i.test(input.symbol.trim())) {
+    return { skip: true, reason: 'cash position', cash: true };
+  }
+
   const currency = input.currency.trim().toUpperCase();
   const market = marketForCurrency(currency);
   if (!market) {

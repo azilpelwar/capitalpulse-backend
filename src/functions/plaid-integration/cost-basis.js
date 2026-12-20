@@ -10,16 +10,40 @@
  * SUMs skip the row for cost/P&L, and the agent's get_holdings already treats
  * average_price = 0 as "cost unavailable".
  */
-function plaidHoldingMoney(holding) {
+/** ISO-10383 MICs of US venues (Nasdaq, NYSE, NYSE Arca, Cboe BZX, NYSE American, IEX). */
+const US_MICS = new Set(['XNAS', 'XNGS', 'XNMS', 'XNCM', 'XNYS', 'ARCX', 'BATS', 'XASE', 'IEXG']);
+
+function plaidHoldingMoney(holding, security = {}, accountCurrency = null) {
   const shares = parseFloat(holding.quantity) || 0;
   const currentPrice = parseFloat(holding.institution_price) || 0;
   const currentValue = shares * currentPrice;
 
-  const costBasis = holding.cost_basis == null ? NaN : parseFloat(holding.cost_basis);
+  // The price is in the security's currency (Plaid: security.iso_currency_code is
+  // "the currency code of the price given"). The holding's own code can be the
+  // account's currency instead: Wealthsimple labels US stocks in a CAD account
+  // as CAD while institution_price is in USD. Store the price currency.
+  // A US trading venue settles the question when the institution mislabels both.
+  const priceCurrency = (US_MICS.has(security.market_identifier_code) && 'USD')
+    || security.iso_currency_code || holding.iso_currency_code || accountCurrency || 'USD';
+  const holdingCurrency = holding.iso_currency_code || accountCurrency || priceCurrency;
+
+  let costBasis = holding.cost_basis == null ? NaN : parseFloat(holding.cost_basis);
+  // cost_basis and institution_value are in the holding's currency. When that
+  // differs from the price currency, convert cost with the rate implied by
+  // the institution's own numbers (value in holding ccy vs shares * price).
+  const institutionValue = parseFloat(holding.institution_value);
+  if (Number.isFinite(costBasis) && holdingCurrency !== priceCurrency) {
+    if (Number.isFinite(institutionValue) && institutionValue > 0 && currentValue > 0) {
+      costBasis = costBasis * (currentValue / institutionValue);
+    } else {
+      costBasis = NaN; // no safe rate: leave cost unknown rather than mix currencies
+    }
+  }
   const costKnown = Number.isFinite(costBasis) && shares > 0;
 
   if (!costKnown) {
     return {
+      currency: priceCurrency,
       shares,
       currentPrice,
       currentValue,
@@ -31,6 +55,7 @@ function plaidHoldingMoney(holding) {
   }
 
   return {
+    currency: priceCurrency,
     shares,
     currentPrice,
     currentValue,

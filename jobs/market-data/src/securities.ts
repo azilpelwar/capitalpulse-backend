@@ -146,7 +146,7 @@ export async function syncSecurities(
       isin: holding.isin,
     });
     if (mapped.skip) {
-      log('warn', { event: 'holding_skipped', holdingId: holding.id, message: mapped.reason });
+      log(mapped.cash ? 'info' : 'warn', { event: 'holding_skipped', holdingId: holding.id, message: mapped.reason });
       continue;
     }
     const key = `${mapped.market}:${mapped.symbol}`;

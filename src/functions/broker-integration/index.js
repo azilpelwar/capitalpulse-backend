@@ -239,6 +239,16 @@ async function makeKiteRequest(endpoint, accessToken, options = {}) {    // Vali
 }
 
 /**
+ * Total shares Kite reports for a holding. `quantity` is only the settled
+ * part; shares bought in the last session sit in `t1_quantity` and margin
+ * (MTF) shares in `mtf.quantity`. Using `quantity` alone dropped recent buys.
+ */
+function kiteHoldingShares(kiteHolding) {
+    const n = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+    return n(kiteHolding.quantity) + n(kiteHolding.t1_quantity) + n(kiteHolding.mtf?.quantity);
+}
+
+/**
  * Transform Kite holding to our database schema
  */
 function transformKiteHolding(kiteHolding) {
@@ -251,12 +261,15 @@ function transformKiteHolding(kiteHolding) {
         'ICICIBANK': 'ICICIBANK.NS'
     };
 
-    const symbol = symbolMapping[kiteHolding.tradingsymbol] || `${kiteHolding.tradingsymbol}.NS`;
+    // BSE-only scrips need the .BO suffix or the price job looks them up on NSE.
+    const suffix = kiteHolding.exchange === 'BSE' ? '.BO' : '.NS';
+    const symbol = (suffix === '.NS' && symbolMapping[kiteHolding.tradingsymbol])
+        || `${kiteHolding.tradingsymbol}${suffix}`;
     
     return {
         symbol,
         companyName: kiteHolding.tradingsymbol,
-        shares: kiteHolding.quantity || 0,
+        shares: kiteHoldingShares(kiteHolding),
         averagePrice: kiteHolding.average_price || 0,
         currentPrice: kiteHolding.last_price || kiteHolding.average_price || 0,
         currency: 'INR',
@@ -627,7 +640,7 @@ async function syncHoldings(event) {
         for (const kiteHolding of kiteHoldings) {
             try {
                 // Skip holdings with zero quantity
-                if (!kiteHolding.quantity || kiteHolding.quantity <= 0) {
+                if (kiteHoldingShares(kiteHolding) <= 0) {
                     continue;
                 }
                 
@@ -793,3 +806,6 @@ exports.handler = async (event) => {
         });
     }
 };
+
+// Exposed for unit tests only.
+exports._internals = { transformKiteHolding, kiteHoldingShares };
