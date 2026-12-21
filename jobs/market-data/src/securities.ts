@@ -356,10 +356,12 @@ export async function applySectorClassification(
     ? await db.query(
         `UPDATE securities
          SET classification_source = $1,
+             name = CASE WHEN name_source = 'manual' THEN name ELSE COALESCE($3::text, name) END,
+             name_source = CASE WHEN name_source = 'manual' OR $3::text IS NULL THEN name_source ELSE 'nse_list' END,
              classified_at = now(),
              updated_at = now()
          WHERE id = $2`,
-        [update.classificationSource, update.securityId],
+        [update.classificationSource, update.securityId, update.officialName ?? null],
       )
     : await db.query(
         `UPDATE securities
@@ -368,6 +370,8 @@ export async function applySectorClassification(
              industry = $3,
              country = COALESCE($4, country),
              classification_source = $5,
+             name = CASE WHEN name_source = 'manual' THEN name ELSE COALESCE($7::text, name) END,
+             name_source = CASE WHEN name_source = 'manual' OR $7::text IS NULL THEN name_source ELSE 'nse_list' END,
              classified_at = now(),
              updated_at = now()
          WHERE id = $6`,
@@ -378,6 +382,7 @@ export async function applySectorClassification(
           update.country,
           update.classificationSource,
           update.securityId,
+          update.officialName ?? null,
         ],
       );
   return (result.rowCount ?? 0) > 0;

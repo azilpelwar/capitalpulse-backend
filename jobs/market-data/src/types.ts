@@ -23,6 +23,8 @@ export interface BhavRow {
   isin: string;
   ticker: string;
   series: string;
+  /** Exchange's instrument name (FinInstrmNm), e.g. "FEDERAL BANK LTD". */
+  name?: string;
   open: number | null;
   high: number | null;
   low: number | null;

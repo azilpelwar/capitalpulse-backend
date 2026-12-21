@@ -10,6 +10,7 @@ import {
   isInStockSnapshot,
   nameTypeSuggestion,
   type SecurityForClassify,
+  type SnapshotIndexes,
 } from './asset-type.js';
 import { parseSectorSource } from './parsers/index.js';
 import { createSectorS3, readLatestSnapshot, type SectorS3 } from './s3.js';
@@ -381,6 +382,7 @@ export async function runSectorClassify(
           assetType: decision.assetType,
           classificationSource: decision.rule,
           skipAssetTypeWrite: decision.rule === 'rule:1:asset_type_override',
+          officialName: officialIndiaName(security, indexes),
         },
         options.dryRun,
       );
@@ -512,4 +514,24 @@ function printClassifyReport(report: ClassifyReport): void {
 
 function currentDateFallback(now: Date): string {
   return now.toISOString().slice(0, 10);
+}
+
+/**
+ * NSE's own company name for an Indian security ("Federal Bank Ltd."), matched
+ * by ISIN, then symbol. Statement imports name shares by their depository
+ * description ("AFTER SUB DIVISION ..."), which is no good on screen.
+ */
+export function officialIndiaName(
+  security: { market: string; symbol: string; isin: string | null },
+  indexes: SnapshotIndexes,
+): string | null {
+  if (security.market !== 'IN') {
+    return null;
+  }
+  const byIsin = security.isin ? indexes.byIsin.get(security.isin.toUpperCase()) : undefined;
+  const row =
+    (byIsin?.source === 'nse' ? byIsin.row : undefined) ??
+    indexes.stockBySource.get('nse')?.get(security.symbol.toUpperCase());
+  const name = row?.name?.trim();
+  return name ? name.slice(0, 255) : null;
 }

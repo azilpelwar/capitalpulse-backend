@@ -77,7 +77,7 @@ Claude Doc "Gmail as a spending source: Google limits and build plan".
   So reading is layered, cheapest and most certain first:
   1. the bank's own parser (`rbc_v1`, `axis_v1`...);
   2. the user's **saved mapping** for this sender + subject pattern
-     (`gmail_parse_templates`, migration 018);
+     (`gmail_parse_templates`, migration 020);
   3. a **strict generic read** for any bank (`generic.ts`): only when the email
      has one direction word, exactly one transaction amount (balances, limits,
      dues excluded) and one masked card/account number. Otherwise review.

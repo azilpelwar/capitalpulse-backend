@@ -1,5 +1,5 @@
 -- =============================================================================
--- Migration 018: saved field mappings for bank alert emails.
+-- Migration 020: saved field mappings for bank alert emails.
 --
 -- When no parser reads an email, the user maps its fields once in the review
 -- list (which amount, date, card number, merchant; money in or out; what kind).
