@@ -3,6 +3,7 @@
  */
 
 const db = require('../connection');
+const userData = require('../../shared/user-data');
 
 // ============================================================================
 // USER CRUD OPERATIONS
@@ -98,56 +99,42 @@ async function deleteUser(userId) {
 }
 
 /**
- * Delete user and all related records (explicit cascade)
- * This provides better control and logging than relying on database CASCADE
+ * Delete a user completely: end their links at the source (Plaid items, Google
+ * grants; best effort, logged), then delete every row they own in one
+ * transaction. The table list is discovered from the schema
+ * (src/shared/user-data.js), so tables added by later migrations are covered.
+ *
+ * Used when Clerk reports `user.deleted`. Self-serve deletion
+ * (POST /account/delete) runs the same two steps and then deletes the Clerk
+ * user, so the webhook that follows finds nothing left to do.
+ *
  * @param {string} userId - User ID
- * @returns {Promise<Object>} - Deletion summary
+ * @param {Object} [deps] - test seams passed to revokeUserConnections
+ * @returns {Promise<Object>} - Deletion summary (counts only, no user data)
  */
-async function deleteUserWithRelatedRecords(userId) {
-    console.log(`Starting deletion of user and related records for: ${userId}`);
-    
+async function deleteUserWithRelatedRecords(userId, deps = {}) {
+    console.log('Starting deletion of user and related records');
+
+    const sources = await userData.revokeUserConnections(db, userId, deps);
+    const result = await db.transaction((client) => userData.deleteUserRows(client, userId));
+
     const deletionSummary = {
         userId,
+        sources,
         deletedRecords: {
-            brokerConnections: 0,
-            holdings: 0,
-            portfolios: 0,
-            user: false
+            ...result.deleted,
+            brokerConnections: result.deleted.broker_connections || 0,
+            holdings: result.deleted.holdings || 0,
+            portfolios: result.deleted.portfolios || 0,
+            user: result.userDeleted
         }
     };
-    
-    try {
-        // 1. Delete broker connections
-        const brokersQuery = 'DELETE FROM broker_connections WHERE user_id = $1';
-        const brokersResult = await db.query(brokersQuery, [userId]);
-        deletionSummary.deletedRecords.brokerConnections = brokersResult.rowCount;
-        console.log(`Deleted ${brokersResult.rowCount} broker connections`);
-        
-        // 2. Delete holdings (must be before portfolios due to FK constraint)
-        const holdingsQuery = 'DELETE FROM holdings WHERE user_id = $1';
-        const holdingsResult = await db.query(holdingsQuery, [userId]);
-        deletionSummary.deletedRecords.holdings = holdingsResult.rowCount;
-        console.log(`Deleted ${holdingsResult.rowCount} holdings`);
-        
-        // 3. Delete portfolios
-        const portfoliosQuery = 'DELETE FROM portfolios WHERE user_id = $1';
-        const portfoliosResult = await db.query(portfoliosQuery, [userId]);
-        deletionSummary.deletedRecords.portfolios = portfoliosResult.rowCount;
-        console.log(`Deleted ${portfoliosResult.rowCount} portfolios`);
-        
-        // 4. Finally, delete the user
-        const userQuery = 'DELETE FROM users WHERE user_id = $1 RETURNING *';
-        const userResult = await db.queryOne(userQuery, [userId]);
-        deletionSummary.deletedRecords.user = userResult !== null;
-        console.log(`Deleted user: ${deletionSummary.deletedRecords.user}`);
-        
-        console.log('User deletion completed successfully:', deletionSummary);
-        return deletionSummary;
-        
-    } catch (error) {
-        console.error('Error during user deletion:', error);
-        throw error;
-    }
+    console.log('User deletion completed:', {
+        sources,
+        tables: Object.keys(result.deleted).length,
+        user: result.userDeleted
+    });
+    return deletionSummary;
 }
 
 /**
