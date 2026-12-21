@@ -13,10 +13,17 @@
 --   statement_jobs        PDF statements waiting for / read by the model
 --   bank_transactions   + duplicate_of (row this one duplicates; with
 --                         is_duplicate = true it is left out of totals)
+--   capture_tokens        write-only tokens for iPhone Shortcuts (hash only)
+--   capture_events        each Apple Pay tap / text alert received
+--   broker_connections  + api_server, last_error_code (Questrade API)
 --
 -- Idempotent: safe to run twice.
 --
 -- Manual rollback (dev only, after owner approval):
+--   DROP TABLE IF EXISTS capture_events;
+--   DROP TABLE IF EXISTS capture_tokens;
+--   ALTER TABLE broker_connections DROP COLUMN IF EXISTS api_server,
+--     DROP COLUMN IF EXISTS last_error_code;
 --   DROP TABLE IF EXISTS statement_jobs;
 --   DROP TABLE IF EXISTS gmail_messages;
 --   DROP TABLE IF EXISTS gmail_oauth_states;
@@ -137,5 +144,49 @@ ALTER TABLE bank_transactions
 -- Reconciliation reads one user's recent rows by source.
 CREATE INDEX IF NOT EXISTS idx_bank_transactions_user_source_date
     ON bank_transactions (user_id, source, transaction_date);
+
+-- ---------------------------------------------------------------------------
+-- capture_tokens: an iPhone Shortcut posts Apple Pay taps and bank text
+-- alerts with one of these. Write-only (it can add a transaction, never read
+-- one) and separate from the read-only widget tokens. SHA-256 hex only.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS capture_tokens (
+    id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id       VARCHAR(255) NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    label         VARCHAR(60)  NOT NULL,
+    token_hash    CHAR(64)     NOT NULL UNIQUE,
+    created_at    TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    last_used_at  TIMESTAMPTZ,
+    revoked_at    TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS idx_capture_tokens_user ON capture_tokens (user_id, created_at DESC);
+
+-- ---------------------------------------------------------------------------
+-- capture_events: one row per tap or text alert. `text` is kept only when
+-- the alert could not be read (for the review list), cut to 500 characters.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS capture_events (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id         VARCHAR(255) NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    kind            VARCHAR(10)  NOT NULL,
+    status          VARCHAR(10)  NOT NULL,
+    fingerprint     CHAR(64)     NOT NULL,
+    text            VARCHAR(500),
+    transaction_id  VARCHAR(50),
+    received_at     TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    CONSTRAINT chk_capture_events_kind CHECK (kind IN ('wallet', 'sms')),
+    CONSTRAINT chk_capture_events_status CHECK (status IN ('parsed', 'unmatched', 'dismissed'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_capture_events_user ON capture_events (user_id, received_at DESC);
+CREATE INDEX IF NOT EXISTS idx_capture_events_fingerprint ON capture_events (user_id, fingerprint, received_at DESC);
+
+-- ---------------------------------------------------------------------------
+-- broker_connections: Questrade's API returns the server to call with each
+-- token refresh. Its refresh token is single-use and rotates on every refresh.
+-- ---------------------------------------------------------------------------
+ALTER TABLE broker_connections ADD COLUMN IF NOT EXISTS api_server VARCHAR(255);
+ALTER TABLE broker_connections ADD COLUMN IF NOT EXISTS last_error_code VARCHAR(40);
 
 COMMIT;

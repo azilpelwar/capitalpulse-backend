@@ -5,7 +5,7 @@
 import type { APIGatewayProxyEvent } from 'aws-lambda';
 import { handleGmail, oauthEnabled, parseSelection } from '../../../src/agent/handlers/gmail';
 import type { SpendingDb } from '../../../src/agent/spending/db';
-import { findDuplicates, rowsMatch, type ReconcileRow } from '../../../src/agent/spending/reconcile';
+import { findDuplicates, findSuperseded, rowsMatch, type ReconcileRow } from '../../../src/agent/spending/reconcile';
 import {
   parseModelStatement,
   pdfLooksEncrypted,
@@ -161,5 +161,57 @@ describe('gmail handler guards', () => {
     expect(parseSelection({ banks: [] })).toMatchObject({ ok: false });
     expect(parseSelection({ banks: [], extraSenders: ['not an email'] })).toMatchObject({ ok: false });
     expect(parseSelection({ banks: ['rbc'], other: 1 })).toMatchObject({ ok: false });
+  });
+});
+
+describe('reconcile: superseded alerts', () => {
+  const stmt = (id: string, date: string, cents: number, extra: Partial<ReconcileRow> = {}) =>
+    row({ id, source: 'statement', date, amountCents: cents, ...extra });
+
+  it('drops a reversed or re-priced hold once a statement covers that card and date', () => {
+    const rows = [
+      stmt('s1', '2026-12-01', 500),
+      stmt('s2', '2026-12-10', 4500, { merchant: 'EXAMPLE FUEL' }),
+      stmt('s3', '2026-12-30', 900),
+      row({ id: 'g_hold', source: 'gmail', date: '2026-12-10', amountCents: 10000, merchant: 'EXAMPLE FUEL' }),
+    ];
+    expect(findDuplicates(rows)).toEqual([]);
+    expect(findSuperseded(rows)).toEqual(['g_hold']);
+  });
+
+  it('keeps alerts near the end of the range, on other cards, with no last 4, or outside the range', () => {
+    const rows = [
+      stmt('s1', '2026-12-01', 500),
+      stmt('s2', '2026-12-30', 900),
+      row({ id: 'g_tail', source: 'gmail', date: '2026-12-29', amountCents: 777 }),
+      row({ id: 'g_other', source: 'gmail', date: '2026-12-10', amountCents: 777, last4: '9999' }),
+      row({ id: 'g_none', source: 'shortcut', date: '2026-12-10', amountCents: 777, last4: null }),
+      row({ id: 'g_after', source: 'gmail', date: '2027-01-05', amountCents: 777 }),
+      row({ id: 'g_usd', source: 'gmail', date: '2026-12-10', amountCents: 777, currency: 'USD' }),
+    ];
+    expect(findSuperseded(rows)).toEqual([]);
+  });
+
+  it('ignores Plaid pending rows as coverage and skips rows already matched', () => {
+    const rows = [
+      row({ id: 'p1', source: 'plaid', date: '2026-12-01', pending: true }),
+      row({ id: 'p2', source: 'plaid', date: '2026-12-30', pending: true }),
+      row({ id: 'g1', source: 'gmail', date: '2026-12-10', amountCents: 1 }),
+    ];
+    expect(findSuperseded(rows)).toEqual([]);
+    const posted = rows.map((r) => ({ ...r, pending: false }));
+    expect(findSuperseded(posted)).toEqual(['g1']);
+    expect(findSuperseded(posted, new Set(['g1']))).toEqual([]);
+  });
+
+  it('matches a refund alert to the statement credit instead of dropping it', () => {
+    const rows = [
+      stmt('s1', '2026-12-01', 500),
+      stmt('s_ref', '2026-12-12', 2500, { direction: 'credit' }),
+      stmt('s3', '2026-12-30', 900),
+      row({ id: 'g_ref', source: 'gmail', date: '2026-12-11', amountCents: 2500, direction: 'credit' }),
+    ];
+    expect(findDuplicates(rows)).toEqual([{ id: 'g_ref', duplicateOf: 's_ref' }]);
+    expect(findSuperseded(rows, new Set(['g_ref']))).toEqual([]);
   });
 });

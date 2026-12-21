@@ -19,9 +19,9 @@ import type { SpendKind } from './plaidSync.js';
 export type SpendingSourceStatus = 'ok' | 'error' | 'login_required';
 
 /** Where a spending row came from (migration 011 added gmail and statement). */
-export type SpendingRowSource = 'plaid' | 'gmail' | 'statement';
+export type SpendingRowSource = 'plaid' | 'gmail' | 'statement' | 'shortcut';
 
-const ROW_SOURCES: readonly SpendingRowSource[] = ['plaid', 'gmail', 'statement'];
+const ROW_SOURCES: readonly SpendingRowSource[] = ['plaid', 'gmail', 'statement', 'shortcut'];
 
 function toRowSource(value: unknown): SpendingRowSource {
   return ROW_SOURCES.includes(value as SpendingRowSource) ? (value as SpendingRowSource) : 'plaid';
@@ -360,7 +360,7 @@ export async function loadSpendingSummary(
        FROM bank_accounts
       WHERE user_id = $1
         AND is_active = true
-        AND source IN ('plaid', 'gmail', 'statement')
+        AND source IN ('plaid', 'gmail', 'statement', 'shortcut')
         AND source_metadata->>'feature' = 'spending'
       ORDER BY created_at, id`,
     [userId],
@@ -387,7 +387,7 @@ export async function loadSpendingSummary(
        FROM bank_transactions bt
        JOIN bank_accounts ba ON ba.id = bt.bank_account_id AND ba.user_id = bt.user_id
       WHERE bt.user_id = $1
-        AND bt.source IN ('plaid', 'gmail', 'statement')
+        AND bt.source IN ('plaid', 'gmail', 'statement', 'shortcut')
         AND bt.spend_kind IS NOT NULL
         AND bt.transaction_date >= $2::date
       ORDER BY bt.transaction_date DESC, bt.created_at DESC`,

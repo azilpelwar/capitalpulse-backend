@@ -671,6 +671,106 @@ functions:
       FUNCTION_NAME: spending-widget
       SPENDING_WIDGET_ENABLED: ${env:SPENDING_WIDGET_ENABLED, 'false'}
 
+  # iPhone capture setup (Clerk): phone tokens + unread text-alert review.
+  spendingCaptureTokens:
+    handler: dist/handlers/captureTokens.handler
+    timeout: 30
+    events:
+      - http:
+          path: /spending/capture-tokens
+          method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /spending/capture-tokens
+          method: get
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /spending/capture-tokens/{id}
+          method: delete
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /spending/capture/review
+          method: get
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /spending/capture/review/{id}/dismiss
+          method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+    environment:
+      FUNCTION_NAME: spending-capture-tokens
+
+  # iPhone Shortcut ingest (Apple Pay taps, bank texts). INTENTIONAL, FLAGGED
+  # EXCEPTION to the clerkAuthorizer rule, like spendingWidget: no authorizer,
+  # authenticated by a hashed, revocable, write-only X-Capture-Token. Returns
+  # 404 for everything unless SPENDING_CAPTURE_ENABLED is 'true'.
+  spendingCapture:
+    handler: dist/handlers/spendingCapture.handler
+    timeout: 30
+    events:
+      - http:
+          path: /spending/capture
+          method: post
+          # No authorizer - X-Capture-Token checked in the handler (flagged)
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - X-Capture-Token
+            allowCredentials: false
+    environment:
+      FUNCTION_NAME: spending-capture
+      SPENDING_CAPTURE_ENABLED: ${env:SPENDING_CAPTURE_ENABLED, 'false'}
+
   # Plaid Transactions sync every 2 hours.
   # Schedule disabled by default; enable after migration 007 is applied.
   spendingSync:

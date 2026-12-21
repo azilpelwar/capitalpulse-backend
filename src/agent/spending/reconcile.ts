@@ -1,24 +1,40 @@
 /**
  * Cross-source dedupe for spending rows.
  *
- * The same purchase can arrive three ways: a Plaid transaction, a Gmail
- * alert, and a line on an imported statement. The most authoritative source
- * wins: plaid > statement > gmail. The other row stays (an early Gmail alert
+ * The same purchase can arrive four ways: a Plaid transaction, a line on an
+ * imported statement, a Gmail alert, and an iPhone capture (Apple Pay tap or
+ * bank text alert). The most authoritative source wins:
+ * plaid > statement > gmail > shortcut. The other row stays (an early Gmail alert
  * is still useful) but is flagged is_duplicate = true with duplicate_of set,
  * so spend totals count it once.
  *
  * A pair matches when: same user, same direction (debit/credit), same
  * currency, same amount to the cent, dates at most 3 days apart, and the
- * card/account last 4 agree when both rows have one. Among several
+ * card/account last 4 agree when both rows have one. An iPhone tap may
+ * also match a row up to 20% (at most $25) higher or lower when the merchant
+ * names share a word: a tap is the authorised amount, and the posted
+ * amount can differ (tip added later, currency rounding). Among several
  * candidates the closest date wins, then the closest merchant name. A row
  * absorbs at most one row from each lower source.
+ *
+ * Superseded rows: once Plaid (posted rows) or an imported statement covers a
+ * card for a date range, that source is the truth for the range. An alert or
+ * tap for the same card (same last 4 and currency) inside the range that
+ * matched nothing there is flagged is_duplicate with duplicate_of NULL. This
+ * drops pre-authorisations that were reversed or posted at a different
+ * amount (hotel, fuel, restaurant holds). The last MAX_DAY_GAP days of each
+ * range are left alone, since those charges may still post. Rows with no
+ * last 4 are never superseded: we can't tell which card they were on.
  */
 import { normalizeMerchantKey } from './categories.js';
 import type { SpendingDb } from './db.js';
 
-export type SpendSource = 'plaid' | 'statement' | 'gmail';
+export type SpendSource = 'plaid' | 'statement' | 'gmail' | 'shortcut';
 
-export const SOURCE_PRIORITY: Record<SpendSource, number> = { plaid: 3, statement: 2, gmail: 1 };
+export const SOURCE_PRIORITY: Record<SpendSource, number> = { plaid: 4, statement: 3, gmail: 2, shortcut: 1 };
+
+/** Sources reconcile reads (all of them). */
+export const RECONCILE_SOURCES: readonly SpendSource[] = ['plaid', 'statement', 'gmail', 'shortcut'];
 
 export type ReconcileRow = {
   id: string;
@@ -30,6 +46,8 @@ export type ReconcileRow = {
   last4: string | null;
   merchant: string;
   isDuplicate: boolean;
+  /** Plaid pending rows don't count as coverage. */
+  pending?: boolean;
 };
 
 export const MAX_DAY_GAP = 3;
@@ -48,9 +66,17 @@ function merchantScore(a: string, b: string): number {
   return shared / Math.max(ta.size, tb.size);
 }
 
+function amountsMatch(low: ReconcileRow, high: ReconcileRow): boolean {
+  if (low.amountCents === high.amountCents) return true;
+  if (low.source !== 'shortcut') return false;
+  const diff = Math.abs(low.amountCents - high.amountCents);
+  const limit = Math.min(Math.round(high.amountCents * 0.2), 2500);
+  return diff <= limit && merchantScore(low.merchant, high.merchant) > 0;
+}
+
 export function rowsMatch(low: ReconcileRow, high: ReconcileRow): boolean {
   if (low.direction !== high.direction) return false;
-  if (low.amountCents !== high.amountCents) return false;
+  if (!amountsMatch(low, high)) return false;
   if (low.currency !== high.currency) return false;
   if (low.last4 && high.last4 && low.last4 !== high.last4) return false;
   return Math.abs(dayNumber(low.date) - dayNumber(high.date)) <= MAX_DAY_GAP;
@@ -86,6 +112,7 @@ export function findDuplicates(rows: readonly ReconcileRow[]): Array<{ id: strin
       .sort(
         (a, b) =>
           SOURCE_PRIORITY[b.high.source] - SOURCE_PRIORITY[a.high.source] ||
+          Number(b.high.amountCents === low.amountCents) - Number(a.high.amountCents === low.amountCents) ||
           a.gap - b.gap ||
           b.score - a.score ||
           (a.high.id < b.high.id ? -1 : 1),
@@ -100,6 +127,37 @@ export function findDuplicates(rows: readonly ReconcileRow[]): Array<{ id: strin
 }
 
 /**
+ * Pure: alert/tap rows inside a Plaid or statement date range for the same
+ * card that matched nothing there (see the header). `alreadyMatched` holds
+ * ids findDuplicates just flagged.
+ */
+export function findSuperseded(rows: readonly ReconcileRow[], alreadyMatched: ReadonlySet<string> = new Set()): string[] {
+  const ranges = new Map<string, { min: number; max: number }>();
+  for (const r of rows) {
+    if ((r.source !== 'plaid' && r.source !== 'statement') || r.pending || !r.last4) continue;
+    const key = `${r.last4}|${r.currency}`;
+    const d = dayNumber(r.date);
+    const cur = ranges.get(key);
+    if (!cur) ranges.set(key, { min: d, max: d });
+    else {
+      cur.min = Math.min(cur.min, d);
+      cur.max = Math.max(cur.max, d);
+    }
+  }
+  const out: string[] = [];
+  for (const r of rows) {
+    if (r.isDuplicate || alreadyMatched.has(r.id)) continue;
+    if (r.source !== 'gmail' && r.source !== 'shortcut') continue;
+    if (!r.last4) continue;
+    const range = ranges.get(`${r.last4}|${r.currency}`);
+    if (!range) continue;
+    const d = dayNumber(r.date);
+    if (d >= range.min && d <= range.max - MAX_DAY_GAP) out.push(r.id);
+  }
+  return out;
+}
+
+/**
  * Load one user's rows from `fromDate` and flag duplicates. Returns how many
  * rows were newly flagged. Every statement is scoped by user.
  */
@@ -107,11 +165,11 @@ export async function reconcileUser(db: SpendingDb, userId: string, fromDate: st
   const result = await db.query(
     `SELECT bt.id, bt.source, bt.transaction_date::text AS date, bt.amount, bt.transaction_type,
             ba.currency, ba.account_number_last4, COALESCE(bt.merchant_name, bt.description, '') AS merchant,
-            bt.is_duplicate
+            bt.is_duplicate, bt.pending
        FROM bank_transactions bt
        JOIN bank_accounts ba ON ba.id = bt.bank_account_id AND ba.user_id = bt.user_id
       WHERE bt.user_id = $1
-        AND bt.source IN ('plaid', 'statement', 'gmail')
+        AND bt.source IN ('plaid', 'statement', 'gmail', 'shortcut')
         AND bt.transaction_date >= ($2::date - ${MAX_DAY_GAP})`,
     [userId, fromDate],
   );
@@ -125,6 +183,7 @@ export async function reconcileUser(db: SpendingDb, userId: string, fromDate: st
     last4: r.account_number_last4 == null ? null : String(r.account_number_last4),
     merchant: String(r.merchant ?? ''),
     isDuplicate: r.is_duplicate === true,
+    pending: r.pending === true,
   }));
   const dups = findDuplicates(rows);
   for (const d of dups) {
@@ -135,5 +194,14 @@ export async function reconcileUser(db: SpendingDb, userId: string, fromDate: st
       [userId, d.id, d.duplicateOf],
     );
   }
-  return dups.length;
+  const superseded = findSuperseded(rows, new Set(dups.map((d) => d.id)));
+  if (superseded.length > 0) {
+    await db.query(
+      `UPDATE bank_transactions
+          SET is_duplicate = true, duplicate_of = NULL, updated_at = CURRENT_TIMESTAMP
+        WHERE user_id = $1 AND id = ANY($2::text[]) AND source IN ('gmail', 'shortcut')`,
+      [userId, superseded],
+    );
+  }
+  return dups.length + superseded.length;
 }
