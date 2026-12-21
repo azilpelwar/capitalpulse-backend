@@ -211,5 +211,10 @@ function fakeApi(): QuestradeApi & { valid: Set<string>; n: number } {
     expect(cashAfter.rows[0].n).toBe(0);
     const tok = await c.query(`SELECT refresh_token_encrypted FROM broker_connections WHERE user_id = $1`, [user]);
     expect(tok.rows[0].refresh_token_encrypted).toBeNull();
+    // Disconnected, not forgotten: the web app keeps a "Disconnected" row.
+    const gone = JSON.parse((await handleQuestrade(event('GET', '/questrade/status', user), { db, api, env: ON })).body);
+    expect(gone).toMatchObject({ connected: false, holdings: 0 });
+    expect(typeof gone.disconnectedAt).toBe('string');
+    expect(other.disconnectedAt).toBeNull();
   });
 });

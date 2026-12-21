@@ -31,6 +31,8 @@ export type Institution = {
   gmailParser: string | null;
   /** Subject phrases that mark non-transaction mail for this bank. */
   gmailIgnoreSubjects: string[];
+  /** Public https logo (migration 016), or null. */
+  logoUrl: string | null;
 };
 
 const CACHE_MS = 5 * 60_000;
@@ -56,6 +58,7 @@ export function mapInstitutionRow(r: Record<string, unknown>): Institution {
     gmailSenders: strings(r.gmail_senders).map((s) => s.trim().toLowerCase()).filter(Boolean),
     gmailParser: textOrNull(r.gmail_parser),
     gmailIgnoreSubjects: strings(r.gmail_ignore_subjects).map((s) => s.trim()).filter(Boolean),
+    logoUrl: typeof r.logo_url === 'string' && r.logo_url.startsWith('https://') ? r.logo_url : null,
   };
 }
 
@@ -65,7 +68,7 @@ export async function loadInstitutions(db: SpendingDb, now: number = Date.now())
   const result = await db.query(
     `SELECT id, name, group_key, connect_method, country, currency, aliases, hint, investment_fallback,
             statement_profile, statement_steps, statement_note, gmail_senders, gmail_parser,
-            gmail_ignore_subjects
+            gmail_ignore_subjects, logo_url
        FROM institutions
       WHERE enabled = true
       ORDER BY sort_order, name`,
@@ -96,5 +99,6 @@ export function publicCatalog(rows: readonly Institution[]) {
     statementNote: i.statementNote,
     gmail: i.gmailSenders.length > 0,
     gmailParser: hasParser(i.gmailParser),
+    logoUrl: i.logoUrl,
   }));
 }

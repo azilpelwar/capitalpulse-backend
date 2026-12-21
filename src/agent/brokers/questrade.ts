@@ -359,18 +359,21 @@ export async function disconnectQuestrade(pool: SpendingPool, userId: string): P
 
 export async function questradeStatus(db: SpendingDb, userId: string) {
   const r = await db.query(
-    `SELECT connected, last_sync_at, last_error_code,
+    `SELECT connected, last_sync_at, last_error_code, disconnected_at,
             (SELECT COUNT(*)::int FROM holdings h WHERE h.user_id = $1 AND h.broker_source = 'questrade') AS holdings
        FROM broker_connections WHERE user_id = $1 AND broker_type = 'questrade'`,
     [userId],
   );
   const row = r.rows[0] as Record<string, unknown> | undefined;
-  if (!row) return { connected: false, needsReconnect: false, lastSyncAt: null, holdings: 0 };
+  if (!row) return { connected: false, needsReconnect: false, lastSyncAt: null, holdings: 0, disconnectedAt: null };
   return {
     connected: row.connected === true,
     needsReconnect: row.last_error_code === 'TOKEN_INVALID',
     lastSyncAt: row.last_sync_at ? new Date(String(row.last_sync_at)).toISOString() : null,
     holdings: Number(row.holdings ?? 0),
+    // Set once the user disconnects: the web app keeps a "Disconnected" row.
+    disconnectedAt:
+      row.connected === true || !row.disconnected_at ? null : new Date(String(row.disconnected_at)).toISOString(),
   };
 }
 

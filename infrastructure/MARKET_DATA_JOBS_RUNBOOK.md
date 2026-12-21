@@ -412,7 +412,9 @@ Setup, once:
 4. Apply migration `009_security_logos.sql`, deploy the stack (section 3 script), and push the image (section 4).
 5. First run by hand, same as section 9 with `--task-definition capitalpulse-security-logos` and no overrides. Logs: stream prefix `security-logos` in `/capitalpulse/market-data`.
 
-Check: `SELECT symbol, logo_url, logo_checked_at FROM securities ORDER BY logo_checked_at DESC NULLS LAST LIMIT 20;` and the latest `job_runs` row with `job_name = 'security_logos'`.
+The same run also fills logos for the banks and brokers on Add connection (`institutions.domain` → `institutions.logo_url`, migration 016). Institutions go first; they are about 30 lookups once, then one refresh per row every 180 days.
+
+Check: `SELECT id, domain, logo_url, logo_checked_at FROM institutions ORDER BY sort_order;` and `SELECT symbol, logo_url, logo_checked_at FROM securities ORDER BY logo_checked_at DESC NULLS LAST LIMIT 20;` and the latest `job_runs` row with `job_name = 'security_logos'`.
 
 Cost: one short Fargate task a day (cents a month), S3 storage of a few MB, and GET requests per logo view (browsers cache them for a year). Logo.dev stays on the free plan as long as `LOGO_MONTHLY_CALL_BUDGET` (default 200) holds.
 

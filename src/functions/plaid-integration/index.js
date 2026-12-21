@@ -278,6 +278,7 @@ async function exchangePublicToken(userId, publicToken) {
     }
     
     await client.query('COMMIT');
+    await forgetDisconnected(getPool(), userId, 'investments', institution, institutionName);
     
     // Fix 7: Improve error handling in exchangePublicToken()
     // Trigger initial holdings sync
@@ -476,9 +477,14 @@ async function getConnectedInstitutions(userId) {
       })
     );
     
+    // Links the user disconnected: shown as "Disconnected" rows, not counted.
+    const linked = new Set(items.map((item) => disconnectedRef(itemPurpose(item), item.institution_id, item.institution_name)));
+    const disconnected = (await listDisconnected(client, userId)).filter((d) => !linked.has(d.ref));
+
     return response(200, {
       institutions,
       total: institutions.length,
+      disconnected,
     });
     
   } catch (error) {
@@ -537,6 +543,8 @@ async function disconnectInstitution(userId, itemId) {
           AND source_metadata->>'plaidItemId' = $2::text`,
       [userId, String(item.id)]
     );
+
+    await rememberDisconnected(client, userId, item);
 
     // Delete accounts
     await client.query('DELETE FROM plaid_accounts WHERE plaid_item_id = $1', [itemId]);
@@ -706,6 +714,69 @@ function hasInvestmentsProduct(item) {
 }
 
 /** Which part of the app an item feeds. Transactions-only items are card spending. */
+/**
+ * Disconnected links stay on the Connections page as "Disconnected" rows
+ * (migration 017). Only a name and dates are kept, never tokens. Best effort:
+ * a missing table (migration not applied yet) never breaks a connect or
+ * disconnect.
+ */
+function disconnectedRef(purpose, institutionId, institutionName) {
+  return `${purpose}:${institutionId || institutionName}`.slice(0, 300);
+}
+
+async function rememberDisconnected(client, userId, item) {
+  await client.query('SAVEPOINT remember_disconnected');
+  try {
+    const purpose = itemPurpose(item);
+    await client.query(
+      `INSERT INTO disconnected_connections (user_id, kind, ref, name, purpose, connected_at)
+       VALUES ($1, 'plaid', $2, $3, $4, $5)
+       ON CONFLICT (user_id, kind, ref) DO UPDATE SET
+         name = EXCLUDED.name, purpose = EXCLUDED.purpose,
+         connected_at = EXCLUDED.connected_at, disconnected_at = CURRENT_TIMESTAMP`,
+      [userId, disconnectedRef(purpose, item.institution_id, item.institution_name),
+        String(item.institution_name).slice(0, 255), purpose, item.created_at || null]
+    );
+    await client.query('RELEASE SAVEPOINT remember_disconnected');
+  } catch (error) {
+    await client.query('ROLLBACK TO SAVEPOINT remember_disconnected');
+    console.warn('Could not record the disconnected link:', error.code || error.message);
+  }
+}
+
+async function forgetDisconnected(db, userId, purpose, institutionId, institutionName) {
+  try {
+    await db.query(
+      `DELETE FROM disconnected_connections WHERE user_id = $1 AND kind = 'plaid' AND ref = $2`,
+      [userId, disconnectedRef(purpose, institutionId, institutionName)]
+    );
+  } catch (error) {
+    console.warn('Could not clear the disconnected link:', error.code || error.message);
+  }
+}
+
+async function listDisconnected(db, userId) {
+  try {
+    const result = await db.query(
+      `SELECT ref, name, purpose, connected_at, disconnected_at
+         FROM disconnected_connections
+        WHERE user_id = $1 AND kind = 'plaid'
+        ORDER BY disconnected_at DESC`,
+      [userId]
+    );
+    return result.rows.map((r) => ({
+      ref: r.ref,
+      institution_name: r.name,
+      purpose: r.purpose === 'spending' ? 'spending' : 'investments',
+      connected_at: r.connected_at,
+      disconnected_at: r.disconnected_at,
+    }));
+  } catch (error) {
+    console.warn('Could not list disconnected links:', error.code || error.message);
+    return [];
+  }
+}
+
 function itemPurpose(item) {
   return hasInvestmentsProduct(item) ? 'investments' : 'spending';
 }
@@ -820,6 +891,7 @@ async function exchangeSpendingPublicToken(userId, publicToken) {
       [userId, itemId, institutionName, institutionId || null, await encryptToken(accessToken)]
     );
     plaidItem = inserted.rows[0];
+    await forgetDisconnected(getPool(), userId, 'spending', institutionId, institutionName);
   } catch (error) {
     console.error('Exchange spending token error:', {
       status: error.response?.status,
