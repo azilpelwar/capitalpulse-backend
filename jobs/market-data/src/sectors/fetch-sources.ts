@@ -7,6 +7,12 @@ import { fetchBytes, fetchText, type FetchBytesFn, type FetchTextFn } from './ht
 import { contentTypeForExt, normalizeDownload } from './normalize.js';
 import { createSectorS3, listLatestSnapshot, type SectorS3 } from './s3.js';
 import {
+  US_ORIGIN_META_KEY,
+  buildEdgarSnapshots,
+  createSecFetch,
+  heldUsSymbols,
+} from './sec-edgar.js';
+import {
   SOURCE_DEFINITIONS,
   STALE_SNAPSHOT_DAYS,
   ageDays,
@@ -28,6 +34,10 @@ import type { FetchSourcesOptions, SectorSource, SourceFetchResult } from './typ
 export interface FetchSourcesDeps {
   s3?: SectorS3;
   fetchText?: FetchTextFn;
+  /** SEC EDGAR fetch (sends the SEC User-Agent). Tests inject a fake. */
+  fetchSec?: FetchTextFn;
+  /** Delay between SEC requests. Tests pass a no-op. */
+  sleep?: (ms: number) => Promise<void>;
   fetchBytes?: FetchBytesFn;
   env?: NodeJS.ProcessEnv;
   now?: Date;
@@ -96,6 +106,19 @@ export async function runFetchSources(
       });
       results.push(result);
     }
+
+    await edgarFallback({
+      pool,
+      results,
+      s3,
+      bucket,
+      yyyyMm,
+      dryRun: options.dryRun,
+      // Injected fetchText (tests) also serves SEC, so tests never reach the network.
+      fetchSec: deps.fetchSec ?? deps.fetchText ?? createSecFetch(env),
+      sleep: deps.sleep,
+      staleWarnings,
+    });
 
     try {
       const html = await httpGet(TMX_SOURCE.directoryPageUrl);
@@ -389,6 +412,75 @@ async function fetchTmxFromBuffer(input: {
   }
 
   return results;
+}
+
+/**
+ * Nasdaq does not answer from AWS. When the nasdaq or nasdaq_etf download
+ * failed, build those snapshots from SEC EDGAR for the US symbols we hold and
+ * replace the failed result. Leaves the failure in place if EDGAR also fails.
+ */
+async function edgarFallback(input: {
+  pool: DbPool;
+  results: SourceFetchResult[];
+  s3: SectorS3;
+  bucket: string;
+  yyyyMm: string;
+  dryRun: boolean;
+  fetchSec: FetchTextFn;
+  sleep?: (ms: number) => Promise<void>;
+  staleWarnings: string[];
+}): Promise<void> {
+  const failed = input.results.filter(
+    (r) => (r.source === 'nasdaq' || r.source === 'nasdaq_etf') && !r.ok,
+  );
+  if (failed.length === 0) {
+    return;
+  }
+  try {
+    const symbols = await heldUsSymbols(input.pool);
+    const built = await buildEdgarSnapshots({
+      symbols,
+      fetchSec: input.fetchSec,
+      sleep: input.sleep,
+    });
+    log('info', {
+      event: 'sec_edgar_fallback',
+      symbols: symbols.length,
+      stockRows: built.stockRows,
+      fundRows: built.fundRows,
+      notFound: built.notFound,
+    });
+    for (const result of failed) {
+      const body = Buffer.from(
+        result.source === 'nasdaq' ? built.stocksCsv : built.fundsCsv,
+        'utf8',
+      );
+      const key = snapshotKey(result.source, input.yyyyMm, 'csv');
+      if (!input.dryRun) {
+        await input.s3.putObject({
+          bucket: input.bucket,
+          key,
+          body,
+          contentType: contentTypeForExt('csv'),
+          metadata: { [US_ORIGIN_META_KEY]: 'sec_edgar' },
+        });
+        result.wrote = true;
+        result.previousAgeDays = 0;
+      }
+      result.ok = true;
+      result.key = key;
+      result.bytes = body.length;
+      result.error = `nasdaq unreachable (${result.error ?? 'error'}); built from SEC EDGAR`;
+      result.staleWarning = false;
+      for (let i = input.staleWarnings.length - 1; i >= 0; i -= 1) {
+        if (input.staleWarnings[i]!.startsWith(`${result.source}:`)) {
+          input.staleWarnings.splice(i, 1);
+        }
+      }
+    }
+  } catch (err) {
+    log('warn', { event: 'sec_edgar_fallback_failed', message: safeError(err) });
+  }
 }
 
 function readTmxOrigin(
