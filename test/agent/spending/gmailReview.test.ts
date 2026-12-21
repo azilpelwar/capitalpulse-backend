@@ -122,6 +122,64 @@ describe('Axis Bank', () => {
   });
 });
 
+describe('layouts that were missed (Dec 21)', () => {
+  test('RBC older purchase layout: amount only in the table, no card number', () => {
+    const r = rbc(
+      'You made a purchase.',
+      'Hello,\nAs requested, we\u2019re letting you know that a purchase of was made on your RBC Royal Bank credit card account on September 02, 2025 towards EXAMPLE BISTRO.\nIf you don\u2019t recognize this transaction, call us.\nAccount:\nPurchase Amount:\n$20.34\nTransaction Date:\nSeptember 02, 2025\nTransaction Description:\nEXAMPLE BISTRO\nThank you!',
+    );
+    expect(r.status === 'parsed' && r.alert).toMatchObject({
+      accountType: 'credit_card',
+      last4: null,
+      amount: 20.34,
+      kind: 'purchase',
+      date: '2025-09-02',
+      merchant: 'EXAMPLE BISTRO',
+    });
+  });
+
+  test('Axis credit card, label layout', () => {
+    const r = axis(
+      'INR 25345.28 spent on credit card no. XX1234',
+      "31-12-2025 Dear Customer,\nHere's the summary of your Axis Bank Credit Card Transaction:\nTransaction Amount:\nINR 25345.28\nMerchant Name:\nExample Store\nAxis Bank Credit Card No.\nXX1234\nDate & Time:\n31-12-2025, 12:58:58 IST\nAvailable Limit*:\nINR 100000",
+    );
+    expect(r.status === 'parsed' && r.alert).toMatchObject({
+      accountType: 'credit_card',
+      last4: '1234',
+      amount: 25345.28,
+      currency: 'INR',
+      direction: 'debit',
+      kind: 'purchase',
+      merchant: 'Example Store',
+      date: '2025-12-31',
+    });
+  });
+
+  test('Axis credit card, sentence layout', () => {
+    const r = axis(
+      'Transaction alert on Axis Bank Credit Card no. XX1234',
+      '21-04-2025 Dear Customer, Thank you for using your credit card no. XX1234 for INR 149 at EXAMPLEVIDEO on 21-04-2025 23:17:24 IST. The total credit limit across all your cards is INR 100000.',
+    );
+    expect(r.status === 'parsed' && r.alert).toMatchObject({
+      accountType: 'credit_card',
+      last4: '1234',
+      amount: 149,
+      kind: 'purchase',
+      merchant: 'EXAMPLEVIDEO',
+      date: '2025-04-21',
+    });
+  });
+
+  test('SBI KYC update is not a transaction', () => {
+    const r = parseAlert('sbi_v1', {
+      subject: 'CBSSBI ALERT',
+      text: 'Dear Customer, we have to advise that your KYC details has been updated for account no. XXXXX001234 on 22/04/26. Thank you. Team SBI',
+      receivedAt: at,
+    });
+    expect(r).toEqual({ status: 'ignored', parser: 'sbi_v1' });
+  });
+});
+
 describe('HDFC Bank', () => {
   test('new deposit layout', () => {
     const r = hdfc(
@@ -167,7 +225,7 @@ describe('review grouping', () => {
     const groups = groupReview(
       [
         { sender: 'alerts@bank.example', subject: 'Your query reference no. 1 has been registered', bankId: 'axis', receivedAt: '2026-01-01T00:00:00.000Z' },
-        { sender: 'alerts@bank.example', subject: 'Your query reference no. 2 has been registered', bankId: 'axis', receivedAt: '2026-02-01T00:00:00.000Z' },
+        { id: 'g2', sender: 'alerts@bank.example', subject: 'Your query reference no. 2 has been registered', bankId: 'axis', receivedAt: '2026-02-01T00:00:00.000Z' },
         { sender: 'alerts@bank.example', subject: 'Something new', bankId: 'axis', receivedAt: '2026-03-01T00:00:00.000Z' },
       ],
       () => 'Axis Bank',
@@ -176,6 +234,7 @@ describe('review grouping', () => {
     expect(groups[0]).toMatchObject({
       count: 2,
       sample: 'Your query reference no. 2 has been registered',
+      latestId: 'g2',
       bankName: 'Axis Bank',
       suggestion: 'ignore',
     });

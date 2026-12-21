@@ -125,6 +125,8 @@ export type ReviewGroup = {
   bankName: string | null;
   /** Newest subject in the group, as received. */
   sample: string;
+  /** Gmail id of the newest email, for an "Open in Gmail" link. */
+  latestId: string | null;
   count: number;
   latestAt: string | null;
   suggestion: 'ignore' | 'check';
@@ -132,7 +134,7 @@ export type ReviewGroup = {
 
 /** Pure: group review-list rows by sender + subject pattern, biggest first. */
 export function groupReview(
-  rows: ReadonlyArray<{ sender: string; subject: string; bankId: string | null; receivedAt: string | null }>,
+  rows: ReadonlyArray<{ id?: string; sender: string; subject: string; bankId: string | null; receivedAt: string | null }>,
   bankName: (id: string) => string | null,
 ): ReviewGroup[] {
   const groups = new Map<string, ReviewGroup>();
@@ -144,6 +146,7 @@ export function groupReview(
       if (r.receivedAt && (!g.latestAt || r.receivedAt > g.latestAt)) {
         g.latestAt = r.receivedAt;
         g.sample = r.subject;
+        g.latestId = r.id ?? g.latestId;
       }
       continue;
     }
@@ -153,6 +156,7 @@ export function groupReview(
       bankId: r.bankId,
       bankName: r.bankId ? bankName(r.bankId) : null,
       sample: r.subject,
+      latestId: r.id ?? null,
       count: 1,
       latestAt: r.receivedAt,
       suggestion: suggestReviewAction(r.subject),

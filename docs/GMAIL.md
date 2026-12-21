@@ -69,6 +69,12 @@ Claude Doc "Gmail as a spending source: Google limits and build plan".
   parsers. Bump it whenever a parser learns a new layout.
 - **Unknown layouts:** add a parser from a real (redacted) sample and bump
   `PARSE_REVISION`. ICICI has no parser yet.
+  Revision 3 (Dec 21): RBC's older purchase layout (amount only in the table,
+  no card number, so the row has no last 4), Axis credit card alerts (label and
+  sentence layouts), SBI KYC/nominee/contact notices ignored.
+- **Open in Gmail:** review groups carry `latestId`; the web app links to
+  `https://mail.google.com/mail/?authuser=<connected address>#all/<id>`. Email
+  bodies are still never stored.
 - **Dedupe:** same amount, direction, currency, compatible last 4, dates
   within 3 days. The lower-priority row stays, flagged `is_duplicate`, with
   `duplicate_of` set. Spend totals and chat tools skip duplicates. Refund
