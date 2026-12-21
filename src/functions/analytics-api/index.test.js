@@ -100,8 +100,8 @@ describe('analytics history', () => {
         expect(body.currency).toBe('CAD');
         expect(body.range).toBe('3M');
         expect(body.points).toEqual([
-            { date: '2025-10-20', value: 100.5, estimated: true },
-            { date: '2026-10-17', value: 200.25, estimated: false }
+            { date: '2025-10-20', value: 100.5, estimated: true, source: 'estimated' },
+            { date: '2026-10-17', value: 200.25, estimated: false, source: 'actual' }
         ]);
         expect(body.firstActualDate).toBe('2026-10-17');
         expect(typeof body.points[0].value).toBe('number');
@@ -110,6 +110,22 @@ describe('analytics history', () => {
             expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
             'CAD'
         );
+    });
+
+    test('labels rebuilt days and reports the first one', async () => {
+        analyticsModel.getNetWorthHistory.mockResolvedValue([
+            { date: '2026-01-02', value: '50.00', estimated: true, rebuilt: false, missing_fx: 0 },
+            { date: '2026-03-02', value: '75.00', estimated: false, rebuilt: true, missing_fx: 0 },
+            { date: '2026-12-21', value: '90.00', estimated: false, rebuilt: false, missing_fx: 0 }
+        ]);
+
+        const response = await handler(authed({ action: 'history', range: '1Y', currency: 'CAD' }));
+        const body = JSON.parse(response.body);
+
+        expect(body.points.map((p) => p.source)).toEqual(['estimated', 'rebuilt', 'actual']);
+        expect(body.points.map((p) => p.estimated)).toEqual([true, false, false]);
+        expect(body.firstRebuiltDate).toBe('2026-03-02');
+        expect(body.firstActualDate).toBe('2026-12-21');
     });
 });
 

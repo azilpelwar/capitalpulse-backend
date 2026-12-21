@@ -23,8 +23,7 @@ function plaidHoldingMoney(holding, security = {}, accountCurrency = null) {
   // account's currency instead: Wealthsimple labels US stocks in a CAD account
   // as CAD while institution_price is in USD. Store the price currency.
   // A US trading venue settles the question when the institution mislabels both.
-  const priceCurrency = (US_MICS.has(security.market_identifier_code) && 'USD')
-    || security.iso_currency_code || holding.iso_currency_code || accountCurrency || 'USD';
+  const priceCurrency = plaidPriceCurrency(security, holding.iso_currency_code || accountCurrency);
   const holdingCurrency = holding.iso_currency_code || accountCurrency || priceCurrency;
 
   let costBasis = holding.cost_basis == null ? NaN : parseFloat(holding.cost_basis);
@@ -66,4 +65,13 @@ function plaidHoldingMoney(holding, security = {}, accountCurrency = null) {
   };
 }
 
-module.exports = { plaidHoldingMoney };
+/**
+ * Currency of a Plaid security's price: a US venue means USD, else the
+ * security's own code, else `fallback` (holding/transaction/account code).
+ */
+function plaidPriceCurrency(security = {}, fallback = null) {
+  return (US_MICS.has(security.market_identifier_code) && 'USD')
+    || security.iso_currency_code || fallback || 'USD';
+}
+
+module.exports = { plaidHoldingMoney, plaidPriceCurrency };

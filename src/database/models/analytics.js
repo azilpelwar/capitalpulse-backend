@@ -463,48 +463,98 @@ async function getDataFreshness(userId) {
 }
 
 /**
- * Daily net worth in `currency` from `startDate` through the latest priced day.
- * Before the first snapshot, values are current holdings marked to each day's close.
- * SQL is fixed: it was checked against Postgres 16 for USD, CAD, and INR.
+ * Positions over time, shared with the agent's get_net_worth_history
+ * (src/agent/tools/get_net_worth_history.ts keeps an identical copy; a test
+ * checks they match). $1 = user id, $2 = first day.
+ *
+ * Shares on day d = shares held today - sum(Plaid transaction quantities
+ * after d), per (Plaid account, security). Positions sold since are included
+ * through their transactions. A row is `estimated` unless its account has
+ * transactions imported back to d (plaid_items.investment_tx_since); manual
+ * and Kite holdings have none, so they are today's shares at past prices.
+ *
+ * Output CTE `est`: (d, currency, value, estimated) in each holding currency.
  */
-async function getNetWorthHistory(userId, startDate, currency) {
-    const query = `
-WITH held AS (
-  SELECT h.id, h.shares, h.currency, h.security_id
+const NET_WORTH_POSITIONS_SQL = `
+cur AS (
+  SELECT h.plaid_account_id AS acct, h.security_id, h.currency, SUM(h.shares) AS shares
   FROM holdings h
   JOIN securities s ON s.id = h.security_id
   WHERE h.user_id = $1 AND h.shares > 0 AND s.is_active AND s.currency = h.currency
+  GROUP BY h.plaid_account_id, h.security_id, h.currency
+),
+tx AS (
+  SELECT t.plaid_account_id AS acct,
+         COALESCE(t.security_id, hh.security_id) AS security_id,
+         t.trade_date, t.quantity
+  FROM investment_transactions t
+  LEFT JOIN LATERAL (
+    SELECT h.security_id FROM holdings h
+    WHERE h.user_id = t.user_id AND h.broker_source = 'plaid'
+      AND h.plaid_account_id = t.plaid_account_id AND h.symbol = t.symbol
+      AND h.security_id IS NOT NULL
+    LIMIT 1
+  ) hh ON true
+  WHERE t.user_id = $1 AND t.quantity <> 0 AND t.trade_date > $2::date
+),
+keys AS (
+  SELECT acct, security_id, currency FROM cur
+  UNION
+  SELECT tx.acct, tx.security_id, s.currency
+  FROM tx JOIN securities s ON s.id = tx.security_id
+  WHERE s.is_active
+),
+cov AS (
+  SELECT pa.id AS acct, pi.investment_tx_since AS since
+  FROM plaid_accounts pa
+  JOIN plaid_items pi ON pi.id = pa.plaid_item_id
+  WHERE pi.user_id = $1 AND pi.investment_tx_since IS NOT NULL
 ),
 days AS (
   SELECT DISTINCT sp.price_date AS d
   FROM security_prices sp
-  WHERE sp.security_id IN (SELECT security_id FROM held)
+  WHERE sp.security_id IN (SELECT security_id FROM keys)
     AND sp.price_date >= $2::date
 ),
-est AS (
-  SELECT days.d, held.currency, SUM(held.shares * px.close) AS value
+pos AS (
+  SELECT days.d, k.security_id, k.currency,
+         GREATEST(COALESCE(c.shares, 0) - COALESCE((
+           SELECT SUM(tx.quantity) FROM tx
+           WHERE tx.acct = k.acct AND tx.security_id = k.security_id AND tx.trade_date > days.d
+         ), 0), 0) AS shares,
+         (cov.since IS NULL OR days.d < cov.since) AS estimated
   FROM days
-  CROSS JOIN held
+  CROSS JOIN keys k
+  LEFT JOIN cur c ON c.acct IS NOT DISTINCT FROM k.acct AND c.security_id = k.security_id
+  LEFT JOIN cov ON cov.acct = k.acct
+),
+est AS (
+  SELECT pos.d, pos.currency, SUM(pos.shares * px.close) AS value, bool_or(pos.estimated) AS estimated
+  FROM pos
   JOIN LATERAL (
     SELECT p.close FROM security_prices p
-    WHERE p.security_id = held.security_id AND p.price_date <= days.d
+    WHERE p.security_id = pos.security_id AND p.price_date <= pos.d
     ORDER BY p.price_date DESC LIMIT 1
   ) px ON true
-  GROUP BY days.d, held.currency
-),
+  WHERE pos.shares > 0
+  GROUP BY pos.d, pos.currency
+)`;
+
+const NET_WORTH_HISTORY_SQL = `
+WITH ${NET_WORTH_POSITIONS_SQL.trim()},
 snap AS (
   SELECT snapshot_date AS d, currency, market_value AS value
   FROM portfolio_snapshots
   WHERE user_id = $1 AND snapshot_date >= $2::date
 ),
 merged AS (
-  SELECT d, currency, value, true AS estimated FROM est
+  SELECT d, currency, value, CASE WHEN estimated THEN 'estimated' ELSE 'rebuilt' END AS kind FROM est
   WHERE d NOT IN (SELECT d FROM snap)
   UNION ALL
-  SELECT d, currency, value, false FROM snap
+  SELECT d, currency, value, 'actual' FROM snap
 ),
 converted AS (
-  SELECT m.d, m.estimated, m.currency, m.value,
+  SELECT m.d, m.kind, m.currency, m.value,
          CASE WHEN m.currency = 'USD' THEN 1 ELSE src.rate END AS usd_per_unit_inv,
          CASE WHEN $3 = 'USD' THEN 1 ELSE tgt.rate END AS usd_to_target
   FROM merged m
@@ -519,14 +569,22 @@ converted AS (
 )
 SELECT d AS date,
        round(SUM(value / usd_per_unit_inv * usd_to_target), 2) AS value,
-       bool_or(estimated) AS estimated,
+       bool_or(kind = 'estimated') AS estimated,
+       bool_or(kind = 'rebuilt') AS rebuilt,
        count(*) FILTER (WHERE usd_per_unit_inv IS NULL OR usd_to_target IS NULL) AS missing_fx
 FROM converted
 GROUP BY d
 ORDER BY d
 `;
 
-    return await db.queryRows(query, [userId, startDate, currency]);
+/**
+ * Daily net worth in `currency` from `startDate` through the latest priced day.
+ * Nightly snapshots win on their days ("actual"). Other days come from
+ * positions rebuilt from Plaid transactions ("rebuilt") or, where there are
+ * none, today's holdings at that day's close ("estimated").
+ */
+async function getNetWorthHistory(userId, startDate, currency) {
+    return await db.queryRows(NET_WORTH_HISTORY_SQL, [userId, startDate, currency]);
 }
 
 function torontoToday(now = new Date()) {
@@ -584,6 +642,8 @@ module.exports = {
 
     // Market data
     getDataFreshness,
-    getNetWorthHistory
+    getNetWorthHistory,
+    NET_WORTH_POSITIONS_SQL,
+    NET_WORTH_HISTORY_SQL
 };
 

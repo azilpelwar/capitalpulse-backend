@@ -8,6 +8,8 @@ const Holdings = require('../../database/models/holdings');
 const portfoliosModel = require('../../database/models/portfolios');
 const { plaidHoldingMoney } = require('./cost-basis');
 const { upsertCashAccounts } = require('./cash-accounts');
+const { syncInvestmentTransactions } = require('./investment-transactions');
+const { startPricingIfNeeded } = require('./price-new-holdings');
 const { getSecrets } = require('../../shared/secrets');
 const { encryptToken, decryptToken } = require('../../shared/token-crypto');
 
@@ -925,6 +927,9 @@ async function syncHoldingsForItem(accessToken, plaidItemId, client, plaidAccoun
       
       // Plaid says these accounts hold nothing now: drop positions we stored earlier.
       await removeStaleHoldings(client, item.user_id, accounts, new Map());
+      // Past trades still matter for history even when nothing is held today.
+      const investmentTransactions = await importInvestmentTransactions(accessToken, client, item, accounts, new Map());
+      const pricingJob = await startPricingIfNeeded(client, item.user_id);
       
       // Update last_sync even if no holdings
       await client.query(
@@ -937,6 +942,8 @@ async function syncHoldingsForItem(accessToken, plaidItemId, client, plaidAccoun
         message: 'No holdings found in Plaid account (common in Sandbox mode)',
         accountsSynced: accounts.length,
         cashAccountsSynced,
+        investmentTransactions,
+        pricingJob,
         holdingsSynced: 0,
         holdingsSkipped: 0
       };
@@ -951,6 +958,8 @@ async function syncHoldingsForItem(accessToken, plaidItemId, client, plaidAccoun
     });
     // Our account id -> symbols Plaid returned this run (for stale-row cleanup)
     const seenSymbols = new Map();
+    // `${our account id}:${Plaid security_id}` -> stored symbol, so transactions use the same symbol
+    const symbolBySecurity = new Map();
     
     // Create map of security_id -> security details
     const securityMap = {};
@@ -1069,10 +1078,15 @@ async function syncHoldingsForItem(accessToken, plaidItemId, client, plaidAccoun
       syncedCount++;
       if (!seenSymbols.has(ourAccountId)) seenSymbols.set(ourAccountId, []);
       seenSymbols.get(ourAccountId).push(symbol);
+      symbolBySecurity.set(`${ourAccountId}:${holding.security_id}`, symbol);
     }
     
     // Positions sold since the last sync are no longer in Plaid's list.
     const removedCount = await removeStaleHoldings(client, item.user_id, accounts, seenSymbols);
+    
+    const investmentTransactions = await importInvestmentTransactions(accessToken, client, item, accounts, symbolBySecurity);
+    // New securities get prices, history and a snapshot now, not at the next weekday run.
+    const pricingJob = await startPricingIfNeeded(client, item.user_id);
     
     // Update last_sync timestamp
     await client.query(
@@ -1094,6 +1108,8 @@ async function syncHoldingsForItem(accessToken, plaidItemId, client, plaidAccoun
       success: true,
       accountsSynced: accounts.length,
       cashAccountsSynced,
+      investmentTransactions,
+      pricingJob,
       holdingsRemoved: removedCount,
       holdingsSynced: syncedCount,
       holdingsUpdated: updatedCount,
@@ -1138,6 +1154,18 @@ async function syncCashBalances(accessToken, item, client, plaidAccounts) {
     });
     return null;
   }
+}
+
+/**
+ * Store up to 24 months of the item's investment transactions (net worth
+ * history). Never throws; returns counts or null.
+ */
+async function importInvestmentTransactions(accessToken, client, item, accounts, symbolBySecurity) {
+  const result = await syncInvestmentTransactions(plaidClient, accessToken, client, item, accounts, {
+    symbolBySecurity,
+    symbolFor: (security, currency) => plaidSymbol(security, currency),
+  });
+  return result && { stored: result.stored, removed: result.removed, since: result.since };
 }
 
 /** Yahoo-style suffix for Canadian venues, so the price job looks them up there. */

@@ -455,6 +455,20 @@
     "@smithy/uuid" "^1.1.0"
     tslib "^2.6.2"
 
+"@aws-sdk/client-sfn@^3.1194.0":
+  version "3.1194.0"
+  resolved "https://registry.yarnpkg.com/@aws-sdk/client-sfn/-/client-sfn-3.1194.0.tgz#6d0f566267043798721331011af73b2e7f765f36"
+  integrity sha512-5kw0fr+b0J/zsT8nfbY4qn5KAm74RU4f1ahx6xRm5lSNgIAPWcuBklc24o3V6PwiOzF8IkwI0HXxK6LxkZ4q5w==
+  dependencies:
+    "@aws-sdk/core" "^3.982.2"
+    "@aws-sdk/credential-provider-node" "^3.973.2"
+    "@aws-sdk/types" "^3.975.2"
+    "@smithy/core" "^3.43.2"
+    "@smithy/fetch-http-handler" "^5.8.1"
+    "@smithy/node-http-handler" "^4.14.2"
+    "@smithy/types" "^4.21.0"
+    tslib "^2.6.2"
+
 "@aws-sdk/client-ssm@^3.1194.0":
   version "3.1194.0"
   resolved "https://registry.yarnpkg.com/@aws-sdk/client-ssm/-/client-ssm-3.1194.0.tgz#17173ce1d3cc4124fd92d9e8be3e489d8e4ba077"
