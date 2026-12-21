@@ -210,6 +210,24 @@ describe('cas handler', () => {
     expect(db.calls).toHaveLength(0);
   });
 
+  it('stores the user’s own CAMS password only when CAMS would accept it, and never returns it', async () => {
+    const db = recordingDb((text) =>
+      text.includes('FROM india_identities')
+        ? [{ pan_encrypted: 'x', pan_last4: '234F', dob_encrypted: null, cams_password_encrypted: null, holds: 'unknown', gmail_backfill_done: false }]
+        : [],
+    );
+    const decrypt = jest.spyOn(await import('../../../src/agent/tokenCrypto'), 'decryptToken').mockResolvedValue(PAN);
+    const bad = await handleCas(event('POST', '/cas/cams-password', { password: 'nodigits#' }), { env, db });
+    expect(JSON.parse(bad.body).error.code).toBe('INVALID_PASSWORD');
+    const ok = await handleCas(event('POST', '/cas/cams-password', { password: ' Mine2026# ' }), { env, db });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.body).not.toContain('Mine2026#');
+    expect(db.calls.some((c) => c.text.includes('SET cams_password_encrypted') && c.values?.[0] === 'user_cas')).toBe(true);
+    // Retry CAMS emails that did not open, for this user only.
+    expect(db.calls.some((c) => c.text.includes("status = 'wrong_password'") && c.values?.[0] === 'user_cas')).toBe(true);
+    decrypt.mockRestore();
+  });
+
   it('rejects account coverage values other than cas / kite', async () => {
     const res = await handleCas(event('PUT', '/cas/accounts/{id}', { coveredBy: 'zerodha' }), { env, db: recordingDb() });
     expect(res.statusCode).toBe(400);
