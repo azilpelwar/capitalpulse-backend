@@ -1160,7 +1160,7 @@ functions:
       STATEMENT_MODEL_ID: ${env:STATEMENT_MODEL_ID, ''}
 
   # India CAS import (docs/INDIA_CAS.md). Every route 404s until
-  # CAS_IMPORT_ENABLED is 'true' (after migration 014). Uploads and syncs run in
+  # CAS_IMPORT_ENABLED is 'true' (after migration 015). Uploads and syncs run in
   # an async self-invocation; the schedules are no-ops while the flag is off.
   cas:
     handler: dist/handlers/cas.handler
