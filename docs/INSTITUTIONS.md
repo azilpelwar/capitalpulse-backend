@@ -24,7 +24,7 @@ deploy of either repo.
 | `gmail_parser` | Parser key in `src/agent/spending/gmail/parsers.ts` (`rbc_v1`, `mbna_v1`, `sbi_v1`, `axis_v1`, `hdfc_v1`) or NULL. |
 | `gmail_ignore_subjects` | Subject phrases (plain text, case-insensitive, not regex) for this bank's non-transaction mail (OTP, KYC, maintenance). Matching emails skip the review list. |
 | `country`, `currency` | Alert currency / grouping. |
-| `domain`, `logo_url`, `logo_source` | Website domain (migration 014). The market-data `logos` job looks it up on Logo.dev and stores a public https `logo_url`, shown next to the name on Add connection. Set `logo_source = 'manual'` and your own `logo_url` to override; the job then leaves the row alone. |
+| `domain`, `logo_url`, `logo_source` | Website domain (migration 016). The market-data `logos` job looks it up on Logo.dev and stores a public https `logo_url`, shown next to the name on Add connection. Set `logo_source = 'manual'` and your own `logo_url` to override; the job then leaves the row alone. |
 | `sort_order`, `enabled` | Order on screen; `enabled = false` hides a row without deleting it. |
 
 ## What needs no code

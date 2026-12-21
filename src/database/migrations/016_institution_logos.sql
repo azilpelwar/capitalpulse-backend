@@ -1,4 +1,4 @@
--- Migration 014: logos for the banks, cards and brokers on "Add connection".
+-- Migration 016: logos for the banks, cards and brokers on "Add connection".
 --
 -- Same pipeline as security logos (migration 009): the market-data `logos`
 -- job looks each row's `domain` up on Logo.dev, copies the PNG to the public

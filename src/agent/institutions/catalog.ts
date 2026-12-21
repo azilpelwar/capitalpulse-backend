@@ -31,7 +31,7 @@ export type Institution = {
   gmailParser: string | null;
   /** Subject phrases that mark non-transaction mail for this bank. */
   gmailIgnoreSubjects: string[];
-  /** Public https logo (migration 014), or null. */
+  /** Public https logo (migration 016), or null. */
   logoUrl: string | null;
 };
 

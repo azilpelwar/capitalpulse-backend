@@ -134,7 +134,7 @@ export async function selectLogoCandidates(pool: Queryable, limit: number): Prom
 }
 
 /**
- * Banks, cards and brokers on Add connection (migration 014). Looked up by
+ * Banks, cards and brokers on Add connection (migration 016). Looked up by
  * their website domain; only rows with a domain, never manual ones.
  */
 export async function selectInstitutionCandidates(pool: Queryable, limit: number): Promise<InstitutionRow[]> {
