@@ -119,7 +119,9 @@ export const searchTransactionsTool: ToolDefinition<typeof searchTransactionsInp
                   fused.score,
                   ${converted} AS amount_display
              FROM fused
-             JOIN bank_transactions bt ON bt.id = fused.id AND bt.user_id = $1
+             JOIN bank_transactions bt
+               ON bt.id = fused.id AND bt.user_id = $1
+              AND COALESCE(bt.is_duplicate, false) = false
              JOIN bank_accounts ba
                ON ba.id = bt.bank_account_id
               AND ba.user_id = $1

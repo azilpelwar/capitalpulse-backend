@@ -90,6 +90,7 @@ export async function getTransactionsHandler(
       WHERE bt.user_id = $1
         AND bt.transaction_date >= $2::date
         AND bt.transaction_date <= $3::date
+        AND COALESCE(bt.is_duplicate, false) = false
     `;
 
     if (input.text !== undefined && input.text.length > 0) {

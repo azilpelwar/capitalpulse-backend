@@ -10,9 +10,10 @@ Code: `src/agent/spending/` (logic), `src/agent/handlers/spending*.ts` and
 
 ## Data flow
 
-Plaid Transactions is the only source of card spend. Gmail card-alert parsing
-was dropped (Dec 2026): Plaid covers every card, so there is no second source
-and nothing to dedupe.
+Plaid Transactions is the main source of card spend. Banks Plaid can't link
+(RBC, Indian banks) come in through Gmail bank alerts and imported statements
+(docs/GMAIL.md). Rows from different sources are deduped (plaid > statement >
+gmail); duplicates are flagged `is_duplicate` and left out of totals.
 
 ```
 Plaid Link (purpose 'spending')

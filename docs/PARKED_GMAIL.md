@@ -1,5 +1,10 @@
 # Gmail integration: parked
 
+> **Superseded (2026-12-21).** Gmail is back as a spending source, rebuilt in
+> TypeScript: see docs/GMAIL.md. The JavaScript below stays parked and
+> undeployed; the "Before turning it back on" list is done in the new code
+> (state bound to the user, encrypted tokens, no server-rendered callback).
+
 **Status (2026-12-19): parked, not deployed.** The owner decided to keep the code
 for a possible future use (Indian investments, spending) instead of deleting it.
 Plaid covers Canadian spending and investments; Kite covers Indian investments.
