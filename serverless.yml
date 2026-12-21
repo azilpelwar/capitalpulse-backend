@@ -771,6 +771,76 @@ functions:
       FUNCTION_NAME: spending-capture
       SPENDING_CAPTURE_ENABLED: ${env:SPENDING_CAPTURE_ENABLED, 'false'}
 
+  # Questrade personal API token: connect, sync, status, disconnect, plus a
+  # daily sync that also rotates the refresh token. Off (404, no-op schedule)
+  # unless QUESTRADE_ENABLED is 'true'. docs/QUESTRADE.md.
+  questrade:
+    handler: dist/handlers/questrade.handler
+    timeout: 120
+    events:
+      - http:
+          path: /questrade/connect
+          method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /questrade/sync
+          method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /questrade/status
+          method: get
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /questrade/connection
+          method: delete
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - schedule:
+          rate: cron(0 10 * * ? *)
+          enabled: true # handler is a no-op until QUESTRADE_ENABLED=true
+    environment:
+      FUNCTION_NAME: questrade
+      QUESTRADE_ENABLED: ${env:QUESTRADE_ENABLED, 'false'}
+
   # Plaid Transactions sync every 2 hours.
   # Schedule disabled by default; enable after migration 007 is applied.
   spendingSync:

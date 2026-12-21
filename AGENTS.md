@@ -83,4 +83,4 @@ test/               Jest suites (agent, db, functions, tools, evals)
 
 ## More docs
 
-`docs/SECRETS.md`, `docs/ENVIRONMENT_VARIABLES.md`, `docs/DEPLOYMENT_STEPS.md`, `docs/CLERK_JWT_AUTHORIZATION.md`, `docs/PLAID_INTEGRATION.md`, `docs/SPENDING.md`, `docs/GMAIL.md`, `docs/BROKER_INTEGRATION.md`, `evals/README.md`, `infrastructure/MARKET_DATA_JOBS_RUNBOOK.md`, `src/database/migrations/README.md`.
+`docs/SECRETS.md`, `docs/ENVIRONMENT_VARIABLES.md`, `docs/DEPLOYMENT_STEPS.md`, `docs/CLERK_JWT_AUTHORIZATION.md`, `docs/PLAID_INTEGRATION.md`, `docs/SPENDING.md`, `docs/GMAIL.md`, `docs/IPHONE_CAPTURE.md`, `docs/QUESTRADE.md`, `docs/BROKER_INTEGRATION.md`, `evals/README.md`, `infrastructure/MARKET_DATA_JOBS_RUNBOOK.md`, `src/database/migrations/README.md`.

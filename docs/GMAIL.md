@@ -18,7 +18,9 @@ Claude Doc "Gmail as a spending source: Google limits and build plan".
 | Gmail REST client (fetch, retries on 429/5xx) | `src/agent/spending/gmail/api.ts` |
 | OAuth state + PKCE, per-connection OAuth client | `src/agent/spending/gmail/oauth.ts` |
 | Sync, backfill, account rows | `src/agent/spending/gmail/sync.ts` |
-| Cross-source dedupe (plaid > statement > gmail) | `src/agent/spending/reconcile.ts` |
+| Cross-source dedupe (plaid > statement > gmail > iPhone) | `src/agent/spending/reconcile.ts` |
+| CSV column mapping (saved per format, masked-shape fallback) | `src/agent/spending/csvMapping.ts` |
+| iPhone capture (Apple Pay taps, bank texts) | `src/agent/spending/capture.ts`, `docs/IPHONE_CAPTURE.md` |
 | Statement import (CSV rows, PDF read by Bedrock) | `src/agent/spending/statements.ts` |
 | HTTP: `/gmail/*` | `src/agent/handlers/gmail.ts` |
 | HTTP: `/spending/accounts`, `/spending/statements/*` | `src/agent/handlers/spendingStatements.ts` |
@@ -42,7 +44,21 @@ Claude Doc "Gmail as a spending source: Google limits and build plan".
   parser yet; add one from a real (redacted) sample.
 - **Dedupe:** same amount, direction, currency, compatible last 4, dates
   within 3 days. The lower-priority row stays, flagged `is_duplicate`, with
-  `duplicate_of` set. Spend totals and chat tools skip duplicates.
+  `duplicate_of` set. Spend totals and chat tools skip duplicates. Refund
+  alerts match the Plaid/statement credit the same way.
+- **Holds that change:** once Plaid (posted rows) or an imported statement
+  covers a card (same last 4 and currency) for a date range, an alert or tap
+  in that range that matched nothing is flagged `is_duplicate` with
+  `duplicate_of` NULL ("superseded"). This removes reversed or re-priced
+  pre-authorisations (hotel, fuel, tips). The last 3 days of a range are left
+  alone. Plaid syncs and statement imports both run this.
+- **CSV statements:** known banks are mapped in the browser with fixed rules.
+  Other formats: rules guess, the user confirms, and the confirmed mapping is
+  saved per format (`/spending/statements/mappings`). Only if the rules fail
+  can the browser call `/spending/statements/map-columns`, which sends the
+  model header names plus a masked shape per column from a fixed list (never
+  values; header cells with 4+ digits are refused).
+- **Refunds with no alert** only appear once Plaid or a statement has them.
 - **Quota:** a 10-minute poll costs a few hundred units a run against
   Google's 6,000 per user per minute. No daily cap applies.
 
