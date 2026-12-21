@@ -59,6 +59,12 @@ describe('mapHolding', () => {
     });
   });
 
+  it('skips India CAS mutual funds and bonds (priced by the AMFI NAV job)', () => {
+    for (const symbol of ['MF:119551', 'BOND:INE001A07RS5']) {
+      expect(mapHolding({ symbol, currency: 'INR', exchange: null, isin: null })).toMatchObject({ skip: true, cash: true });
+    }
+  });
+
   it('keeps internal dots and maps currency to market', () => {
     expect(mapHolding({ symbol: 'BRK.B', currency: 'USD', exchange: null, isin: null })).toMatchObject({
       skip: false,

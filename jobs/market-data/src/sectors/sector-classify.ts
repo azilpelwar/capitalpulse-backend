@@ -40,6 +40,20 @@ async function loadSectorMap(db: Queryable): Promise<Map<string, string>> {
   return new Map(result.rows.map((r) => [`${r.source}\0${r.raw_label}`, r.sector]));
 }
 
+/** Per-symbol GICS corrections (sector_symbol_map, migration 014). Empty before 014. */
+async function loadSymbolSectorMap(db: Queryable): Promise<Map<string, string>> {
+  const exists = await db.query<{ t: string | null }>(
+    "SELECT to_regclass('public.sector_symbol_map')::text AS t",
+  );
+  if (exists.rows[0]?.t == null) {
+    return new Map();
+  }
+  const result = await db.query<{ source: string; symbol: string; sector: string }>(
+    `SELECT source, symbol, sector FROM sector_symbol_map`,
+  );
+  return new Map(result.rows.map((r) => [`${r.source}\0${r.symbol.toUpperCase()}`, r.sector]));
+}
+
 function mapSector(
   map: Map<string, string>,
   source: SectorSource,
@@ -192,6 +206,7 @@ export async function runSectorClassify(
     const loaded = await loadSnapshots(s3, bucket);
     report.sourceErrors = loaded.errors;
     const sectorMap = await loadSectorMap(client);
+    const symbolSectorMap = await loadSymbolSectorMap(client);
     const indexes = buildSnapshotIndexes(loaded.stock, loaded.etf);
 
     const bySource = new Map<SectorSource, SourceClassifyStats>();
@@ -290,7 +305,8 @@ export async function runSectorClassify(
         continue;
       }
 
-      const decision = decideAssetType(security, indexes, (src, raw) =>
+      const decision = decideAssetType(security, indexes, (src, raw, symbol) =>
+        (symbol ? symbolSectorMap.get(`${src}\0${symbol.toUpperCase()}`) : undefined) ??
         mapSector(sectorMap, src, raw),
       );
 

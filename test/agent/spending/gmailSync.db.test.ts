@@ -76,6 +76,7 @@ function fakeApi(messages: GmailMessage[]): FakeApi {
       if (!m) throw new Error('unknown id');
       return m;
     },
+    getAttachment: async () => ({ data: '' }),
   };
   return api;
 }
