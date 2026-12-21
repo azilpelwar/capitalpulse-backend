@@ -2,6 +2,7 @@ import { parseArgs } from './cli.js';
 import { loadConfig } from './config.js';
 import { createPool } from './db.js';
 import { log, safeError } from './logger.js';
+import { runSecurityLogos } from './logos/run.js';
 import { run } from './run.js';
 import { runFetchSources } from './sectors/fetch-sources.js';
 import { runSectorClassify } from './sectors/sector-classify.js';
@@ -12,6 +13,16 @@ async function main(): Promise<number> {
   if (!parsed.ok) {
     log('error', { event: 'cli', message: parsed.message });
     return 1;
+  }
+
+  if (parsed.command === 'logos') {
+    const pool = createPool(loadConfig(process.env));
+    try {
+      const { code } = await runSecurityLogos(pool, parsed.options);
+      return code;
+    } finally {
+      await pool.end();
+    }
   }
 
   if (parsed.command === 'fetch-sources' || parsed.command === 'classify') {

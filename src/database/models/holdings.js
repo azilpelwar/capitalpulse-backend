@@ -115,10 +115,12 @@ async function getUserHoldings(userId) {
         )
             h.*,
             pa.account_name,
-            pi.institution_name
+            pi.institution_name,
+            sec.logo_url
         FROM holdings h
         LEFT JOIN plaid_accounts pa ON h.plaid_account_id = pa.id
         LEFT JOIN plaid_items pi ON pa.plaid_item_id = pi.id
+        LEFT JOIN securities sec ON sec.id = h.security_id
         WHERE h.user_id = $1 AND h.shares > 0
         ORDER BY 
             h.user_id, 
