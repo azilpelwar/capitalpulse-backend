@@ -1,7 +1,7 @@
 /**
  * iPhone capture setup for the signed-in user (Clerk):
  *   POST   /spending/capture-tokens {label}       -> {id, token, label, createdAt}
- *   GET    /spending/capture-tokens               -> {tokens:[{id,label,createdAt,lastUsedAt}]}
+ *   GET    /spending/capture-tokens               -> {tokens:[{id,label,createdAt,lastUsedAt}], shortcutUrl}
  *   DELETE /spending/capture-tokens/{id}          -> {revoked:true}
  *   GET    /spending/capture/review               -> {items:[{id,kind,text,receivedAt}]}
  *   POST   /spending/capture/review/{id}/dismiss  -> {dismissed:true}
@@ -24,9 +24,18 @@ const CORS = corsHeaders('GET,POST,DELETE,OPTIONS');
 const CreateSchema = z.object({ label: z.string().trim().min(1).max(60) }).strict();
 const isUuid = (v: string) => z.string().uuid().safeParse(v).success;
 
+/**
+ * iCloud link of the shared "CapitalPulse" Shortcut (CAPTURE_SHORTCUT_URL),
+ * or null. Only https://www.icloud.com/shortcuts/ links are passed on.
+ */
+export function shortcutUrl(env: NodeJS.ProcessEnv = process.env): string | null {
+  const v = (env.CAPTURE_SHORTCUT_URL ?? '').trim();
+  return /^https:\/\/www\.icloud\.com\/shortcuts\/[A-Za-z0-9]+\/?$/.test(v) ? v : null;
+}
+
 export async function handleCaptureTokens(
   event: APIGatewayProxyEvent,
-  deps: { db?: SpendingDb } = {},
+  deps: { db?: SpendingDb; env?: NodeJS.ProcessEnv } = {},
 ): Promise<APIGatewayProxyResult> {
   if (event.httpMethod === 'OPTIONS') return { statusCode: 204, headers: CORS, body: '' };
   const userId = getAuthorizerUserId(event);
@@ -107,6 +116,7 @@ export async function handleCaptureTokens(
           createdAt: toIsoOrNull(r.created_at),
           lastUsedAt: toIsoOrNull(r.last_used_at),
         })),
+        shortcutUrl: shortcutUrl(deps.env ?? process.env),
       });
     }
 
