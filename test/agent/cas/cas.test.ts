@@ -9,7 +9,7 @@ import {
   passwordCandidates,
   type IndiaIdentity,
 } from '../../../src/agent/cas/identity';
-import { parseAmfiDate, parseNavFile } from '../../../src/agent/cas/nav';
+import { amcId, parseAmfiDate, parseNavFile } from '../../../src/agent/cas/nav';
 import { processCasPdf } from '../../../src/agent/cas/process';
 import type { CasParser } from '../../../src/agent/cas/parserClient';
 import type { ParsedCas } from '../../../src/agent/cas/types';
@@ -107,6 +107,14 @@ describe('cleanCasName', () => {
     expect(cleanCasName('MF', 'HDFC Flexi Cap Fund - Growth')).toBe('HDFC Flexi Cap Fund - Growth');
     expect(cleanCasName('EQ', 'ABC - XYZ')).toBe('ABC - XYZ');
     expect(cleanCasName('MF', null)).toBeNull();
+  });
+});
+
+describe('amcId', () => {
+  it('slugs AMFI fund house names', () => {
+    expect(amcId('HDFC Mutual Fund')).toBe('hdfc-mutual-fund');
+    expect(amcId('Baroda BNP Paribas Mutual Fund')).toBe('baroda-bnp-paribas-mutual-fund');
+    expect(amcId('  quant Mutual Fund ')).toBe('quant-mutual-fund');
   });
 });
 

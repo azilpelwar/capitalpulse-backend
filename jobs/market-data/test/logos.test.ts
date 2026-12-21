@@ -196,7 +196,7 @@ describe('runSecurityLogos', () => {
 
 
   it('looks mutual fund houses up by domain and stores them on mf_amcs', async () => {
-    const { pool, updates } = fakePool([], 0, [], [{ id: 'hdfc', domain: 'hdfcfund.com', logo_url: null, logo_etag: null }]);
+    const { pool, updates } = fakePool([], 0, [], [{ id: 'hdfc', name: 'HDFC Mutual Fund', domain: 'hdfcfund.com', logo_url: null, logo_etag: null }]);
     const client = fakeClient([{ kind: 'found', downloadUrl: 'https://dl/hdfc', etag: 'h1' }]);
     const put = vi.fn(async () => undefined);
     const { stats } = await runSecurityLogos(pool, { dryRun: false, limit: 5 }, { client, put, env: ENV });
@@ -205,6 +205,16 @@ describe('runSecurityLogos', () => {
     const key = logoKey('amc-hdfc', Buffer.from('img'), 'image/png');
     expect(updates[0]?.sql).toContain('UPDATE mf_amcs');
     expect(updates[0]?.params).toEqual(['hdfc', `https://logos.example.com/${key}`, 'logo.dev', 'h1']);
+  });
+
+  it('looks a fund house with no known domain up by its AMFI name', async () => {
+    const { pool, updates } = fakePool([], 0, [], [
+      { id: 'new-house-mutual-fund', name: 'New House Mutual Fund', domain: null, logo_url: null, logo_etag: null },
+    ]);
+    const client = fakeClient([{ kind: 'found', downloadUrl: 'https://dl/new', etag: 'n1' }]);
+    await runSecurityLogos(pool, { dryRun: false, limit: 5 }, { client, put: vi.fn(async () => undefined), env: ENV });
+    expect(client.lookup.mock.calls[0]?.[0]).toEqual({ param: 'name', value: 'New House Mutual Fund' });
+    expect(updates[0]?.sql).toContain('UPDATE mf_amcs');
   });
 
   it('stores a found logo under a hashed key and records misses', async () => {

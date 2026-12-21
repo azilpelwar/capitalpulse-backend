@@ -159,21 +159,22 @@ export async function selectInstitutionCandidates(pool: Queryable, limit: number
 
 interface AmcRow {
   id: string;
-  domain: string;
+  name: string;
+  domain: string | null;
   logo_url: string | null;
   logo_etag: string | null;
 }
 
 /**
  * Indian mutual fund houses (migration 018). A fund has no ticker, so it shows
- * its AMC's logo; looked up by domain like institutions.
+ * its AMC's logo. The AMFI NAV job adds every house it sees, so any new AMC is
+ * picked up here: by domain when one is known, else by its AMFI name.
  */
 export async function selectAmcCandidates(pool: Queryable, limit: number): Promise<AmcRow[]> {
   const result = await pool.query<AmcRow>(
-    `SELECT a.id, a.domain, a.logo_url, a.logo_etag
+    `SELECT a.id, a.name, a.domain, a.logo_url, a.logo_etag
      FROM mf_amcs a
-     WHERE a.domain IS NOT NULL AND a.domain <> ''
-       AND COALESCE(a.logo_source, '') <> 'manual'
+     WHERE COALESCE(a.logo_source, '') <> 'manual'
        AND (
          a.logo_checked_at IS NULL
          OR (a.logo_url IS NULL AND a.logo_checked_at < now() - make_interval(days => $2))
@@ -181,14 +182,32 @@ export async function selectAmcCandidates(pool: Queryable, limit: number): Promi
        )
      ORDER BY
        EXISTS (
-         SELECT 1 FROM holdings h
-         WHERE h.product = 'MF' AND h.shares > 0 AND h.company_name ~* a.name_pattern
+         SELECT 1
+         FROM holdings h
+         LEFT JOIN mf_schemes ms ON ms.isin = h.isin
+         WHERE h.product = 'MF' AND h.shares > 0
+           AND (lower(ms.amc) = lower(a.name)
+                OR (a.name_pattern IS NOT NULL AND h.company_name ~* a.name_pattern))
        ) DESC,
        a.logo_checked_at ASC NULLS FIRST, a.sort_order, a.id
      LIMIT $1`,
     [limit, RETRY_NOT_FOUND_DAYS, REFRESH_FOUND_DAYS],
   );
   return result.rows;
+}
+
+/** Domain first when known (exact brand), then the fund house's name. */
+export function amcLookups(amc: { name: string; domain: string | null }): LogoLookup[] {
+  const out: LogoLookup[] = [];
+  const domain = amc.domain?.trim().toLowerCase();
+  if (domain) {
+    out.push({ param: 'domain', value: domain });
+  }
+  const name = amc.name.trim();
+  if (name) {
+    out.push({ param: 'name', value: name });
+  }
+  return out;
 }
 
 /** `ref` is a security id (42), an institution ref (inst-rbc) or an AMC ref (amc-hdfc). */
@@ -283,7 +302,7 @@ export async function runSecurityLogos(
       })),
       ...amcs.map((a) => ({
         ref: `amc-${a.id}`,
-        lookups: [{ param: 'domain' as const, value: a.domain.trim().toLowerCase() }],
+        lookups: amcLookups(a),
         logo_url: a.logo_url,
         logo_etag: a.logo_etag,
         table: 'mf_amcs' as const,

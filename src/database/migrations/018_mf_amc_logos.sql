@@ -3,12 +3,17 @@
 --
 -- Mutual funds have no ticker, so Logo.dev can't find them as securities and
 -- the market-data sync never creates a securities row for MF:<amfi> holdings.
--- A fund shows its AMC's logo instead (HDFC, Nippon India, Mirae Asset...):
+-- A fund shows its fund house's (AMC's) logo instead. Nothing here is a fixed
+-- list: every fund house and scheme comes from AMFI's daily NAV file.
 --
---   mf_amcs  one row per fund house. name_pattern (case-insensitive POSIX
---            regex) is matched against the AMFI AMC name and the scheme name.
---            The market-data `logos` job looks `domain` up on Logo.dev, like
---            institutions (migration 016). Adding an AMC is an INSERT here.
+--   mf_schemes  one row per held scheme ISIN: AMFI scheme name and the fund
+--               house it is listed under. Written by the daily AMFI NAV job.
+--   mf_amcs     one row per fund house. The NAV job adds any house it sees;
+--               the market-data `logos` job looks each up on Logo.dev by
+--               domain when one is known, else by its name. The rows seeded
+--               below only add website domains (better matches) for the
+--               largest houses; name_pattern matches scheme names for funds
+--               the NAV job hasn't seen yet. Neither is required.
 --
 -- Also, for rows that already exist:
 --   * strips the CAS scheme-code prefix from MF holding names
@@ -22,6 +27,7 @@
 -- Idempotent: safe to run twice. Seed rows use ON CONFLICT DO NOTHING.
 --
 -- Manual rollback (dev only, after owner approval):
+--   DROP TABLE IF EXISTS mf_schemes;
 --   DROP TABLE IF EXISTS mf_amcs;
 --   (name cleanup and security links are not reverted; the next CAS import
 --    rebuilds those holdings anyway)
@@ -30,9 +36,9 @@
 BEGIN;
 
 CREATE TABLE IF NOT EXISTS mf_amcs (
-    id               VARCHAR(40)  PRIMARY KEY CHECK (id ~ '^[a-z0-9][a-z0-9-]{0,39}$'),
-    name             VARCHAR(120) NOT NULL,
-    name_pattern     TEXT         NOT NULL,
+    id               VARCHAR(60)  PRIMARY KEY CHECK (id ~ '^[a-z0-9][a-z0-9-]{0,59}$'),
+    name             VARCHAR(200) NOT NULL,
+    name_pattern     TEXT,
     domain           VARCHAR(120),
     logo_url         TEXT         CHECK (logo_url IS NULL OR logo_url LIKE 'https://%'),
     logo_source      VARCHAR(20),
@@ -43,6 +49,18 @@ CREATE TABLE IF NOT EXISTS mf_amcs (
     updated_at       TIMESTAMPTZ  NOT NULL DEFAULT now()
 );
 
+CREATE UNIQUE INDEX IF NOT EXISTS uq_mf_amcs_name ON mf_amcs (lower(name));
+
+CREATE TABLE IF NOT EXISTS mf_schemes (
+    isin        VARCHAR(12)  PRIMARY KEY,
+    amfi_code   VARCHAR(10),
+    name        VARCHAR(255),
+    amc         VARCHAR(200),
+    nav_date    DATE,
+    updated_at  TIMESTAMPTZ  NOT NULL DEFAULT now()
+);
+
+-- Optional hints for the largest houses (names as AMFI lists them).
 -- Patterns are anchored: AMFI AMC names and scheme names start with the brand.
 -- \M is a word end, so '^quant\M' does not match Quantum.
 INSERT INTO mf_amcs (id, name, name_pattern, domain, sort_order) VALUES
@@ -76,7 +94,7 @@ INSERT INTO mf_amcs (id, name, name_pattern, domain, sort_order) VALUES
     ('whiteoak',        'WhiteOak Capital Mutual Fund',     '^white ?oak\M',                  'whiteoakamc.com',            10),
     ('navi',            'Navi Mutual Fund',                 '^navi\M',                        'navi.com',                   10),
     ('jm',              'JM Financial Mutual Fund',         '^jm\M',                          'jmfinancialmf.com',          10)
-ON CONFLICT (id) DO NOTHING;
+ON CONFLICT DO NOTHING;
 
 -- CAS scheme names carry an RTA scheme code: "ACG1G - HDFC Flexi Cap Fund".
 UPDATE holdings

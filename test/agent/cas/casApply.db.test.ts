@@ -124,6 +124,13 @@ async function clean(c: Awaited<ReturnType<typeof openSpendingDb>>) {
     expect(h.rows[0]).toEqual({ p: 110, v: 1100, company_name: 'Example Flexi Cap Fund - Direct Growth' });
     const f = await c.query(`SELECT amc FROM mf_folios WHERE user_id = $1`, [USER]);
     expect(f.rows[0]).toEqual({ amc: 'Example Mutual Fund' });
+    // Any fund house AMFI lists is learned, with no seed or code change.
+    const sch = await c.query(`SELECT name, amc FROM mf_schemes WHERE isin = 'INF000000021'`);
+    expect(sch.rows[0]).toEqual({ name: 'Example Flexi Cap Fund - Direct Growth', amc: 'Example Mutual Fund' });
+    const amc = await c.query(`SELECT id FROM mf_amcs WHERE lower(name) = 'example mutual fund'`);
+    expect(amc.rows[0]).toEqual({ id: 'example-mutual-fund' });
+    await c.query(`DELETE FROM mf_amcs WHERE id = 'example-mutual-fund'`);
+    await c.query(`DELETE FROM mf_schemes WHERE isin = 'INF000000021'`);
   });
 
   it('links CAS shares to their securities row on every rebuild', async () => {

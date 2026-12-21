@@ -71,6 +71,52 @@ export async function fetchNavFile(fetchFn: typeof fetch = fetch): Promise<Map<s
   return parseNavFile(await res.text());
 }
 
+/** "HDFC Mutual Fund" -> "hdfc-mutual-fund" (mf_amcs.id). */
+export function amcId(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60)
+    .replace(/-+$/, '');
+}
+
+/**
+ * Remember each held scheme's AMFI name and fund house (mf_schemes), and add
+ * any fund house not seen before to mf_amcs so the logos job finds its logo.
+ * Any AMC AMFI lists works with no code or seed change.
+ */
+async function recordSchemes(db: SpendingDb, entries: NavEntry[]): Promise<void> {
+  await db.query(
+    `INSERT INTO mf_schemes (isin, amfi_code, name, amc, nav_date, updated_at)
+     SELECT n.isin, n.code, n.name, n.amc, n.d::date, now()
+       FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[]) AS n(isin, code, name, amc, d)
+     ON CONFLICT (isin) DO UPDATE SET
+       amfi_code = EXCLUDED.amfi_code,
+       name = COALESCE(EXCLUDED.name, mf_schemes.name),
+       amc = COALESCE(EXCLUDED.amc, mf_schemes.amc),
+       nav_date = EXCLUDED.nav_date,
+       updated_at = now()`,
+    [
+      entries.map((e) => e.isin),
+      entries.map((e) => e.amfiCode),
+      entries.map((e) => e.name ?? null),
+      entries.map((e) => e.amc ?? null),
+      entries.map((e) => e.date),
+    ],
+  );
+  const amcs = [...new Set(entries.map((e) => e.amc).filter((a): a is string => Boolean(a)))];
+  const withIds = amcs.map((name) => ({ name, id: amcId(name) })).filter((a) => a.id.length > 0);
+  if (withIds.length === 0) return;
+  // Existing rows (seeded hints included, matched case-insensitively by name) are left alone.
+  await db.query(
+    `INSERT INTO mf_amcs (id, name)
+     SELECT a.id, a.name FROM unnest($1::text[], $2::text[]) AS a(id, name)
+     ON CONFLICT DO NOTHING`,
+    [withIds.map((a) => a.id), withIds.map((a) => a.name)],
+  );
+}
+
 /** Apply NAVs to every user's 'cas' MF holdings and folios. Returns rows updated. */
 export async function applyNavs(db: SpendingDb, navs: Map<string, NavEntry>): Promise<{ holdings: number; folios: number }> {
   const held = await db.query(
@@ -88,6 +134,7 @@ export async function applyNavs(db: SpendingDb, navs: Map<string, NavEntry>): Pr
   const dates = entries.map((e) => e.date);
   const names = entries.map((e) => e.name ?? null);
   const amcs = entries.map((e) => e.amc ?? null);
+  await recordSchemes(db, entries);
   const folios = await db.query(
     `UPDATE mf_folios f
         SET nav = n.nav, nav_date = n.d::date, value = round(f.units * n.nav, 2),

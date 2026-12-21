@@ -38,18 +38,26 @@ const shouldRun = process.env.CI === 'true' || process.env.RUN_DB_SMOKE === '1';
             `INSERT INTO holdings (user_id, symbol, company_name, shares, average_price, currency, broker_source, product, isin, security_id)
              VALUES ($1, 'MF:130503', 'HDFC Flexi Cap Fund - Direct Growth', 5, 10, 'INR', 'cas', 'MF', 'INF179K01UT0', NULL),
                     ($1, 'MF:999999', 'Unknown House Fund', 5, 10, 'INR', 'cas', 'MF', 'INF000000000', NULL),
-                    ($1, 'ZLOGOTEST.NS', 'AFTER SUB DIVISION', 1, 10, 'INR', 'cas', 'EQ', NULL, $2)`,
+                    ($1, 'ZLOGOTEST.NS', 'AFTER SUB DIVISION', 1, 10, 'INR', 'cas', 'EQ', NULL, $2),
+                    ($1, 'MF:888888', 'Some Scheme Without The Brand', 5, 10, 'INR', 'cas', 'MF', 'INF888888888', NULL)`,
             [userId, securityId]
+        );
+        // The fund house AMFI lists the scheme under wins over the name.
+        await db.query(
+            `INSERT INTO mf_schemes (isin, name, amc) VALUES ('INF888888888', 'Some Scheme', 'HDFC Mutual Fund')
+             ON CONFLICT (isin) DO UPDATE SET amc = EXCLUDED.amc`
         );
         try {
             const rows = await holdingsModel.getUserHoldings(userId);
             const by = Object.fromEntries(rows.map((r) => [r.symbol, r]));
             expect(by['MF:130503'].logo_url).toBe('https://logos.example.com/logos/amc-hdfc-1.png');
             expect(by['MF:999999'].logo_url).toBeNull();
+            expect(by['MF:888888'].logo_url).toBe('https://logos.example.com/logos/amc-hdfc-1.png');
             expect(by['ZLOGOTEST.NS'].display_name).toBe('Logo Test');
             expect(by['ZLOGOTEST.TO'].display_name).toBeNull();
         } finally {
             await db.query(`UPDATE mf_amcs SET logo_url = NULL WHERE id = 'hdfc'`);
+            await db.query(`DELETE FROM mf_schemes WHERE isin = 'INF888888888'`);
         }
     });
 
