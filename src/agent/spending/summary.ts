@@ -69,7 +69,15 @@ export interface SpendingSummary {
    */
   moneyIn: {
     month: { total: number; count: number };
-    recent: { id: string; date: string; description: string; amount: number; accountLabel: string; source: SpendingRowSource }[];
+    recent: {
+      id: string;
+      date: string;
+      description: string;
+      amount: number;
+      currency: string;
+      accountLabel: string;
+      source: SpendingRowSource;
+    }[];
     otherCurrencies: { currency: string; monthTotal: number }[];
   };
 }
@@ -339,6 +347,7 @@ export function buildSpendingSummary(
         date: r.date,
         description: r.merchant,
         amount: fromCents(Math.abs(toCents(r.amount))),
+        currency: currencyOf(r),
         accountLabel: cardLabel(accountById.get(r.accountId)),
         source: r.source,
       })),

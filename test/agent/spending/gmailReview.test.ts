@@ -269,7 +269,7 @@ describe('Money in', () => {
     expect(s.month.total).toBe(50);
     expect(s.moneyIn.month).toEqual({ total: 1000, count: 1 });
     expect(s.moneyIn.recent).toEqual([
-      { id: 'i', date: '2026-12-10', description: 'Deposit', amount: 1000, accountLabel: 'Bank ••0001', source: 'gmail' },
+      { id: 'i', date: '2026-12-10', description: 'Deposit', amount: 1000, currency: 'CAD', accountLabel: 'Bank ••0001', source: 'gmail' },
     ]);
   });
 });
