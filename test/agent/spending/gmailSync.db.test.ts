@@ -5,6 +5,9 @@
  */
 import type { GmailApi } from '../../../src/agent/spending/gmail/api';
 import type { GmailMessage } from '../../../src/agent/spending/gmail/mime';
+import type { APIGatewayProxyEvent } from 'aws-lambda';
+import { handleGmail } from '../../../src/agent/handlers/gmail';
+import { PARSE_REVISION } from '../../../src/agent/spending/gmail/parsers';
 import { loadConnection, syncConnection } from '../../../src/agent/spending/gmail/sync';
 import { importStatementRows } from '../../../src/agent/spending/statements';
 import { loadSpendingSummary } from '../../../src/agent/spending/summary';
@@ -22,6 +25,19 @@ function alertHtml(amount: string, date: string, merchant: string): string {
 <tr><td><strong>Purchase Amount:</strong></td><td>$${amount}</td></tr>
 <tr><td><strong>Transaction Date:</strong></td><td>${date}</td></tr>
 <tr><td><strong>Transaction Description:</strong></td><td>${merchant}</td></tr></table></body></html>`;
+}
+
+function gmailEvent(method: string, path: string, userId: string, body?: unknown): APIGatewayProxyEvent {
+  return {
+    body: body === undefined ? null : JSON.stringify(body),
+    headers: {},
+    httpMethod: method,
+    path,
+    resource: path,
+    pathParameters: null,
+    queryStringParameters: null,
+    requestContext: { authorizer: { userId }, requestId: 'req-gmail-db' },
+  } as unknown as APIGatewayProxyEvent;
 }
 
 function message(id: string, subject: string, html: string, internalDate: number): GmailMessage {
@@ -140,5 +156,83 @@ function fakeApi(messages: GmailMessage[]): FakeApi {
     expect(summary.month.total).toBeCloseTo(54.62, 2);
     expect(summary.month.count).toBe(2);
     expect(summary.recent.map((r) => r.amount).sort()).toEqual([14.62, 40]);
+  });
+
+  it('pairs card payments and own transfers, re-reads old review emails, and ignores a group', async () => {
+    const c = await openSpendingDb();
+    const db = asDb(c);
+    const user = SPEND_USER.A;
+    await c.query(
+      `INSERT INTO gmail_connections (id, user_id, email_address, access_token, refresh_token, token_expiry, banks, sync_status, backfill_status)
+       VALUES ('gc_test_b', $1, 'someone@example.test', 'x', 'y', now() + interval '1 hour', ARRAY['rbc'], 'active', 'done')`,
+      [user],
+    );
+    const t = NOW - 86_400_000;
+    const withdrawal = (amount: string) =>
+      `<p>A withdrawal of $${amount} was debited from your bank account ********0001.</p><table><tr><td>Transaction Date:</td><td>December 19, 2026</td></tr></table>`;
+    // An email an older parser left in review: re-read with the new one.
+    await c.query(
+      `INSERT INTO gmail_messages (user_id, message_id, bank_id, sender, subject, received_at, status, parse_revision)
+       VALUES ($1, 'old1', 'rbc', 'rbcroyalbankalerts@alerts.rbc.com', 'Deposit Notice', now(), 'unmatched', 1),
+              ($1, 'q1', 'rbc', 'rbcroyalbankalerts@alerts.rbc.com', 'Your request no. 11 is registered', now(), 'unmatched', $2),
+              ($1, 'q2', 'rbc', 'rbcroyalbankalerts@alerts.rbc.com', 'Your request no. 12 is registered', now(), 'unmatched', $2)`,
+      [user, PARSE_REVISION],
+    );
+    const api = fakeApi([
+      message('w1', 'Withdrawal Warning', withdrawal('500.00'), t),
+      message('p1', 'Payment Made', '<p>A payment for $500.00 has been made to your credit card ************1111.</p><table><tr><td>Transaction Date:</td><td>December 19, 2026</td></tr></table>', t),
+      message('w2', 'Withdrawal Warning', withdrawal('75.00'), t),
+      message('old1', 'Deposit Notice', '<p>A deposit of $75.00 was made to your bank account ********0002 on December 19, 2026.</p>', t),
+      message('d2', 'Deposit Notice', '<p>A deposit of $900.00 was made to your bank account ********0002 on December 19, 2026.</p>', t),
+    ]);
+    // The search never returns old1; only the re-read fetches it.
+    const list = api.listMessages;
+    api.listMessages = async (args) => {
+      const res = await list(args);
+      return { ...res, ids: res.ids.filter((id) => id !== 'old1') };
+    };
+    const fast = { api, now: () => NOW, sleep: async () => {}, minMsPerMessage: 0, deadline: NOW + 600_000 };
+    const out = await syncConnection(db, (await loadConnection(db, user))!, fast);
+    expect(out.reparsed).toBe(1);
+
+    const rows = await c.query(
+      `SELECT external_id, spend_kind, paired_with IS NOT NULL AS paired FROM bank_transactions
+        WHERE user_id = $1 AND source = 'gmail' ORDER BY external_id`,
+      [user],
+    );
+    expect(rows.rows).toEqual([
+      { external_id: 'd2', spend_kind: 'income', paired: false },
+      { external_id: 'old1', spend_kind: 'transfer', paired: true },
+      { external_id: 'p1', spend_kind: 'payment', paired: true },
+      { external_id: 'w1', spend_kind: 'transfer', paired: true },
+      { external_id: 'w2', spend_kind: 'transfer', paired: true },
+    ]);
+    const old = await c.query(`SELECT status, parse_revision FROM gmail_messages WHERE user_id = $1 AND message_id = 'old1'`, [user]);
+    expect(old.rows[0]).toEqual({ status: 'parsed', parse_revision: PARSE_REVISION });
+
+    const summary = await loadSpendingSummary(db, user, new Date(NOW), 'America/Toronto');
+    expect(summary.month.total).toBe(0);
+    expect(summary.moneyIn.month).toEqual({ total: 900, count: 1 });
+
+    // Grouped review: the two "request registered" emails are one group; ignore it for good.
+    const review = await handleGmail(gmailEvent('GET', '/gmail/review', user), { db });
+    const body = JSON.parse(review.body) as { total: number; groups: Array<{ sender: string; subjectKey: string; count: number }> };
+    expect(body.total).toBe(2);
+    expect(body.groups).toHaveLength(1);
+    const g = body.groups[0]!;
+    expect(g.count).toBe(2);
+    const ignore = await handleGmail(
+      gmailEvent('POST', '/gmail/review/groups/ignore', user, { sender: g.sender, subjectKey: g.subjectKey, remember: true }),
+      { db },
+    );
+    expect(JSON.parse(ignore.body)).toEqual({ updated: 2 });
+    const rule = await c.query(`SELECT sender, subject_key FROM gmail_review_rules WHERE user_id = $1`, [user]);
+    expect(rule.rows).toEqual([{ sender: 'rbcroyalbankalerts@alerts.rbc.com', subject_key: 'your request no. # is registered' }]);
+    // Another user's group action touches nothing of user A's.
+    const other = await handleGmail(
+      gmailEvent('POST', '/gmail/review/groups/ignore', SPEND_USER.B, { sender: g.sender, subjectKey: g.subjectKey, remember: false }),
+      { db },
+    );
+    expect(JSON.parse(other.body)).toEqual({ updated: 0 });
   });
 });

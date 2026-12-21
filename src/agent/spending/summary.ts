@@ -62,6 +62,24 @@ export interface SpendingSummary {
     source: SpendingRowSource;
   }[];
   otherCurrencies: { currency: string; monthTotal: number }[];
+  /**
+   * Money in this month: spend_kind 'income' (deposits, salary, money from
+   * others). Own-account transfers are paired off and never appear here.
+   * Never subtracted from spend.
+   */
+  moneyIn: {
+    month: { total: number; count: number };
+    recent: {
+      id: string;
+      date: string;
+      description: string;
+      amount: number;
+      currency: string;
+      accountLabel: string;
+      source: SpendingRowSource;
+    }[];
+    otherCurrencies: { currency: string; monthTotal: number }[];
+  };
 }
 
 export type SummaryRow = {
@@ -310,6 +328,34 @@ export function buildSpendingSummary(
     .map(([c, cents]) => ({ currency: c, monthTotal: fromCents(cents) }))
     .sort((a, b) => a.currency.localeCompare(b.currency));
 
+  const income = known.filter((r) => !r.isDuplicate && r.kind === 'income' && r.date >= w.monthStart);
+  const incomePrimary = income.filter((r) => currencyOf(r) === currency);
+  const incomeCents = incomePrimary.reduce((sum, r) => sum + Math.abs(toCents(r.amount)), 0);
+  const incomeOther = new Map<string, number>();
+  for (const r of income) {
+    const c = currencyOf(r);
+    if (c === currency) continue;
+    incomeOther.set(c, (incomeOther.get(c) ?? 0) + Math.abs(toCents(r.amount)));
+  }
+  const moneyIn: SpendingSummary['moneyIn'] = {
+    month: { total: fromCents(incomeCents), count: incomePrimary.length },
+    recent: [...income]
+      .sort((a, b) => (a.date !== b.date ? (a.date < b.date ? 1 : -1) : a.id < b.id ? 1 : -1))
+      .slice(0, 10)
+      .map((r) => ({
+        id: r.id,
+        date: r.date,
+        description: r.merchant,
+        amount: fromCents(Math.abs(toCents(r.amount))),
+        currency: currencyOf(r),
+        accountLabel: cardLabel(accountById.get(r.accountId)),
+        source: r.source,
+      })),
+    otherCurrencies: [...incomeOther.entries()]
+      .map(([c, cents]) => ({ currency: c, monthTotal: fromCents(cents) }))
+      .sort((a, b) => a.currency.localeCompare(b.currency)),
+  };
+
   const lastTransactionAt = spend.reduce<string | null>(
     (max, r) => (max === null || r.date > max ? r.date : max),
     null,
@@ -334,6 +380,7 @@ export function buildSpendingSummary(
     daily,
     recent,
     otherCurrencies,
+    moneyIn,
   };
 }
 

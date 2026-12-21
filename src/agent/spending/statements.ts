@@ -45,7 +45,8 @@ export function statementSpendKind(accountType: StatementAccountType, row: State
     if (row.direction === 'debit') return 'purchase';
     return /PAYMENT|PAIEMENT|THANK YOU/i.test(row.description) ? 'payment' : 'refund';
   }
-  if (row.direction === 'credit') return 'other';
+  // Money in: a transfer-looking credit stays 'other'; anything else is income (Money in).
+  if (row.direction === 'credit') return TRANSFER_LIKE.test(row.description) ? 'other' : 'income';
   return TRANSFER_LIKE.test(row.description) ? 'other' : 'purchase';
 }
 

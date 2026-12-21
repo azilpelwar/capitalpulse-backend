@@ -671,6 +671,28 @@ functions:
       FUNCTION_NAME: spending-widget
       SPENDING_WIDGET_ENABLED: ${env:SPENDING_WIDGET_ENABLED, 'false'}
 
+  # Add connection catalog (Clerk): institutions table, migration 012.
+  institutions:
+    handler: dist/handlers/institutions.handler
+    timeout: 15
+    events:
+      - http:
+          path: /connections/catalog
+          method: get
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+    environment:
+      FUNCTION_NAME: institutions
+
   # iPhone capture setup (Clerk): phone tokens + unread text-alert review.
   spendingCaptureTokens:
     handler: dist/handlers/captureTokens.handler
@@ -948,6 +970,20 @@ functions:
             allowCredentials: false
       - http:
           path: /gmail/review/{id}/dismiss
+          method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /gmail/review/groups/ignore
           method: post
           authorizer:
             name: clerkAuthorizer

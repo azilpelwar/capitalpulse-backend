@@ -31,18 +31,16 @@ import {
   type OAuthClientConfig,
 } from './api.js';
 import {
-  bankForSender,
-  buildSearchQuery,
-  getBank,
-  isBankId,
-  selectedSenders,
+  loadBankCatalog,
   senderAddress,
+  type BankCatalog,
+  type BankCatalogEntry,
   type BankId,
   type SenderSelection,
 } from './banks.js';
 import { extractEmail } from './mime.js';
 import { loadClientConfig } from './oauth.js';
-import { parseAlert, type ParsedAlert } from './parsers.js';
+import { PARSE_REVISION, parseAlert, subjectKey, type ParsedAlert } from './parsers.js';
 
 export const BACKFILL_DAYS = 730;
 export const INCREMENTAL_OVERLAP_MS = 2 * 86_400_000;
@@ -77,6 +75,8 @@ export type GmailSyncDeps = {
   loadClient?: (key: string) => Promise<OAuthClientConfig>;
   /** Test hook: use this API instead of building one from a token. */
   api?: GmailApi;
+  /** Gmail banks; loaded from the institutions table when not given. */
+  banks?: BankCatalog;
 };
 
 export type ConnectionSyncResult = {
@@ -86,6 +86,8 @@ export type ConnectionSyncResult = {
   unmatched: number;
   backfill: GmailConnectionRow['backfillStatus'];
   duplicatesFlagged: number;
+  /** Review-list emails fetched again with newer parsers. */
+  reparsed?: number;
 };
 
 const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -96,7 +98,8 @@ function toEpoch(value: unknown): number | null {
 }
 
 export function mapConnectionRow(r: Record<string, unknown>): GmailConnectionRow {
-  const banks = (Array.isArray(r.banks) ? r.banks : []).filter(isBankId) as BankId[];
+  // Ids not in the institutions table (removed or disabled) are skipped at sync time.
+  const banks = (Array.isArray(r.banks) ? r.banks : []).filter((b): b is string => typeof b === 'string');
   const status = String(r.backfill_status ?? 'pending');
   return {
     id: String(r.id),
@@ -184,10 +187,10 @@ function accountKey(bankId: BankId, alert: ParsedAlert): string {
 async function gmailAccountId(
   db: SpendingDb,
   userId: string,
-  bankId: BankId,
+  bank: BankCatalogEntry,
   alert: ParsedAlert,
 ): Promise<string> {
-  const key = accountKey(bankId, alert);
+  const key = accountKey(bank.id, alert);
   const existing = await db.query(
     `SELECT id FROM bank_accounts
       WHERE user_id = $1 AND source = 'gmail' AND source_metadata->>'gmailKey' = $2
@@ -196,7 +199,6 @@ async function gmailAccountId(
   );
   const row = existing.rows[0] as { id: string } | undefined;
   if (row) return String(row.id);
-  const bank = getBank(bankId);
   const id = newAccountId();
   const typeLabel = alert.accountType === 'credit_card' ? 'card' : alert.accountType === 'savings' ? 'savings' : 'chequing';
   await db.query(
@@ -214,7 +216,7 @@ async function gmailAccountId(
       JSON.stringify({
         feature: 'spending',
         gmailKey: key,
-        bankId,
+        bankId: bank.id,
         accountName: `${bank.name} ${typeLabel}`.slice(0, 100),
       }),
     ],
@@ -262,6 +264,71 @@ async function insertGmailTransaction(
 
 export type MessageOutcome = 'parsed' | 'ignored' | 'unmatched';
 
+/** A user's "ignore emails like this" rules, as `sender\nsubjectKey`. */
+export type ReviewRules = ReadonlySet<string>;
+
+export function reviewRuleKey(sender: string, subject: string): string {
+  return `${sender.trim().toLowerCase()}\n${subjectKey(subject)}`;
+}
+
+export async function loadReviewRules(db: SpendingDb, userId: string): Promise<Set<string>> {
+  const result = await db.query(
+    `SELECT sender, subject_key FROM gmail_review_rules WHERE user_id = $1 AND action = 'ignore'`,
+    [userId],
+  );
+  return new Set(
+    (result.rows as Array<{ sender: string; subject_key: string }>).map(
+      (r) => `${String(r.sender).toLowerCase()}\n${String(r.subject_key)}`,
+    ),
+  );
+}
+
+/**
+ * Apply the bank's ignore phrases and the user's rules to emails already in
+ * the review list (no Gmail fetch: sender and subject are stored). Returns
+ * how many left the list.
+ */
+export async function applyReviewRules(
+  db: SpendingDb,
+  userId: string,
+  catalog: BankCatalog,
+  rules?: ReviewRules,
+): Promise<number> {
+  const userRules = rules ?? (await loadReviewRules(db, userId));
+  const result = await db.query(
+    `SELECT message_id, bank_id, sender, subject FROM gmail_messages
+      WHERE user_id = $1 AND status = 'unmatched'
+      LIMIT 5000`,
+    [userId],
+  );
+  const byParser = new Map<string, string[]>();
+  for (const r of result.rows as Array<Record<string, unknown>>) {
+    const subject = String(r.subject ?? '');
+    const sender = String(r.sender ?? '');
+    const bank = r.bank_id == null ? null : catalog.get(String(r.bank_id));
+    let parser: string | null = null;
+    if (userRules.has(reviewRuleKey(sender, subject))) parser = 'user_rule';
+    else if (bank && parseAlert(null, { subject, text: '', receivedAt: null }, bank.ignoreSubjects ?? []).status === 'ignored') {
+      parser = 'bank_rule';
+    }
+    if (!parser) continue;
+    const ids = byParser.get(parser) ?? [];
+    ids.push(String(r.message_id));
+    byParser.set(parser, ids);
+  }
+  let moved = 0;
+  for (const [parser, ids] of byParser) {
+    const upd = await db.query(
+      `UPDATE gmail_messages SET status = 'ignored', parser = $3, updated_at = now()
+        WHERE user_id = $1 AND message_id = ANY($2::text[]) AND status = 'unmatched'
+        RETURNING message_id`,
+      [userId, ids, parser],
+    );
+    moved += upd.rows.length;
+  }
+  return moved;
+}
+
 /** Fetch, parse and store one message. */
 export async function processMessage(
   db: SpendingDb,
@@ -269,28 +336,44 @@ export async function processMessage(
   conn: Pick<GmailConnectionRow, 'userId' | 'banks' | 'extraSenders'>,
   messageId: string,
   overrides: ReadonlyMap<string, string>,
+  catalog: BankCatalog,
+  rules: ReviewRules = new Set(),
 ): Promise<{ outcome: MessageOutcome; receivedAt: number | null }> {
   const email = extractEmail(await api.getMessage(messageId));
   const sel: SenderSelection = { banks: conn.banks, extraSenders: conn.extraSenders };
   const sender = senderAddress(email.from) ?? '';
-  const allowed = selectedSenders(sel).includes(sender);
-  const bankId = allowed ? bankForSender(sender, sel) : null;
+  const allowed = catalog.selectedSenders(sel).includes(sender);
+  const bank = allowed ? catalog.bankForSender(sender, sel) : null;
+  const bankId = bank?.id ?? null;
 
-  const result = allowed
-    ? parseAlert(bankId, { subject: email.subject, text: email.text, receivedAt: email.receivedAt })
+  let result = allowed
+    ? parseAlert(
+        bank?.parserKey ?? null,
+        { subject: email.subject, text: email.text, receivedAt: email.receivedAt },
+        bank?.ignoreSubjects ?? [],
+      )
     : ({ status: 'ignored', parser: 'not_selected' } as const);
+  if (result.status === 'unmatched' && rules.has(reviewRuleKey(sender, email.subject))) {
+    result = { status: 'ignored', parser: 'user_rule' };
+  }
 
   let transactionId: string | null = null;
-  if (result.status === 'parsed' && bankId) {
-    const accountId = await gmailAccountId(db, conn.userId, bankId, result.alert);
+  if (result.status === 'parsed' && bank) {
+    const accountId = await gmailAccountId(db, conn.userId, bank, result.alert);
     transactionId = await insertGmailTransaction(db, conn.userId, accountId, messageId, result.alert, overrides);
   }
 
   await db.query(
     `INSERT INTO gmail_messages
-       (user_id, message_id, bank_id, sender, subject, received_at, status, parser, transaction_id)
-     VALUES ($1, $2, $3, $4, $5, to_timestamp($6 / 1000.0), $7, $8, $9)
-     ON CONFLICT (user_id, message_id) DO NOTHING`,
+       (user_id, message_id, bank_id, sender, subject, received_at, status, parser, transaction_id, parse_revision)
+     VALUES ($1, $2, $3, $4, $5, to_timestamp($6 / 1000.0), $7, $8, $9, $10)
+     ON CONFLICT (user_id, message_id) DO UPDATE
+       SET bank_id = EXCLUDED.bank_id, status = EXCLUDED.status, parser = EXCLUDED.parser,
+           transaction_id = EXCLUDED.transaction_id, parse_revision = EXCLUDED.parse_revision,
+           updated_at = now()
+       -- Only a re-read of an email still in the review list; dismissed and
+       -- parsed rows are never overwritten.
+       WHERE gmail_messages.status = 'unmatched'`,
     [
       conn.userId,
       messageId,
@@ -301,9 +384,56 @@ export async function processMessage(
       result.status,
       result.status === 'unmatched' ? null : result.parser,
       transactionId,
+      PARSE_REVISION,
     ],
   );
   return { outcome: result.status, receivedAt: email.receivedAt };
+}
+
+const REPARSE_BATCH = 200;
+
+/**
+ * Fetch and parse again the review-list emails an older parser revision left
+ * unmatched (newest first, until the time budget runs out). An email deleted
+ * from Gmail since is stamped with the current revision and left as it is.
+ */
+export async function reparseReview(
+  db: SpendingDb,
+  api: GmailApi,
+  conn: Pick<GmailConnectionRow, 'userId' | 'banks' | 'extraSenders'>,
+  overrides: ReadonlyMap<string, string>,
+  catalog: BankCatalog,
+  rules: ReviewRules,
+  timing: { now: () => number; sleep: (ms: number) => Promise<void>; pace: number; deadline: number },
+): Promise<number> {
+  const stale = await db.query(
+    `SELECT message_id FROM gmail_messages
+      WHERE user_id = $1 AND status = 'unmatched' AND parse_revision < $2
+      ORDER BY received_at DESC NULLS LAST
+      LIMIT ${REPARSE_BATCH}`,
+    [conn.userId, PARSE_REVISION],
+  );
+  let done = 0;
+  let lastFetch = 0;
+  for (const row of stale.rows as Array<{ message_id: string }>) {
+    if (timing.now() >= timing.deadline) break;
+    const wait = lastFetch + timing.pace - timing.now();
+    if (wait > 0) await timing.sleep(wait);
+    lastFetch = timing.now();
+    const id = String(row.message_id);
+    try {
+      await processMessage(db, api, conn, id, overrides, catalog, rules);
+    } catch (error) {
+      if (!(error instanceof GoogleApiError && error.status === 404)) throw error;
+      await db.query(
+        `UPDATE gmail_messages SET parse_revision = $3, updated_at = now()
+          WHERE user_id = $1 AND message_id = $2`,
+        [conn.userId, id, PARSE_REVISION],
+      );
+    }
+    done += 1;
+  }
+  return done;
 }
 
 /**
@@ -328,6 +458,7 @@ export async function syncConnection(
     duplicatesFlagged: 0,
   };
   const sel: SenderSelection = { banks: conn.banks, extraSenders: conn.extraSenders };
+  const catalog = deps.banks ?? (await loadBankCatalog(db));
 
   let api: GmailApi;
   try {
@@ -347,6 +478,8 @@ export async function syncConnection(
   }
 
   const overrides = await loadMerchantOverrides(db, conn.userId);
+  const rules = await loadReviewRules(db, conn.userId);
+  await applyReviewRules(db, conn.userId, catalog, rules);
   let lastFetch = 0;
   let watermark = conn.syncWatermark;
 
@@ -357,7 +490,7 @@ export async function syncConnection(
       const wait = lastFetch + pace - now();
       if (wait > 0) await sleep(wait);
       lastFetch = now();
-      const { outcome, receivedAt } = await processMessage(db, api, conn, id, overrides);
+      const { outcome, receivedAt } = await processMessage(db, api, conn, id, overrides, catalog, rules);
       out.fetched += 1;
       if (outcome === 'parsed') out.parsed += 1;
       if (outcome === 'unmatched') out.unmatched += 1;
@@ -367,7 +500,7 @@ export async function syncConnection(
 
   // 1. Incremental.
   const since = (conn.syncWatermark ?? now()) - INCREMENTAL_OVERLAP_MS;
-  const incrementalQuery = buildSearchQuery(sel, since / 1000);
+  const incrementalQuery = catalog.buildSearchQuery(sel, since / 1000);
   if (incrementalQuery) {
     let pageToken: string | null = null;
     for (let page = 0; page < MAX_INCREMENTAL_PAGES; page += 1) {
@@ -378,12 +511,20 @@ export async function syncConnection(
     }
   }
 
+  // 1b. Re-read emails left in review by an older parser revision.
+  out.reparsed = await reparseReview(db, api, conn, overrides, catalog, rules, {
+    now,
+    sleep,
+    pace,
+    deadline: deadline - 15_000,
+  });
+
   // 2. Backfill, resumable.
   let backfillToken = conn.backfillPageToken;
   let backfillProcessed = conn.backfillProcessed;
   let backfillStatus = conn.backfillStatus;
   if ((backfillStatus === 'pending' || backfillStatus === 'running') && now() < deadline - 30_000) {
-    const backfillQuery = buildSearchQuery(sel, (now() - BACKFILL_DAYS * 86_400_000) / 1000);
+    const backfillQuery = catalog.buildSearchQuery(sel, (now() - BACKFILL_DAYS * 86_400_000) / 1000);
     if (!backfillQuery) {
       backfillStatus = 'done';
     } else {
@@ -447,10 +588,11 @@ export async function syncAllGmail(
   deps: GmailSyncDeps = {},
 ): Promise<{ connections: number; failed: number; reconnect: number; parsed: number; unmatched: number }> {
   const conns = await loadActiveConnections(db);
+  const banks = deps.banks ?? (await loadBankCatalog(db));
   const total = { connections: conns.length, failed: 0, reconnect: 0, parsed: 0, unmatched: 0 };
   for (const conn of conns) {
     try {
-      const r = await syncConnection(db, conn, deps);
+      const r = await syncConnection(db, conn, { ...deps, banks });
       if (r.status === 'reconnect') total.reconnect += 1;
       total.parsed += r.parsed;
       total.unmatched += r.unmatched;

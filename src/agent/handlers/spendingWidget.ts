@@ -60,7 +60,8 @@ export async function handleSpendingWidget(
       (deps.now ?? (() => new Date()))(),
       tz,
     );
-    return json(CORS, 200, summary);
+    // The kiosk / phone widget shows spend only: income stays in the signed-in app.
+    return json(CORS, 200, { ...summary, moneyIn: undefined });
   } catch (error) {
     console.error('spending widget failed', { requestId: event.requestContext?.requestId, name: (error as Error)?.name });
     return json(CORS, 500, errorBody(event, 'INTERNAL', INTERNAL_MESSAGE));

@@ -8,7 +8,7 @@ applied on the live database).
 
 ## Upcoming (not in this list yet)
 
-- Later migrations continue after `011_`.
+- Later migrations continue after `012_`.
 
 Ankur fills the **Date applied to dev** column when a migration is applied to the
 dev database. CI uses this table as the sole ordered source of files to apply
@@ -31,6 +31,7 @@ Postgres container only — never against a real database).
 | 9 | `009_security_logos.sql` | 009 | |
 | 10 | `010_investment_transactions.sql` | 010 | |
 | 11 | `011_gmail_spending.sql` | 011 | |
+| 12 | `012_institutions.sql` | 012 | |
 | 13 | `013_tmx_sector_labels.sql` | 013 (012 is reserved by backend PR 61) | |
 <!-- migration-apply-order:end -->
 

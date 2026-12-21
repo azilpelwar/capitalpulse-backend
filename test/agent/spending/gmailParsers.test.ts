@@ -1,9 +1,10 @@
 /**
  * Gmail bank-alert parsing: MIME/HTML extraction, the bank catalog, and the
- * rule-based RBC / SBI parsers. Fixtures copy the real alert layouts with
+ * rule-based RBC / MBNA / SBI parsers. Fixtures copy the real alert layouts with
  * made-up values (card 1234, account 5678, example merchants).
  */
-import { buildSearchQuery, bankForSender, selectedSenders, senderAddress } from '../../../src/agent/spending/gmail/banks';
+import { BankCatalog, senderAddress } from '../../../src/agent/spending/gmail/banks';
+import { mapInstitutionRow, publicCatalog } from '../../../src/agent/institutions/catalog';
 import { decodeEntities, extractEmail, htmlToText, type GmailMessage } from '../../../src/agent/spending/gmail/mime';
 import {
   parseAlert,
@@ -74,6 +75,38 @@ const RBC_WITHDRAWAL = rbcHtml(
   ],
 );
 
+function inst(over: Record<string, unknown>) {
+  return mapInstitutionRow({
+    name: String(over.id),
+    group_key: 'ca-banks',
+    connect_method: 'plaid-spending',
+    country: 'CA',
+    currency: 'CAD',
+    aliases: [],
+    statement_steps: [],
+    gmail_senders: [],
+    gmail_parser: null,
+    ...over,
+  });
+}
+
+const ROWS = [
+  inst({ id: 'rbc', gmail_senders: ['rbcroyalbankalerts@alerts.rbc.com'], gmail_parser: 'rbc_v1' }),
+  inst({ id: 'mbna', gmail_senders: ['NoReply@MBNA.ca '], gmail_parser: 'mbna_v1', statement_profile: 'mbna' }),
+  inst({ id: 'td' }),
+  inst({
+    id: 'sbi',
+    group_key: 'in-banks',
+    connect_method: 'alerts',
+    country: 'IN',
+    currency: 'INR',
+    gmail_senders: ['cbsalerts.sbi@alerts.sbi.bank.in', 'neftinfo.itps@alerts.sbi.bank.in'],
+    gmail_parser: 'sbi_v1',
+  }),
+  inst({ id: 'hdfc', group_key: 'in-banks', connect_method: 'alerts', gmail_senders: ['alerts@hdfcbank.bank.in'] }),
+];
+const CATALOG = BankCatalog.fromInstitutions(ROWS);
+
 describe('mime', () => {
   test('decodes entities including numeric, named and padding characters', () => {
     expect(decodeEntities('we&rsquo;re &amp; 1&#8209;800 &#x41;')).toBe("we're & 1-800 A");
@@ -102,15 +135,35 @@ describe('banks', () => {
   });
 
   test('search query lists only the selected senders', () => {
-    const sel = { banks: ['rbc', 'sbi'] as const, extraSenders: ['Alerts@MyBank.example'] };
-    const q = buildSearchQuery({ banks: [...sel.banks], extraSenders: sel.extraSenders }, 1_700_000_000);
+    const q = CATALOG.buildSearchQuery({ banks: ['rbc', 'sbi'], extraSenders: ['Alerts@MyBank.example'] }, 1_700_000_000);
     expect(q).toBe(
       'from:(rbcroyalbankalerts@alerts.rbc.com OR cbsalerts.sbi@alerts.sbi.bank.in OR neftinfo.itps@alerts.sbi.bank.in OR alerts@mybank.example) after:1700000000',
     );
-    expect(buildSearchQuery({ banks: [], extraSenders: [] }, 0)).toBeNull();
-    expect(selectedSenders({ banks: ['rbc'], extraSenders: ['bad'] })).toEqual(['rbcroyalbankalerts@alerts.rbc.com']);
-    expect(bankForSender('neftinfo.itps@alerts.sbi.bank.in', { banks: ['sbi'], extraSenders: [] })).toBe('sbi');
-    expect(bankForSender('alerts@mybank.example', { banks: ['sbi'], extraSenders: ['alerts@mybank.example'] })).toBeNull();
+    expect(CATALOG.buildSearchQuery({ banks: [], extraSenders: [] }, 0)).toBeNull();
+    expect(CATALOG.selectedSenders({ banks: ['rbc'], extraSenders: ['bad'] })).toEqual(['rbcroyalbankalerts@alerts.rbc.com']);
+    expect(CATALOG.bankForSender('neftinfo.itps@alerts.sbi.bank.in', { banks: ['sbi'], extraSenders: [] })?.id).toBe('sbi');
+    expect(CATALOG.bankForSender('alerts@mybank.example', { banks: ['sbi'], extraSenders: ['alerts@mybank.example'] })).toBeNull();
+  });
+
+  test('catalog comes from institution rows; unknown or removed banks are skipped', () => {
+    expect(CATALOG.list.map((b) => b.id)).toEqual(['rbc', 'mbna', 'sbi', 'hdfc']);
+    expect(CATALOG.isBankId('td')).toBe(false);
+    expect(CATALOG.get('mbna')).toMatchObject({ parserKey: 'mbna_v1', parser: true, senders: ['noreply@mbna.ca'] });
+    expect(CATALOG.get('hdfc')).toMatchObject({ parserKey: null, parser: false });
+    expect(CATALOG.selectedSenders({ banks: ['gone'], extraSenders: [] })).toEqual([]);
+  });
+
+  test('a parser key the code does not know counts as no parser', () => {
+    const c = BankCatalog.fromInstitutions([inst({ id: 'newbank', gmail_senders: ['a@new.example'], gmail_parser: 'newbank_v1' })]);
+    expect(c.get('newbank')?.parser).toBe(false);
+  });
+
+  test('public catalog hides Gmail sender addresses', () => {
+    const out = publicCatalog(ROWS);
+    const mbna = out.find((i) => i.id === 'mbna')!;
+    expect(mbna).toMatchObject({ gmail: true, gmailParser: true, statementProfile: 'mbna', group: 'ca-banks' });
+    expect(JSON.stringify(out)).not.toContain('@');
+    expect(out.find((i) => i.id === 'td')).toMatchObject({ gmail: false, gmailParser: false });
   });
 });
 
@@ -129,7 +182,7 @@ describe('value parsing', () => {
 
 function rbc(subject: string, html: string) {
   const email = extractEmail(gmailMessage('m', RBC_FROM, subject, html));
-  return parseAlert('rbc', { subject, text: email.text, receivedAt: email.receivedAt });
+  return parseAlert('rbc_v1', { subject, text: email.text, receivedAt: email.receivedAt });
 }
 
 describe('RBC parser', () => {
@@ -187,8 +240,52 @@ describe('RBC parser', () => {
 });
 
 function sbi(subject: string, text: string) {
-  return parseAlert('sbi', { subject, text, receivedAt: Date.UTC(2026, 9, 15) });
+  return parseAlert('sbi_v1', { subject, text, receivedAt: Date.UTC(2026, 9, 15) });
 }
+
+describe('MBNA parser', () => {
+  const sentence = (amount: string, merchant: string, time: string, date: string, last4 = '1234') =>
+    ` MBNA - Transaction Alert\n\n| |\n| A purchase of $${amount} from ${merchant} was made at ${time} UTC on ${date} through your MBNA credit card ending in ${last4} (the "Account"). This message has been automatically generated to notify you of this transaction. |\n| If you did not authorize this transaction, please contact MBNA. |`;
+  const parse = (text: string, subject = 'MBNA - Transaction Alert') =>
+    parseAlert('mbna_v1', { subject, text, receivedAt: Date.UTC(2026, 11, 21, 0, 35) });
+
+  test('purchase alert: amount, merchant, card, date as written (the "UTC" label is local time)', () => {
+    const r = parse(sentence('30.26', 'Example Store.ca', '7:35 PM', '2026-12-20'));
+    expect(r).toEqual({
+      status: 'parsed',
+      parser: 'mbna_v1',
+      alert: {
+        accountType: 'credit_card',
+        last4: '1234',
+        amount: 30.26,
+        currency: 'CAD',
+        direction: 'debit',
+        kind: 'purchase',
+        date: '2026-12-20',
+        merchant: 'Example Store.ca',
+        description: 'Example Store.ca',
+      },
+    });
+  });
+
+  test('marketplace merchant, thousands separator, late-night time', () => {
+    const r = parse(sentence('1,045.19', 'EXMPL Mktp CA', '11:16 PM', '2026-03-09'));
+    expect(r.status).toBe('parsed');
+    if (r.status !== 'parsed') return;
+    expect(r.alert).toMatchObject({ amount: 1045.19, merchant: 'EXMPL Mktp CA', date: '2026-03-09' });
+  });
+
+  test('statement, limit and profile emails are ignored; anything else goes to review', () => {
+    expect(parse('Your most recent account statement is now available', 'Your eStatement is available now').status).toBe('ignored');
+    expect(parse('Your request has been approved.', 'Request a credit limit increase confirmation').status).toBe('ignored');
+    expect(parse('Your update is now in effect.', 'Update profile confirmation').status).toBe('ignored');
+    expect(parse('A credit of $5.00 was applied to your account.').status).toBe('unmatched');
+  });
+
+  test('a bad date is not guessed', () => {
+    expect(parse(sentence('10.00', 'Shop', '1:00 PM', '2026-13-40')).status).toBe('unmatched');
+  });
+});
 
 describe('SBI parser', () => {
   test('account credit (has credit for ...)', () => {
@@ -202,14 +299,14 @@ describe('SBI parser', () => {
       amount: 78.75,
       currency: 'INR',
       direction: 'credit',
-      kind: 'other',
+      kind: 'income',
       date: '2026-12-19',
     });
   });
 
   test('Credited INR ... -Deposit by transfer', () => {
     const r = sbi('CBSSBI ALERT', 'Your A/C XXXXX005678 Credited INR 5627.89 on 04/07/26 -Deposit by transfer from EXAMPLE SECURITIES LT. Avl Bal INR 81854.47-SBI');
-    expect(r.status === 'parsed' && r.alert).toMatchObject({ direction: 'credit', amount: 5627.89, date: '2026-07-04', kind: 'other' });
+    expect(r.status === 'parsed' && r.alert).toMatchObject({ direction: 'credit', amount: 5627.89, date: '2026-07-04', kind: 'income' });
   });
 
   test('debit to a merchant counts; a transfer does not', () => {
@@ -237,8 +334,8 @@ describe('SBI parser', () => {
 
 describe('banks without a parser', () => {
   test('statements are ignored, other mail goes to review', () => {
-    expect(parseAlert('hdfc', { subject: 'Your Smart Statement', text: '', receivedAt: null }).status).toBe('ignored');
-    expect(parseAlert('hdfc', { subject: 'Alert : Update on your card', text: 'Rs.500 spent', receivedAt: null }).status).toBe('unmatched');
+    expect(parseAlert(null, { subject: 'Your Smart Statement', text: '', receivedAt: null }).status).toBe('ignored');
+    expect(parseAlert(null, { subject: 'Alert : Update on your card', text: 'Rs.500 spent', receivedAt: null }).status).toBe('unmatched');
     expect(parseAlert(null, { subject: 'Hello', text: 'x', receivedAt: null }).status).toBe('unmatched');
   });
 });

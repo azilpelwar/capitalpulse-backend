@@ -4,6 +4,7 @@
  */
 import type { APIGatewayProxyEvent } from 'aws-lambda';
 import { handleGmail, oauthEnabled, parseSelection } from '../../../src/agent/handlers/gmail';
+import { BankCatalog } from '../../../src/agent/spending/gmail/banks';
 import type { SpendingDb } from '../../../src/agent/spending/db';
 import { findDuplicates, findSuperseded, rowsMatch, type ReconcileRow } from '../../../src/agent/spending/reconcile';
 import {
@@ -13,6 +14,9 @@ import {
   statementSpendKind,
   validateRows,
 } from '../../../src/agent/spending/statements';
+
+const bank = (id: string, sender: string) => ({ id, name: id, country: 'CA', currency: 'CAD', senders: [sender], parserKey: null, parser: false });
+const BANKS = new BankCatalog([bank('rbc', 'a@rbc.example'), bank('sbi', 'a@sbi.example')]);
 
 function row(over: Partial<ReconcileRow> & Pick<ReconcileRow, 'id' | 'source'>): ReconcileRow {
   return {
@@ -80,7 +84,7 @@ describe('statement rows', () => {
     expect(statementSpendKind('credit_card', r('PAYMENT - THANK YOU', 'credit'))).toBe('payment');
     expect(statementSpendKind('checking', r('E-TRANSFER SENT', 'debit'))).toBe('other');
     expect(statementSpendKind('checking', r('EXAMPLE MORTGAGE', 'debit'))).toBe('purchase');
-    expect(statementSpendKind('savings', r('PAYROLL', 'credit'))).toBe('other');
+    expect(statementSpendKind('savings', r('PAYROLL', 'credit'))).toBe('income');
   });
 
   it('validates rows and rejects bad input', () => {
@@ -148,19 +152,19 @@ describe('gmail handler guards', () => {
 
   it('validates the auth-url body before touching the DB', async () => {
     process.env.GMAIL_OAUTH_ENABLED = 'true';
-    const res = await handleGmail(gmailEvent('POST', '/gmail/auth-url', 'user_x', { banks: ['nope'] }), { db: noDb });
+    const res = await handleGmail(gmailEvent('POST', '/gmail/auth-url', 'user_x', { banks: ['nope'] }), { db: noDb, banks: BANKS });
     expect(res.statusCode).toBe(400);
   });
 
   it('parses bank selections', () => {
-    expect(parseSelection({ banks: ['rbc', 'rbc', 'sbi'] })).toEqual({ ok: true, value: { banks: ['rbc', 'sbi'], extraSenders: [] } });
-    expect(parseSelection({ banks: [], extraSenders: ['Alerts@Example.com'] })).toEqual({
+    expect(parseSelection({ banks: ['rbc', 'rbc', 'sbi'] }, BANKS)).toEqual({ ok: true, value: { banks: ['rbc', 'sbi'], extraSenders: [] } });
+    expect(parseSelection({ banks: [], extraSenders: ['Alerts@Example.com'] }, BANKS)).toEqual({
       ok: true,
       value: { banks: [], extraSenders: ['alerts@example.com'] },
     });
-    expect(parseSelection({ banks: [] })).toMatchObject({ ok: false });
-    expect(parseSelection({ banks: [], extraSenders: ['not an email'] })).toMatchObject({ ok: false });
-    expect(parseSelection({ banks: ['rbc'], other: 1 })).toMatchObject({ ok: false });
+    expect(parseSelection({ banks: [] }, BANKS)).toMatchObject({ ok: false });
+    expect(parseSelection({ banks: [], extraSenders: ['not an email'] }, BANKS)).toMatchObject({ ok: false });
+    expect(parseSelection({ banks: ['rbc'], other: 1 }, BANKS)).toMatchObject({ ok: false });
   });
 });
 

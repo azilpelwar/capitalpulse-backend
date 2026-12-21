@@ -7,8 +7,11 @@
  *   POST   /gmail/connect   {code, state}               -> GmailStatus
  *   PUT    /gmail/banks     {banks, extraSenders}       -> GmailStatus
  *   POST   /gmail/sync                    -> {fetched, parsed, unmatched, backfill}
- *   GET    /gmail/review                  -> {items:[...]}  (emails no parser matched)
+ *   GET    /gmail/review                  -> {items:[...], groups:[...]}  (emails no parser matched;
+ *                                            groups = one row per sender + subject pattern)
  *   POST   /gmail/review/{id}/dismiss     -> {dismissed:true}
+ *   POST   /gmail/review/groups/ignore  {sender, subjectKey, remember} -> {updated}
+ *          remember=true saves an "ignore emails like this" rule for future mail
  *   DELETE /gmail/connection?deleteData=true|false -> {disconnected:true}
  *
  * New connections need GMAIL_OAUTH_ENABLED=true. The OAuth redirect lands on
@@ -29,14 +32,15 @@ import {
   type FetchLike,
   type OAuthClientConfig,
 } from '../spending/gmail/api.js';
-import { BANKS, isBankId, normalizeSender, type BankId } from '../spending/gmail/banks.js';
+import { loadBankCatalog, normalizeSender, type BankCatalog, type BankId } from '../spending/gmail/banks.js';
 import {
   clientKeyForUser,
   consumeOAuthState,
   createOAuthState,
   loadClientConfig,
 } from '../spending/gmail/oauth.js';
-import { loadConnection, syncConnection, type GmailSyncDeps } from '../spending/gmail/sync.js';
+import { subjectKey, suggestReviewAction } from '../spending/gmail/parsers.js';
+import { loadConnection, reviewRuleKey, syncConnection, type GmailSyncDeps } from '../spending/gmail/sync.js';
 import { decryptToken, encryptToken } from '../tokenCrypto.js';
 import { getAuthorizerUserId } from './auth.js';
 
@@ -55,12 +59,12 @@ export type GmailStatus = {
   lastSuccessAt: string | null;
   backfill: { status: 'pending' | 'running' | 'done' | 'error'; processed: number };
   counts: { parsed: number; unmatched: number; ignored: number };
-  catalog: { id: BankId; name: string; country: 'CA' | 'IN'; parser: boolean }[];
+  catalog: { id: BankId; name: string; country: string; parser: boolean }[];
 };
 
 const SelectionSchema = z
   .object({
-    banks: z.array(z.string()).max(BANKS.length),
+    banks: z.array(z.string().max(40)).max(50),
     extraSenders: z.array(z.string().max(254)).max(MAX_EXTRA_SENDERS).default([]),
   })
   .strict();
@@ -72,14 +76,70 @@ const ConnectSchema = z
   })
   .strict();
 
+const IgnoreGroupSchema = z
+  .object({
+    sender: z.string().min(3).max(254),
+    subjectKey: z.string().max(200),
+    remember: z.boolean(),
+  })
+  .strict();
+
+export type ReviewGroup = {
+  sender: string;
+  subjectKey: string;
+  bankId: string | null;
+  bankName: string | null;
+  /** Newest subject in the group, as received. */
+  sample: string;
+  count: number;
+  latestAt: string | null;
+  suggestion: 'ignore' | 'check';
+};
+
+/** Pure: group review-list rows by sender + subject pattern, biggest first. */
+export function groupReview(
+  rows: ReadonlyArray<{ sender: string; subject: string; bankId: string | null; receivedAt: string | null }>,
+  bankName: (id: string) => string | null,
+): ReviewGroup[] {
+  const groups = new Map<string, ReviewGroup>();
+  for (const r of rows) {
+    const key = reviewRuleKey(r.sender, r.subject);
+    const g = groups.get(key);
+    if (g) {
+      g.count += 1;
+      if (r.receivedAt && (!g.latestAt || r.receivedAt > g.latestAt)) {
+        g.latestAt = r.receivedAt;
+        g.sample = r.subject;
+      }
+      continue;
+    }
+    groups.set(key, {
+      sender: r.sender.toLowerCase(),
+      subjectKey: subjectKey(r.subject),
+      bankId: r.bankId,
+      bankName: r.bankId ? bankName(r.bankId) : null,
+      sample: r.subject,
+      count: 1,
+      latestAt: r.receivedAt,
+      suggestion: suggestReviewAction(r.subject),
+    });
+  }
+  return [...groups.values()].sort(
+    (a, b) => b.count - a.count || (b.latestAt ?? '').localeCompare(a.latestAt ?? '') || a.sample.localeCompare(b.sample),
+  );
+}
+
 type Selection = { banks: BankId[]; extraSenders: string[] };
 
 /** Validate a bank selection; null with a message on bad input. */
-export function parseSelection(body: unknown): { ok: true; value: Selection } | { ok: false; message: string } {
+export function parseSelection(
+  body: unknown,
+  catalog: BankCatalog,
+): { ok: true; value: Selection } | { ok: false; message: string } {
   const parsed = SelectionSchema.safeParse(body);
   if (!parsed.success) return { ok: false, message: 'Expected {banks: string[], extraSenders?: string[]}' };
   const banks = [...new Set(parsed.data.banks)];
-  if (!banks.every(isBankId)) return { ok: false, message: 'Unknown bank in banks' };
+  if (!banks.every((b) => catalog.isBankId(b))) return { ok: false, message: 'Unknown bank in banks' };
   const extra: string[] = [];
   for (const s of parsed.data.extraSenders) {
     const n = normalizeSender(s);
@@ -94,9 +154,8 @@ export function oauthEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.GMAIL_OAUTH_ENABLED === 'true';
 }
 
-const CATALOG = BANKS.map((b) => ({ id: b.id, name: b.name, country: b.country, parser: b.parser }));
-
 export async function loadGmailStatus(db: SpendingDb, userId: string): Promise<GmailStatus> {
+  const catalog = await loadBankCatalog(db);
   const result = await db.query(
     `SELECT email_address, is_active, sync_status, banks, extra_senders, last_sync, last_success_at,
             backfill_status, backfill_processed
@@ -126,7 +185,7 @@ export async function loadGmailStatus(db: SpendingDb, userId: string): Promise<G
     connected,
     email: connected && row ? String(row.email_address) : null,
     status,
-    banks: connected ? ((row?.banks as string[] | null) ?? []).filter(isBankId) : [],
+    banks: connected ? ((row?.banks as string[] | null) ?? []).filter((b) => catalog.isBankId(b)) : [],
     extraSenders: connected ? ((row?.extra_senders as string[] | null) ?? []) : [],
     lastSyncAt: connected ? toIsoOrNull(row?.last_sync) : null,
     lastSuccessAt: connected ? toIsoOrNull(row?.last_success_at) : null,
@@ -141,7 +200,7 @@ export async function loadGmailStatus(db: SpendingDb, userId: string): Promise<G
       unmatched: byStatus.get('unmatched') ?? 0,
       ignored: (byStatus.get('ignored') ?? 0) + (byStatus.get('dismissed') ?? 0),
     },
-    catalog: CATALOG,
+    catalog: catalog.list.map((b) => ({ id: b.id, name: b.name, country: b.country, parser: b.parser })),
   };
 }
 
@@ -151,6 +210,8 @@ export type GmailHandlerDeps = {
   loadClient?: (key: string) => Promise<OAuthClientConfig>;
   clientKeyForUser?: (userId: string) => Promise<string>;
   sync?: GmailSyncDeps;
+  /** Gmail banks; loaded from the institutions table when not given. */
+  banks?: BankCatalog;
 };
 
 function route(event: APIGatewayProxyEvent): string {
@@ -179,7 +240,7 @@ export async function handleGmail(
         if (!oauthEnabled()) {
           return json(CORS, 503, errorBody(event, 'GMAIL_DISABLED', 'Connecting Gmail is not turned on yet.'));
         }
-        const sel = parseSelection(parseJsonBody(event));
+        const sel = parseSelection(parseJsonBody(event), deps.banks ?? (await loadBankCatalog(db)));
         if (!sel.ok) return json(CORS, 400, errorBody(event, 'INVALID_INPUT', sel.message));
         const clientKey = await (deps.clientKeyForUser ?? clientKeyForUser)(userId);
         const client = await loadClient(clientKey);
@@ -251,7 +312,7 @@ export async function handleGmail(
       }
 
       case 'PUT /gmail/banks': {
-        const sel = parseSelection(parseJsonBody(event));
+        const sel = parseSelection(parseJsonBody(event), deps.banks ?? (await loadBankCatalog(db)));
         if (!sel.ok) return json(CORS, 400, errorBody(event, 'INVALID_INPUT', sel.message));
         const updated = await db.query(
           `UPDATE gmail_connections
@@ -303,18 +364,57 @@ export async function handleGmail(
              FROM gmail_messages
             WHERE user_id = $1 AND status = 'unmatched'
             ORDER BY received_at DESC NULLS LAST
-            LIMIT 100`,
+            LIMIT 5000`,
           [userId],
         );
+        const items = (result.rows as Array<Record<string, unknown>>).map((r) => ({
+          id: String(r.message_id),
+          bankId: r.bank_id == null ? null : String(r.bank_id),
+          sender: String(r.sender),
+          subject: String(r.subject ?? ''),
+          receivedAt: toIsoOrNull(r.received_at),
+        }));
+        const catalog = deps.banks ?? (await loadBankCatalog(db));
         return json(CORS, 200, {
-          items: (result.rows as Array<Record<string, unknown>>).map((r) => ({
-            id: String(r.message_id),
-            bankId: r.bank_id == null ? null : String(r.bank_id),
-            sender: String(r.sender),
-            subject: String(r.subject ?? ''),
-            receivedAt: toIsoOrNull(r.received_at),
-          })),
+          total: items.length,
+          items: items.slice(0, 100),
+          groups: groupReview(items, (id) => catalog.get(id)?.name ?? null),
         });
+      }
+
+      case 'POST /gmail/review/groups/ignore': {
+        const parsed = IgnoreGroupSchema.safeParse(parseJsonBody(event));
+        const sender = parsed.success ? normalizeSender(parsed.data.sender) : null;
+        if (!parsed.success || !sender) {
+          return json(CORS, 400, errorBody(event, 'INVALID_INPUT', 'Expected {sender, subjectKey, remember}'));
+        }
+        const { subjectKey: key, remember } = parsed.data;
+        const rows = await db.query(
+          `SELECT message_id, subject FROM gmail_messages
+            WHERE user_id = $1 AND status = 'unmatched' AND sender = $2
+            LIMIT 5000`,
+          [userId, sender],
+        );
+        const ids = (rows.rows as Array<{ message_id: string; subject: string }>)
+          .filter((r) => subjectKey(String(r.subject ?? '')) === key)
+          .map((r) => String(r.message_id));
+        if (remember) {
+          await db.query(
+            `INSERT INTO gmail_review_rules (user_id, sender, subject_key, action)
+             VALUES ($1, $2, $3, 'ignore')
+             ON CONFLICT (user_id, sender, subject_key) DO NOTHING`,
+            [userId, sender, key],
+          );
+        }
+        if (ids.length === 0) return json(CORS, 200, { updated: 0 });
+        const upd = await db.query(
+          `UPDATE gmail_messages
+              SET status = $3, parser = $4, updated_at = now()
+            WHERE user_id = $1 AND message_id = ANY($2::text[]) AND status = 'unmatched'
+            RETURNING message_id`,
+          [userId, ids, remember ? 'ignored' : 'dismissed', remember ? 'user_rule' : null],
+        );
+        return json(CORS, 200, { updated: upd.rows.length });
       }
 
       case 'POST /gmail/review/{id}/dismiss': {
