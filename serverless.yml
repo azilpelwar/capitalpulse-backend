@@ -99,6 +99,25 @@ provider:
                   - Ref: AWS::AccountId
                   - function
                   - ${self:service}-${self:provider.stage}-spendingStatements
+            # cas invokes itself (uploads, syncs) and the Python casParser.
+            - Fn::Join:
+                - ':'
+                - - arn
+                  - Ref: AWS::Partition
+                  - lambda
+                  - Ref: AWS::Region
+                  - Ref: AWS::AccountId
+                  - function
+                  - ${self:service}-${self:provider.stage}-cas
+            - Fn::Join:
+                - ':'
+                - - arn
+                  - Ref: AWS::Partition
+                  - lambda
+                  - Ref: AWS::Region
+                  - Ref: AWS::AccountId
+                  - function
+                  - ${self:service}-${self:provider.stage}-casParser
         # SecureString parameters are encrypted with the AWS managed key
         # alias/aws/ssm. Decrypt is only allowed when the call comes through SSM.
         - Effect: Allow
@@ -1140,6 +1159,142 @@ functions:
       FUNCTION_NAME: spending-statements
       STATEMENT_MODEL_ID: ${env:STATEMENT_MODEL_ID, ''}
 
+  # India CAS import (docs/INDIA_CAS.md). Every route 404s until
+  # CAS_IMPORT_ENABLED is 'true' (after migration 014). Uploads and syncs run in
+  # an async self-invocation; the schedules are no-ops while the flag is off.
+  cas:
+    handler: dist/handlers/cas.handler
+    timeout: 900
+    events:
+      - http:
+          path: /cas/status
+          method: get
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /cas/identity
+          method: put
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /cas/identity
+          method: delete
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /cas/cams-password
+          method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /cas/accounts/{id}
+          method: put
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /cas/upload
+          method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /cas/sync
+          method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - schedule:
+          rate: cron(30 1 * * ? *)
+          enabled: true # no-op until CAS_IMPORT_ENABLED=true
+          input:
+            casJob: sync
+      # AMFI publishes NAVs in the Indian evening; 18:30 UTC is midnight IST.
+      - schedule:
+          rate: cron(30 18 ? * MON-SAT *)
+          enabled: true # no-op until CAS_IMPORT_ENABLED=true
+          input:
+            casJob: nav
+    environment:
+      FUNCTION_NAME: cas
+      CAS_IMPORT_ENABLED: ${env:CAS_IMPORT_ENABLED, 'false'}
+      CAS_EXTRA_SENDERS: ${env:CAS_EXTRA_SENDERS, ''}
+      CAS_FUNCTION_NAME: ${self:service}-${self:provider.stage}-cas
+      CAS_PARSER_FUNCTION: ${self:service}-${self:provider.stage}-casParser
+      GMAIL_REDIRECT_URI: ${env:GMAIL_REDIRECT_URI, ''}
+
+  # Python statement parser (casparser, MIT). Built by scripts/build-cas-parser.sh
+  # into .build/cas-parser.zip before deploy. Only cas invokes it; no HTTP route.
+  casParser:
+    runtime: python3.12
+    handler: handler.handler
+    memorySize: 1024
+    timeout: 120
+    package:
+      artifact: .build/cas-parser.zip
+    environment:
+      FUNCTION_NAME: cas-parser
+
 plugins:
   - serverless-offline
 
@@ -1149,6 +1304,9 @@ package:
     # Parked, not deployed (docs/PARKED_GMAIL.md)
     - '!src/functions/gmail-auth/**'
     - '!src/functions/email-transaction-parser/**'
+    # The Python CAS parser ships as its own artifact (casParser above)
+    - '!python/**'
+    - '!.build/**'
     - 'dist/**'
     - '!src/agent/**/*.ts'
     - '!src/agent/**/*.d.ts'

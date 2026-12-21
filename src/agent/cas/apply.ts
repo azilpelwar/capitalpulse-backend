@@ -1,0 +1,427 @@
+/**
+ * Write a parsed CAS into the database and rebuild the user's 'cas' holdings.
+ *
+ * Accounts:
+ *   - each demat account is keyed by DP ID + client ID;
+ *   - all mutual fund folios held in statement form (from a depository CAS's
+ *     "Mutual Fund Folios" section or a CAMS / KFintech CAS) share one key,
+ *     'mf-folios', and their latest units live in mf_folios.
+ *
+ * An older statement than the newest already imported for an account is kept
+ * as history (cas_positions) and does not change current holdings.
+ *
+ * A demat account a broker connection already covers (Kite) is never written
+ * to holdings. A new demat account whose shares mostly match the user's Kite
+ * holdings waits for the user to confirm ('pending'); others import at once.
+ * The broker is never inferred from the account number.
+ */
+import { withTransaction, type SpendingDb, type SpendingPool } from '../spending/db.js';
+import type { ParsedAccount, ParsedCas, ParsedFolioScheme } from './types.js';
+
+export const MF_FOLIOS_KEY = 'mf-folios';
+const KITE_MATCH_SHARE = 0.5;
+
+type Position = {
+  accountKey: string;
+  kind: 'EQ' | 'MF' | 'BOND';
+  isin: string | null;
+  name: string | null;
+  symbol: string | null;
+  exchange: string | null;
+  amfi: string | null;
+  folio: string | null;
+  units: number;
+  price: number | null;
+  value: number | null;
+  cost: number | null;
+};
+
+function num(v: string | null | undefined): number | null {
+  if (v == null || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+function isoOrNull(v: string | null | undefined): string | null {
+  return v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null;
+}
+
+export function accountKey(a: Pick<ParsedAccount, 'kind' | 'dpId' | 'clientId' | 'depository'>, index: number): string {
+  if (a.kind === 'mf_folios') return MF_FOLIOS_KEY;
+  const id = `${a.dpId ?? ''}${a.clientId ?? ''}`.replace(/[^A-Za-z0-9]/g, '');
+  return (id || `${a.depository ?? 'demat'}-${index}`).slice(0, 40);
+}
+
+function accountPositions(key: string, a: ParsedAccount): Position[] {
+  const out: Position[] = [];
+  for (const e of a.equities) {
+    const units = num(e.units);
+    if (units == null) continue;
+    out.push({ accountKey: key, kind: 'EQ', isin: e.isin, name: e.name, symbol: e.symbol, exchange: e.exchange, amfi: null, folio: null, units, price: num(e.price), value: num(e.value), cost: null });
+  }
+  for (const m of a.mutualFunds) {
+    const units = num(m.units);
+    if (units == null) continue;
+    out.push({ accountKey: key, kind: 'MF', isin: m.isin, name: m.name, symbol: null, exchange: null, amfi: m.amfi, folio: m.folio, units, price: num(m.nav), value: num(m.value), cost: num(m.cost) });
+  }
+  for (const b of a.bonds) {
+    const units = num(b.units);
+    if (units == null) continue;
+    out.push({ accountKey: key, kind: 'BOND', isin: b.isin, name: b.name, symbol: null, exchange: null, amfi: null, folio: null, units, price: num(b.price), value: num(b.value), cost: null });
+  }
+  return out;
+}
+
+function folioPositions(folios: ParsedFolioScheme[]): Position[] {
+  const out: Position[] = [];
+  for (const f of folios) {
+    const units = num(f.units);
+    if (units == null || !f.isin || !f.folio) continue;
+    out.push({ accountKey: MF_FOLIOS_KEY, kind: 'MF', isin: f.isin, name: f.name, symbol: null, exchange: null, amfi: f.amfi, folio: f.folio, units, price: num(f.nav), value: num(f.value), cost: num(f.cost) });
+  }
+  return out;
+}
+
+/** Share of a demat account's shares (by ISIN) that the user's Kite holdings also hold. */
+async function kiteOverlap(db: SpendingDb, userId: string, isins: string[]): Promise<number> {
+  if (isins.length === 0) return 0;
+  const r = await db.query(
+    `SELECT DISTINCT isin FROM holdings
+      WHERE user_id = $1 AND broker_source = 'kite' AND isin = ANY($2::text[])`,
+    [userId, isins],
+  );
+  return r.rows.length / new Set(isins).size;
+}
+
+type AccountRow = { coveredBy: 'cas' | 'kite' | 'pending'; lastStatementDate: string | null };
+
+async function upsertAccount(
+  db: SpendingDb,
+  userId: string,
+  key: string,
+  a: Pick<ParsedAccount, 'kind' | 'depository' | 'dpId' | 'clientId' | 'brokerName'>,
+  equityIsins: string[],
+): Promise<AccountRow> {
+  const existing = await db.query(
+    `SELECT covered_by, last_statement_date::text AS d FROM india_demat_accounts WHERE user_id = $1 AND account_key = $2`,
+    [userId, key],
+  );
+  const row = existing.rows[0] as { covered_by: AccountRow['coveredBy']; d: string | null } | undefined;
+  if (row) return { coveredBy: row.covered_by, lastStatementDate: row.d };
+
+  let coveredBy: AccountRow['coveredBy'] = 'cas';
+  let suggested: string | null = null;
+  if (a.kind === 'demat' && (await kiteOverlap(db, userId, equityIsins)) >= KITE_MATCH_SHARE) {
+    coveredBy = 'pending';
+    suggested = 'kite';
+  }
+  await db.query(
+    `INSERT INTO india_demat_accounts (user_id, account_key, kind, depository, dp_id, client_id, broker_name, covered_by, suggested)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+     ON CONFLICT (user_id, account_key) DO NOTHING`,
+    [
+      userId,
+      key,
+      a.kind,
+      a.depository,
+      a.dpId?.slice(0, 16) ?? null,
+      a.clientId?.slice(0, 16) ?? null,
+      (a.kind === 'mf_folios' ? 'Mutual fund folios' : a.brokerName)?.slice(0, 200) ?? null,
+      coveredBy,
+      suggested,
+    ],
+  );
+  return { coveredBy, lastStatementDate: null };
+}
+
+async function insertPositions(db: SpendingDb, userId: string, importId: string, asOf: string, positions: Position[]): Promise<void> {
+  for (const p of positions) {
+    await db.query(
+      `INSERT INTO cas_positions
+         (import_id, user_id, account_key, as_of, kind, isin, name, symbol, exchange, amfi_code, folio, units, price, value, cost)
+       VALUES ($1::uuid, $2, $3, $4::date, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+      [
+        importId,
+        userId,
+        p.accountKey,
+        asOf,
+        p.kind,
+        p.isin?.slice(0, 12) ?? null,
+        p.name?.slice(0, 300) ?? null,
+        p.symbol?.slice(0, 50) ?? null,
+        p.exchange?.slice(0, 10) ?? null,
+        p.amfi?.slice(0, 10) ?? null,
+        p.folio?.slice(0, 40) ?? null,
+        p.units,
+        p.price,
+        p.value,
+        p.cost,
+      ],
+    );
+  }
+}
+
+/** Newest-wins upsert of folio units; returns nothing. */
+async function upsertFolios(
+  db: SpendingDb,
+  userId: string,
+  importId: string,
+  asOf: string,
+  rows: Array<{ folio: string; isin: string; amc: string | null; scheme: string | null; amfi: string | null; units: number; nav: number | null; navDate: string | null; cost: number | null; value: number | null }>,
+): Promise<void> {
+  for (const r of rows) {
+    await db.query(
+      `INSERT INTO mf_folios (user_id, folio, isin, amc, scheme, amfi_code, units, nav, nav_date, cost, value, as_of, import_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::date, $10, $11, $12::date, $13::uuid)
+       ON CONFLICT (user_id, folio, isin) DO UPDATE
+          SET amc = COALESCE(EXCLUDED.amc, mf_folios.amc),
+              scheme = COALESCE(EXCLUDED.scheme, mf_folios.scheme),
+              amfi_code = COALESCE(EXCLUDED.amfi_code, mf_folios.amfi_code),
+              units = EXCLUDED.units,
+              nav = COALESCE(EXCLUDED.nav, mf_folios.nav),
+              nav_date = COALESCE(EXCLUDED.nav_date, mf_folios.nav_date),
+              cost = COALESCE(EXCLUDED.cost, mf_folios.cost),
+              value = EXCLUDED.value,
+              as_of = EXCLUDED.as_of,
+              import_id = EXCLUDED.import_id,
+              updated_at = now()
+        WHERE mf_folios.as_of <= EXCLUDED.as_of`,
+      [userId, r.folio.slice(0, 40), r.isin.slice(0, 12), r.amc?.slice(0, 200) ?? null, r.scheme?.slice(0, 300) ?? null, r.amfi?.slice(0, 10) ?? null, r.units, r.nav, r.navDate, r.cost, r.value, asOf, importId],
+    );
+  }
+}
+
+/** A complete folio statement: folios it no longer lists were fully redeemed. */
+async function zeroMissingFolios(db: SpendingDb, userId: string, asOf: string, present: Array<{ folio: string; isin: string }>): Promise<void> {
+  await db.query(
+    `UPDATE mf_folios SET units = 0, value = 0, as_of = $2::date, updated_at = now()
+      WHERE user_id = $1 AND as_of < $2::date AND units <> 0
+        AND (folio || '|' || isin) <> ALL($3::text[])`,
+    [userId, asOf, present.map((p) => `${p.folio}|${p.isin}`)],
+  );
+}
+
+async function insertTransactions(db: SpendingDb, userId: string, importId: string, folios: ParsedFolioScheme[]): Promise<number> {
+  let inserted = 0;
+  for (const f of folios) {
+    if (!f.isin || !f.folio) continue;
+    for (const t of f.transactions) {
+      const date = isoOrNull(t.date);
+      if (!date) continue;
+      const r = await db.query(
+        `INSERT INTO mf_transactions (user_id, folio, isin, txn_date, txn_type, description, amount, units, nav, balance, import_id)
+         VALUES ($1, $2, $3, $4::date, $5, $6, $7, $8, $9, $10, $11::uuid)
+         ON CONFLICT (user_id, folio, isin, txn_date, txn_type, COALESCE(units, 0), COALESCE(amount, 0), COALESCE(balance, 0))
+         DO NOTHING RETURNING id`,
+        [userId, f.folio.slice(0, 40), f.isin.slice(0, 12), date, t.type.slice(0, 24), t.description.slice(0, 300), num(t.amount), num(t.units), num(t.nav), num(t.balance), importId],
+      );
+      inserted += r.rows.length;
+    }
+  }
+  return inserted;
+}
+
+async function markCurrent(db: SpendingDb, userId: string, key: string, asOf: string, importId: string): Promise<void> {
+  await db.query(
+    `UPDATE india_demat_accounts
+        SET last_statement_date = $3::date, last_import_id = $4::uuid, updated_at = now()
+      WHERE user_id = $1 AND account_key = $2`,
+    [userId, key, asOf, importId],
+  );
+}
+
+async function portfolioIdFor(db: SpendingDb, userId: string): Promise<number> {
+  const p = await db.query(`SELECT id FROM portfolios WHERE user_id = $1 ORDER BY created_at ASC LIMIT 1`, [userId]);
+  const id = (p.rows[0] as { id: number } | undefined)?.id;
+  if (id != null) return id;
+  const created = await db.query(
+    `INSERT INTO portfolios (user_id, name, description) VALUES ($1, 'My Portfolio', 'Default portfolio') RETURNING id`,
+    [userId],
+  );
+  return (created.rows[0] as { id: number }).id;
+}
+
+export function holdingSymbol(p: { kind: string; isin: string | null; symbol: string | null; exchange: string | null; amfi: string | null }): string {
+  if (p.kind === 'EQ') {
+    if (p.symbol) return `${p.symbol}${(p.exchange ?? '').toUpperCase() === 'BSE' ? '.BO' : '.NS'}`.slice(0, 50);
+    return (p.isin ?? 'UNKNOWN').slice(0, 50);
+  }
+  if (p.kind === 'MF') return `MF:${p.amfi || p.isin || 'UNKNOWN'}`.slice(0, 50);
+  return `BOND:${p.isin ?? 'UNKNOWN'}`.slice(0, 50);
+}
+
+function mask(clientId: string | null): string {
+  return clientId ? ` ••${clientId.slice(-4)}` : '';
+}
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+/**
+ * Replace the user's 'cas' holdings from the newest statement of every account
+ * CAS covers. holdings allows one row per (user, symbol, source), so a share or
+ * scheme held in two accounts or folios becomes one row with the units added
+ * up; the notes say where it is held.
+ */
+export async function rebuildCasHoldings(db: SpendingDb, userId: string): Promise<number> {
+  await db.query(`DELETE FROM holdings WHERE user_id = $1 AND broker_source = 'cas'`, [userId]);
+  const accounts = await db.query(
+    `SELECT account_key, kind, last_import_id::text AS import_id, broker_name, client_id, depository
+       FROM india_demat_accounts WHERE user_id = $1 AND covered_by = 'cas' ORDER BY kind DESC, id`,
+    [userId],
+  );
+
+  type Row = { kind: string; isin: string | null; name: string | null; symbol: string | null; exchange: string | null; amfi: string | null; units: string; price: string | null; value: string | null; cost: string | null; folio: string | null };
+  type Agg = {
+    symbol: string; kind: string; isin: string | null; name: string | null; exchange: string | null;
+    units: number; value: number; cost: number | null; price: number | null;
+    accountKey: string; accountName: string; institution: string; places: Set<string>; folios: Set<string>;
+  };
+  const bySymbol = new Map<string, Agg>();
+
+  for (const a of accounts.rows as Array<{ account_key: string; kind: string; import_id: string | null; broker_name: string | null; client_id: string | null; depository: string | null }>) {
+    let rows: Row[] = [];
+    if (a.kind === 'mf_folios') {
+      const r = await db.query(
+        `SELECT 'MF' AS kind, isin, scheme AS name, NULL AS symbol, NULL AS exchange, amfi_code AS amfi,
+                units::text, nav::text AS price, value::text, cost::text, folio
+           FROM mf_folios WHERE user_id = $1 AND units > 0 ORDER BY scheme, folio`,
+        [userId],
+      );
+      rows = r.rows as Row[];
+    } else if (a.import_id) {
+      const r = await db.query(
+        `SELECT kind, isin, name, symbol, exchange, amfi_code AS amfi, units::text, price::text, value::text, cost::text, folio
+           FROM cas_positions WHERE import_id = $1::uuid AND user_id = $2 AND account_key = $3 AND units > 0 ORDER BY id`,
+        [a.import_id, userId, a.account_key],
+      );
+      rows = r.rows as Row[];
+    }
+    const accountName = a.kind === 'mf_folios' ? 'Mutual fund folios' : `${a.broker_name ?? 'Demat'}${mask(a.client_id)}`.slice(0, 255);
+    const institution = a.kind === 'mf_folios' ? 'CAS (mutual funds)' : `CAS (${a.depository ?? 'demat'})`;
+
+    for (const r of rows) {
+      const units = Number(r.units);
+      if (!(units > 0)) continue;
+      const price = r.price != null ? Number(r.price) : null;
+      const value = r.value != null ? Number(r.value) : price != null ? units * price : 0;
+      const cost = r.cost != null ? Number(r.cost) : null;
+      const symbol = holdingSymbol(r);
+      const agg = bySymbol.get(symbol);
+      if (!agg) {
+        bySymbol.set(symbol, {
+          symbol, kind: r.kind, isin: r.isin, name: r.name, exchange: r.exchange,
+          units, value, cost, price,
+          accountKey: a.account_key, accountName, institution,
+          places: new Set([accountName]), folios: new Set(r.folio ? [r.folio] : []),
+        });
+        continue;
+      }
+      agg.units += units;
+      agg.value += value;
+      // Cost is only known when every lot reports it.
+      agg.cost = agg.cost != null && cost != null ? agg.cost + cost : null;
+      agg.price = agg.price ?? price;
+      agg.places.add(accountName);
+      if (r.folio) agg.folios.add(r.folio);
+    }
+  }
+  if (bySymbol.size === 0) return 0;
+
+  const portfolioId = await portfolioIdFor(db, userId);
+  for (const h of bySymbol.values()) {
+    const price = h.price ?? (h.units > 0 ? h.value / h.units : 0);
+    const avg = h.cost != null && h.units > 0 ? h.cost / h.units : price;
+    const invested = h.cost ?? h.units * avg;
+    const several = h.places.size > 1;
+    const notes = [
+      h.folios.size ? `Folio ${[...h.folios].join(', ')}` : null,
+      several ? `Held in ${[...h.places].join('; ')}` : null,
+    ].filter(Boolean).join('. ');
+    await db.query(
+      `INSERT INTO holdings
+         (user_id, portfolio_id, symbol, company_name, shares, average_price, current_price, currency,
+          broker_source, broker_account_id, isin, exchange, product, account_name, institution_name,
+          total_invested, current_value, pnl, notes)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'INR', 'cas', $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
+      [
+        userId,
+        portfolioId,
+        h.symbol,
+        h.name?.slice(0, 255) ?? null,
+        h.units,
+        round2(avg),
+        round2(price),
+        several ? 'multiple' : h.accountKey,
+        h.isin,
+        h.kind === 'EQ' ? (h.exchange ?? 'NSE') : null,
+        h.kind,
+        several ? 'Several CAS accounts' : h.accountName,
+        h.institution,
+        round2(invested),
+        round2(h.value),
+        round2(h.value - invested),
+        notes ? notes.slice(0, 1000) : null,
+      ],
+    );
+  }
+  return bySymbol.size;
+}
+
+export type ApplyResult = { status: 'imported' | 'history'; accounts: number; positions: number; transactions: number };
+
+/** Apply one parsed statement for `userId` inside a transaction. */
+export async function applyParsedCas(pool: SpendingPool, userId: string, importId: string, cas: ParsedCas, today: string): Promise<ApplyResult> {
+  const asOf = isoOrNull(cas.periodTo) ?? today;
+  return withTransaction(pool, async (db) => {
+    const touched = new Set<string>();
+    let current = false;
+    let positions = 0;
+    let transactions = 0;
+
+    for (const [index, a] of cas.accounts.entries()) {
+      const key = accountKey(a, index);
+      const pos = accountPositions(key, a);
+      positions += pos.length;
+      const row = await upsertAccount(db, userId, key, a, a.equities.map((e) => e.isin));
+      await insertPositions(db, userId, importId, asOf, pos);
+      const isCurrent = row.lastStatementDate == null || asOf >= row.lastStatementDate;
+      if (a.kind === 'mf_folios') {
+        const rows = pos
+          .filter((p) => p.isin && p.folio)
+          .map((p) => ({ folio: p.folio as string, isin: p.isin as string, amc: null, scheme: p.name, amfi: p.amfi, units: p.units, nav: p.price, navDate: null, cost: p.cost, value: p.value }));
+        await upsertFolios(db, userId, importId, asOf, rows);
+        if (isCurrent) await zeroMissingFolios(db, userId, asOf, rows);
+      }
+      if (isCurrent) {
+        await markCurrent(db, userId, key, asOf, importId);
+        current = true;
+      }
+      touched.add(key);
+    }
+
+    if (cas.folios.length > 0) {
+      const pos = folioPositions(cas.folios);
+      positions += pos.length;
+      const row = await upsertAccount(db, userId, MF_FOLIOS_KEY, { kind: 'mf_folios', depository: null, dpId: null, clientId: null, brokerName: null }, []);
+      await insertPositions(db, userId, importId, asOf, pos);
+      const byKey = new Map(cas.folios.filter((f) => f.isin && f.folio).map((f) => [`${f.folio}|${f.isin}`, f]));
+      const rows = pos.map((p) => {
+        const f = byKey.get(`${p.folio}|${p.isin}`);
+        return { folio: p.folio as string, isin: p.isin as string, amc: f?.amc ?? null, scheme: p.name, amfi: p.amfi, units: p.units, nav: p.price, navDate: isoOrNull(f?.valuationDate), cost: p.cost, value: p.value };
+      });
+      await upsertFolios(db, userId, importId, asOf, rows);
+      transactions = await insertTransactions(db, userId, importId, cas.folios);
+      const isCurrent = row.lastStatementDate == null || asOf >= row.lastStatementDate;
+      if (isCurrent) {
+        // No zeroing here: a CAMS / KFintech CAS can be for chosen fund houses
+        // only, and a fully redeemed folio still shows with closing units 0.
+        await markCurrent(db, userId, MF_FOLIOS_KEY, asOf, importId);
+        current = true;
+      }
+      touched.add(MF_FOLIOS_KEY);
+    }
+
+    await rebuildCasHoldings(db, userId);
+    return { status: current ? 'imported' : 'history', accounts: touched.size, positions, transactions };
+  });
+}

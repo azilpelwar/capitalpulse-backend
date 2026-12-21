@@ -39,10 +39,12 @@ src/
     charts/         Server-computed chart payloads (the model never invents numbers)
     memory/         Long-term memory load + policy (refuses account numbers, health details)
     kb/             Embedding + knowledge-base ingest
+    cas/            India CAS statement import (docs/INDIA_CAS.md)
     contract.ts     Chat API contract types shared with the frontend
   functions/        Legacy JS handlers (portfolio, analytics, plaid, kite, fx, user-sync, authorizer). gmail-auth and email-transaction-parser are parked, not deployed (replaced by src/agent/spending/gmail, docs/GMAIL.md)
   database/         Connection pool, models, migrations/ (numbered, applied in order)
   shared/           Constants and shared models
+python/cas_parser/  Python Lambda that parses CAS PDFs (casparser); built by scripts/build-cas-parser.sh
 jobs/market-data/   Nightly prices + FX + benchmark backfill (separate package)
 evals/              23 chat eval cases, mock server, runner
 kb/                 Knowledge-base markdown (TFSA, RRSP, FHSA, NRE/NRO, FX, P&L…)
@@ -83,4 +85,4 @@ test/               Jest suites (agent, db, functions, tools, evals)
 
 ## More docs
 
-`docs/SECRETS.md`, `docs/ENVIRONMENT_VARIABLES.md`, `docs/DEPLOYMENT_STEPS.md`, `docs/CLERK_JWT_AUTHORIZATION.md`, `docs/PLAID_INTEGRATION.md`, `docs/SPENDING.md`, `docs/GMAIL.md`, `docs/INSTITUTIONS.md`, `docs/IPHONE_CAPTURE.md`, `docs/QUESTRADE.md`, `docs/BROKER_INTEGRATION.md`, `evals/README.md`, `infrastructure/MARKET_DATA_JOBS_RUNBOOK.md`, `src/database/migrations/README.md`.
+`docs/SECRETS.md`, `docs/ENVIRONMENT_VARIABLES.md`, `docs/DEPLOYMENT_STEPS.md`, `docs/CLERK_JWT_AUTHORIZATION.md`, `docs/PLAID_INTEGRATION.md`, `docs/SPENDING.md`, `docs/GMAIL.md`, `docs/INSTITUTIONS.md`, `docs/IPHONE_CAPTURE.md`, `docs/QUESTRADE.md`, `docs/INDIA_CAS.md`, `docs/BROKER_INTEGRATION.md`, `evals/README.md`, `infrastructure/MARKET_DATA_JOBS_RUNBOOK.md`, `src/database/migrations/README.md`.

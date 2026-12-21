@@ -60,6 +60,11 @@ export function mapHolding(input: {
   if (/^CUR:/i.test(input.symbol.trim())) {
     return { skip: true, reason: 'cash position', cash: true };
   }
+  // India CAS holdings: mutual funds are priced by the backend's daily AMFI NAV
+  // job and bonds by their statement, so there is no exchange price to fetch.
+  if (/^(MF|BOND):/i.test(input.symbol.trim())) {
+    return { skip: true, reason: 'priced from CAS / AMFI NAV', cash: true };
+  }
 
   const currency = input.currency.trim().toUpperCase();
   const market = marketForCurrency(currency);

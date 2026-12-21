@@ -1,0 +1,2 @@
+# Lambda runtime: python3.12 (x86_64). Built by scripts/build-cas-parser.sh.
+casparser==1.5.0
