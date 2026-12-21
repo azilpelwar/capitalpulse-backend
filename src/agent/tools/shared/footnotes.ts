@@ -8,6 +8,10 @@ export const FOOTNOTE_NET_WORTH_SHARE_COUNTS =
 export const FOOTNOTE_FX_UNAVAILABLE =
   'Some holdings omitted converted value: FX rate unavailable.' as const;
 
+/** Sector allocation has an Unclassified slice (no sector data for those securities yet). */
+export const FOOTNOTE_SECTOR_UNCLASSIFIED =
+  'Unclassified: no sector data yet for some holdings (new holdings get a sector after the next sector job).' as const;
+
 /** Per-currency index names for `net_worth_vs_benchmark` (M10 / page 5). */
 export const FOOTNOTE_BENCHMARK_INDEX =
   'Benchmark: SPY (S&P 500) for USD, XIU (S&P/TSX 60) for CAD, NIFTYBEES (Nifty 50) for INR.' as const;
