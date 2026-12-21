@@ -84,7 +84,7 @@ describe('statement rows', () => {
     expect(statementSpendKind('credit_card', r('PAYMENT - THANK YOU', 'credit'))).toBe('payment');
     expect(statementSpendKind('checking', r('E-TRANSFER SENT', 'debit'))).toBe('other');
     expect(statementSpendKind('checking', r('EXAMPLE MORTGAGE', 'debit'))).toBe('purchase');
-    expect(statementSpendKind('savings', r('PAYROLL', 'credit'))).toBe('other');
+    expect(statementSpendKind('savings', r('PAYROLL', 'credit'))).toBe('income');
   });
 
   it('validates rows and rejects bad input', () => {

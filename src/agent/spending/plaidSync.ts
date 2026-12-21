@@ -153,7 +153,13 @@ export async function fetchAllChanges(
   }
 }
 
-export type SpendKind = 'purchase' | 'refund' | 'payment' | 'other';
+/**
+ * How a row counts. purchase (+) and refund (−) are spend. payment = a credit
+ * card payment (card side); transfer = money moved between your own accounts
+ * (or the bank side of a card payment); income = money in that is not a
+ * transfer (shown as "Money in", never offsets spend); other = shown, not counted.
+ */
+export type SpendKind = 'purchase' | 'refund' | 'payment' | 'other' | 'transfer' | 'income';
 
 export type MappedPlaidRow = {
   externalId: string;
@@ -199,7 +205,8 @@ export function mapPlaidTransaction(
     spendKind = 'purchase';
   } else {
     // Money into a bank account is a refund only when Plaid ties it to a spend category.
-    spendKind = !isPlaidIncome(pfc) && typeof pfc?.primary === 'string' && pfc.primary ? 'refund' : 'other';
+    if (isPlaidIncome(pfc)) spendKind = 'income';
+    else spendKind = typeof pfc?.primary === 'string' && pfc.primary ? 'refund' : 'other';
   }
   if (raw === 0) spendKind = 'other';
 
@@ -207,7 +214,7 @@ export function mapPlaidTransaction(
   const description = String(txn.name || txn.merchant_name || merchant).slice(0, 500);
   let category: string;
   let categorySource: MappedPlaidRow['categorySource'];
-  if (spendKind === 'payment' || spendKind === 'other') {
+  if (spendKind !== 'purchase' && spendKind !== 'refund') {
     category = 'other';
     categorySource = null;
   } else {

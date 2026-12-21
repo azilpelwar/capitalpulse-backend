@@ -21,7 +21,8 @@ deploy of either repo.
 | `statement_profile` | Built-in CSV reader in the web app (`rbc`, `mbna`, `pcf`) or NULL. |
 | `statement_steps`, `statement_note` | "Where to download your CSV" text in the import screen. |
 | `gmail_senders` | Alert sender addresses. Non-empty = the bank shows in the Gmail bank picker. |
-| `gmail_parser` | Parser key in `src/agent/spending/gmail/parsers.ts` (`rbc_v1`, `mbna_v1`, `sbi_v1`) or NULL. |
+| `gmail_parser` | Parser key in `src/agent/spending/gmail/parsers.ts` (`rbc_v1`, `mbna_v1`, `sbi_v1`, `axis_v1`, `hdfc_v1`) or NULL. |
+| `gmail_ignore_subjects` | Subject phrases (plain text, case-insensitive, not regex) for this bank's non-transaction mail (OTP, KYC, maintenance). Matching emails skip the review list. |
 | `country`, `currency` | Alert currency / grouping. |
 | `sort_order`, `enabled` | Order on screen; `enabled = false` hides a row without deleting it. |
 
@@ -30,6 +31,7 @@ deploy of either repo.
 - A new bank or card on Plaid: insert a row with `connect_method = 'plaid-spending'`.
 - New aliases, hint, download steps, sort order, hiding a row.
 - A bank's alert sender changed or a new one appeared: update `gmail_senders`.
+- A new kind of non-transaction email from a bank (a new OTP or notice wording): add a phrase to `gmail_ignore_subjects`. Emails already in the review list are cleared on the next sync.
 - A bank with no CSV reader: leave `statement_profile` NULL. The column-mapping
   screen reads any CSV and remembers the mapping for next time.
 

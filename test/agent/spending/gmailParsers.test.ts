@@ -299,14 +299,14 @@ describe('SBI parser', () => {
       amount: 78.75,
       currency: 'INR',
       direction: 'credit',
-      kind: 'other',
+      kind: 'income',
       date: '2026-12-19',
     });
   });
 
   test('Credited INR ... -Deposit by transfer', () => {
     const r = sbi('CBSSBI ALERT', 'Your A/C XXXXX005678 Credited INR 5627.89 on 04/07/26 -Deposit by transfer from EXAMPLE SECURITIES LT. Avl Bal INR 81854.47-SBI');
-    expect(r.status === 'parsed' && r.alert).toMatchObject({ direction: 'credit', amount: 5627.89, date: '2026-07-04', kind: 'other' });
+    expect(r.status === 'parsed' && r.alert).toMatchObject({ direction: 'credit', amount: 5627.89, date: '2026-07-04', kind: 'income' });
   });
 
   test('debit to a merchant counts; a transfer does not', () => {

@@ -29,6 +29,8 @@ export type Institution = {
   gmailSenders: string[];
   /** Parser key in gmail/parsers.ts, or null (emails go to the review list). */
   gmailParser: string | null;
+  /** Subject phrases that mark non-transaction mail for this bank. */
+  gmailIgnoreSubjects: string[];
 };
 
 const CACHE_MS = 5 * 60_000;
@@ -53,6 +55,7 @@ export function mapInstitutionRow(r: Record<string, unknown>): Institution {
     statementNote: textOrNull(r.statement_note),
     gmailSenders: strings(r.gmail_senders).map((s) => s.trim().toLowerCase()).filter(Boolean),
     gmailParser: textOrNull(r.gmail_parser),
+    gmailIgnoreSubjects: strings(r.gmail_ignore_subjects).map((s) => s.trim()).filter(Boolean),
   };
 }
 
@@ -61,7 +64,8 @@ export async function loadInstitutions(db: SpendingDb, now: number = Date.now())
   if (cache && now - cache.at < CACHE_MS) return cache.rows;
   const result = await db.query(
     `SELECT id, name, group_key, connect_method, country, currency, aliases, hint, investment_fallback,
-            statement_profile, statement_steps, statement_note, gmail_senders, gmail_parser
+            statement_profile, statement_steps, statement_note, gmail_senders, gmail_parser,
+            gmail_ignore_subjects
        FROM institutions
       WHERE enabled = true
       ORDER BY sort_order, name`,

@@ -34,6 +34,8 @@ export type BankCatalogEntry = {
   parserKey: string | null;
   /** A rule-based parser exists for this bank's transaction alerts. */
   parser: boolean;
+  /** Subject phrases ignored instead of sent to review (institutions.gmail_ignore_subjects). */
+  ignoreSubjects?: readonly string[];
 };
 
 /** The banks Gmail can search, built from the institutions table. */
@@ -58,6 +60,7 @@ export class BankCatalog {
           senders: i.gmailSenders,
           parserKey: i.gmailParser,
           parser: hasParser(i.gmailParser),
+          ignoreSubjects: i.gmailIgnoreSubjects,
         })),
     );
   }

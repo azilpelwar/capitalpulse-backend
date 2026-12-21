@@ -169,7 +169,7 @@ describe('mapPlaidTransaction', () => {
     });
 
     it('pay and interest are not refunds; a categorised refund is', () => {
-      expect(mapPlaidTransaction(txn('t', -2500, pfc('INCOME', 'INCOME_WAGES')), new Map(), 'checking').spendKind).toBe('other');
+      expect(mapPlaidTransaction(txn('t', -2500, pfc('INCOME', 'INCOME_WAGES')), new Map(), 'checking').spendKind).toBe('income');
       expect(mapPlaidTransaction(txn('t', -10, { personal_finance_category: null }), new Map(), 'checking').spendKind).toBe('other');
       expect(mapPlaidTransaction(txn('t', -10), new Map(), 'checking').spendKind).toBe('refund');
     });

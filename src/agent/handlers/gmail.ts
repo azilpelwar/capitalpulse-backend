@@ -7,8 +7,11 @@
  *   POST   /gmail/connect   {code, state}               -> GmailStatus
  *   PUT    /gmail/banks     {banks, extraSenders}       -> GmailStatus
  *   POST   /gmail/sync                    -> {fetched, parsed, unmatched, backfill}
- *   GET    /gmail/review                  -> {items:[...]}  (emails no parser matched)
+ *   GET    /gmail/review                  -> {items:[...], groups:[...]}  (emails no parser matched;
+ *                                            groups = one row per sender + subject pattern)
  *   POST   /gmail/review/{id}/dismiss     -> {dismissed:true}
+ *   POST   /gmail/review/groups/ignore  {sender, subjectKey, remember} -> {updated}
+ *          remember=true saves an "ignore emails like this" rule for future mail
  *   DELETE /gmail/connection?deleteData=true|false -> {disconnected:true}
  *
  * New connections need GMAIL_OAUTH_ENABLED=true. The OAuth redirect lands on
@@ -36,7 +39,8 @@ import {
   createOAuthState,
   loadClientConfig,
 } from '../spending/gmail/oauth.js';
-import { loadConnection, syncConnection, type GmailSyncDeps } from '../spending/gmail/sync.js';
+import { subjectKey, suggestReviewAction } from '../spending/gmail/parsers.js';
+import { loadConnection, reviewRuleKey, syncConnection, type GmailSyncDeps } from '../spending/gmail/sync.js';
 import { decryptToken, encryptToken } from '../tokenCrypto.js';
 import { getAuthorizerUserId } from './auth.js';
 
@@ -71,6 +75,59 @@ const ConnectSchema = z
     state: z.string().min(20).max(200),
   })
   .strict();
+
+const IgnoreGroupSchema = z
+  .object({
+    sender: z.string().min(3).max(254),
+    subjectKey: z.string().max(200),
+    remember: z.boolean(),
+  })
+  .strict();
+
+export type ReviewGroup = {
+  sender: string;
+  subjectKey: string;
+  bankId: string | null;
+  bankName: string | null;
+  /** Newest subject in the group, as received. */
+  sample: string;
+  count: number;
+  latestAt: string | null;
+  suggestion: 'ignore' | 'check';
+};
+
+/** Pure: group review-list rows by sender + subject pattern, biggest first. */
+export function groupReview(
+  rows: ReadonlyArray<{ sender: string; subject: string; bankId: string | null; receivedAt: string | null }>,
+  bankName: (id: string) => string | null,
+): ReviewGroup[] {
+  const groups = new Map<string, ReviewGroup>();
+  for (const r of rows) {
+    const key = reviewRuleKey(r.sender, r.subject);
+    const g = groups.get(key);
+    if (g) {
+      g.count += 1;
+      if (r.receivedAt && (!g.latestAt || r.receivedAt > g.latestAt)) {
+        g.latestAt = r.receivedAt;
+        g.sample = r.subject;
+      }
+      continue;
+    }
+    groups.set(key, {
+      sender: r.sender.toLowerCase(),
+      subjectKey: subjectKey(r.subject),
+      bankId: r.bankId,
+      bankName: r.bankId ? bankName(r.bankId) : null,
+      sample: r.subject,
+      count: 1,
+      latestAt: r.receivedAt,
+      suggestion: suggestReviewAction(r.subject),
+    });
+  }
+  return [...groups.values()].sort(
+    (a, b) => b.count - a.count || (b.latestAt ?? '').localeCompare(a.latestAt ?? '') || a.sample.localeCompare(b.sample),
+  );
+}
 
 type Selection = { banks: BankId[]; extraSenders: string[] };
 
@@ -307,18 +364,57 @@ export async function handleGmail(
              FROM gmail_messages
             WHERE user_id = $1 AND status = 'unmatched'
             ORDER BY received_at DESC NULLS LAST
-            LIMIT 100`,
+            LIMIT 5000`,
           [userId],
         );
+        const items = (result.rows as Array<Record<string, unknown>>).map((r) => ({
+          id: String(r.message_id),
+          bankId: r.bank_id == null ? null : String(r.bank_id),
+          sender: String(r.sender),
+          subject: String(r.subject ?? ''),
+          receivedAt: toIsoOrNull(r.received_at),
+        }));
+        const catalog = deps.banks ?? (await loadBankCatalog(db));
         return json(CORS, 200, {
-          items: (result.rows as Array<Record<string, unknown>>).map((r) => ({
-            id: String(r.message_id),
-            bankId: r.bank_id == null ? null : String(r.bank_id),
-            sender: String(r.sender),
-            subject: String(r.subject ?? ''),
-            receivedAt: toIsoOrNull(r.received_at),
-          })),
+          total: items.length,
+          items: items.slice(0, 100),
+          groups: groupReview(items, (id) => catalog.get(id)?.name ?? null),
         });
+      }
+
+      case 'POST /gmail/review/groups/ignore': {
+        const parsed = IgnoreGroupSchema.safeParse(parseJsonBody(event));
+        const sender = parsed.success ? normalizeSender(parsed.data.sender) : null;
+        if (!parsed.success || !sender) {
+          return json(CORS, 400, errorBody(event, 'INVALID_INPUT', 'Expected {sender, subjectKey, remember}'));
+        }
+        const { subjectKey: key, remember } = parsed.data;
+        const rows = await db.query(
+          `SELECT message_id, subject FROM gmail_messages
+            WHERE user_id = $1 AND status = 'unmatched' AND sender = $2
+            LIMIT 5000`,
+          [userId, sender],
+        );
+        const ids = (rows.rows as Array<{ message_id: string; subject: string }>)
+          .filter((r) => subjectKey(String(r.subject ?? '')) === key)
+          .map((r) => String(r.message_id));
+        if (remember) {
+          await db.query(
+            `INSERT INTO gmail_review_rules (user_id, sender, subject_key, action)
+             VALUES ($1, $2, $3, 'ignore')
+             ON CONFLICT (user_id, sender, subject_key) DO NOTHING`,
+            [userId, sender, key],
+          );
+        }
+        if (ids.length === 0) return json(CORS, 200, { updated: 0 });
+        const upd = await db.query(
+          `UPDATE gmail_messages
+              SET status = $3, parser = $4, updated_at = now()
+            WHERE user_id = $1 AND message_id = ANY($2::text[]) AND status = 'unmatched'
+            RETURNING message_id`,
+          [userId, ids, remember ? 'ignored' : 'dismissed', remember ? 'user_rule' : null],
+        );
+        return json(CORS, 200, { updated: upd.rows.length });
       }
 
       case 'POST /gmail/review/{id}/dismiss': {

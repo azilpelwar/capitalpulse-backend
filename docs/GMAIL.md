@@ -14,18 +14,18 @@ Claude Doc "Gmail as a spending source: Google limits and build plan".
 | --- | --- |
 | Bank list (senders, parser key) | `institutions` table (migration 012), read by `src/agent/spending/gmail/banks.ts`. docs/INSTITUTIONS.md |
 | Email to text (MIME, HTML, entities) | `src/agent/spending/gmail/mime.ts` |
-| Rule-based parsers (`rbc_v1`, `mbna_v1`, `sbi_v1`). No LLM reads email | `src/agent/spending/gmail/parsers.ts` |
+| Rule-based parsers (`rbc_v1`, `mbna_v1`, `sbi_v1`, `axis_v1`, `hdfc_v1`). No LLM reads email | `src/agent/spending/gmail/parsers.ts` |
 | Gmail REST client (fetch, retries on 429/5xx) | `src/agent/spending/gmail/api.ts` |
 | OAuth state + PKCE, per-connection OAuth client | `src/agent/spending/gmail/oauth.ts` |
 | Sync, backfill, account rows | `src/agent/spending/gmail/sync.ts` |
-| Cross-source dedupe (plaid > statement > gmail > iPhone) | `src/agent/spending/reconcile.ts` |
+| Cross-source dedupe (plaid > statement > gmail > iPhone), payment/transfer pairing | `src/agent/spending/reconcile.ts` |
 | CSV column mapping (saved per format, masked-shape fallback) | `src/agent/spending/csvMapping.ts` |
 | iPhone capture (Apple Pay taps, bank texts) | `src/agent/spending/capture.ts`, `docs/IPHONE_CAPTURE.md` |
 | Statement import (CSV rows, PDF read by Bedrock) | `src/agent/spending/statements.ts` |
 | HTTP: `/gmail/*` | `src/agent/handlers/gmail.ts` |
 | HTTP: `/spending/accounts`, `/spending/statements/*` | `src/agent/handlers/spendingStatements.ts` |
 | Schedule (every 10 min, off by default) | `src/agent/handlers/gmailSync.ts`, `gmailSync` in `serverless.yml` |
-| Tables | migration `011_gmail_spending.sql` |
+| Tables | migrations `011_gmail_spending.sql`, `012_institutions.sql` |
 
 - **Search:** `from:(sender1 OR sender2) after:<epoch>` with
   `includeSpamTrash=true` (some alerts get filtered or trashed). Incremental
@@ -36,12 +36,39 @@ Claude Doc "Gmail as a spending source: Google limits and build plan".
   runs. It is best effort: deleted alerts are gone, which is why statements
   can be imported.
 - **Spend rules:** card purchases count, refunds offset, card payments are
-  excluded. Chequing withdrawals with no merchant (RBC "Withdrawal Warning")
-  and transfers or credits (NEFT, IMPS, self transfers) are stored as `other`
-  and not counted.
-- **Unknown layouts:** emails from a tracked sender that no parser reads land
-  in the review list (`GET /gmail/review`). HDFC, Axis and ICICI have no
-  parser yet; add one from a real (redacted) sample.
+  excluded. Each row has a `spend_kind`:
+  `purchase` / `refund` (spend), `payment` (card side of a card payment),
+  `transfer` (between your own accounts, or the bank side of a card payment),
+  `income` (money in, shown as "Money in", never offsets spend) and `other`
+  (shown, not counted: a withdrawal with no merchant, money sent to a person).
+  Indian references: UPI P2M / POS / ECOM debits are purchases; a debit paying
+  a card (BillDesk, NBSM, "credit card") is a transfer; P2A / NEFT / IMPS
+  debits are `other`; every credit starts as `income`.
+- **Pairing** (reconcile.ts, after dedupe): a card `payment` credit and a bank
+  debit of the same amount and currency within 1 day pair (RBC "Payment Made"
+  + "Withdrawal Warning"). A bank debit and an `income` credit on a different
+  own account, same amount and currency within 1 day, are both `transfer`
+  (RBC chequing to savings). An `income` credit whose reference names the user
+  (a token starting with `users.first_name`, e.g. `IMPS/P2A/.../JOHNSMI`) is a
+  transfer on its own. `paired_with` links the halves. Pairs are never counted.
+- **Money in:** `GET /spending/summary` returns `moneyIn` (this month's
+  `income` rows, primary currency, plus other currencies). The public kiosk /
+  widget feed leaves it out.
+- **Review list:** emails from a tracked sender that no parser reads. Before
+  an email lands there it is checked against the bank's ignore phrases
+  (`institutions.gmail_ignore_subjects`, plain case-insensitive text) and the
+  user's saved rules (`gmail_review_rules`). `GET /gmail/review` returns
+  `groups`: one row per sender + subject pattern (numbers replaced by `#`),
+  with a count, the newest subject and a suggestion (`ignore` for OTP / KYC /
+  maintenance-type wording, else `check`). `POST /gmail/review/groups/ignore
+  {sender, subjectKey, remember}` clears a whole group: `remember: true` saves
+  a rule so future emails like it are ignored; `false` dismisses these only.
+- **Re-reading old emails:** `PARSE_REVISION` in parsers.ts. Review-list
+  emails stored under an older revision are fetched again (newest first, up to
+  200 a run, inside the run's time budget) and parsed with the current
+  parsers. Bump it whenever a parser learns a new layout.
+- **Unknown layouts:** add a parser from a real (redacted) sample and bump
+  `PARSE_REVISION`. ICICI has no parser yet.
 - **Dedupe:** same amount, direction, currency, compatible last 4, dates
   within 3 days. The lower-priority row stays, flagged `is_duplicate`, with
   `duplicate_of` set. Spend totals and chat tools skip duplicates. Refund

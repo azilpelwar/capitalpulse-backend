@@ -49,7 +49,7 @@ d('institutions table', () => {
     await closeSpendingDb();
   });
 
-  test('seed has the Add connection list in order, with Gmail parsers for RBC, MBNA and SBI', async () => {
+  test('seed has the Add connection list in order, with Gmail parsers for RBC, MBNA, SBI, HDFC and Axis', async () => {
     const rows = await loadInstitutions(db);
     expect(rows.slice(0, 3).map((r) => r.id)).toEqual(['rbc', 'mbna', 'pcf']);
     expect(rows.find((r) => r.id === 'mbna')).toMatchObject({
@@ -62,7 +62,7 @@ d('institutions table', () => {
     expect(rows.find((r) => r.id === 'zerodha')?.method).toBe('kite');
 
     const banks = await loadBankCatalog(db);
-    expect(banks.list.filter((b) => b.parser).map((b) => b.id)).toEqual(['rbc', 'mbna', 'sbi']);
+    expect(banks.list.filter((b) => b.parser).map((b) => b.id)).toEqual(['rbc', 'mbna', 'sbi', 'hdfc', 'axis']);
   });
 
   test('GET /connections/catalog returns the list without sender addresses', async () => {

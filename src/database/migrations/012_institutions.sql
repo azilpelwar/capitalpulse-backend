@@ -18,7 +18,20 @@
 -- Idempotent: safe to run twice. Seed rows use ON CONFLICT DO NOTHING, so a
 -- re-run never overwrites edits made on the live database.
 --
+-- Also in this migration (Gmail review list, docs/GMAIL.md):
+--   bank_transactions.spend_kind  + 'transfer' and 'income'
+--   bank_transactions.paired_with  the other half of a card payment or an
+--                                 own-account transfer (both left out of spend)
+--   gmail_messages.parse_revision  emails in review from an older parser
+--                                 revision are fetched and parsed again
+--   gmail_review_rules            "ignore emails like this" per user
+--
 -- Manual rollback (dev only, after owner approval):
+--   DROP TABLE IF EXISTS gmail_review_rules;
+--   ALTER TABLE gmail_messages DROP COLUMN IF EXISTS parse_revision;
+--   ALTER TABLE bank_transactions DROP COLUMN IF EXISTS paired_with;
+--   (spend_kind: UPDATE rows with 'transfer'/'income' to 'other', then restore
+--    the 007 CHECK constraint)
 --   DROP TABLE IF EXISTS institutions;
 -- =============================================================================
 
@@ -38,6 +51,10 @@ CREATE TABLE IF NOT EXISTS institutions (
     statement_note      VARCHAR(300),
     gmail_senders       TEXT[] NOT NULL DEFAULT '{}',
     gmail_parser        VARCHAR(20),
+    -- Subject phrases (case-insensitive, plain text, not regex) that mark this
+    -- bank's non-transaction mail (OTP, KYC, maintenance...). Matching emails
+    -- are ignored instead of going to the review list. Edit with no deploy.
+    gmail_ignore_subjects TEXT[] NOT NULL DEFAULT '{}',
     sort_order          INTEGER NOT NULL DEFAULT 100,
     enabled             BOOLEAN NOT NULL DEFAULT true,
     created_at          TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -45,6 +62,7 @@ CREATE TABLE IF NOT EXISTS institutions (
 );
 
 CREATE INDEX IF NOT EXISTS idx_institutions_enabled ON institutions (enabled, group_key, sort_order);
+ALTER TABLE institutions ADD COLUMN IF NOT EXISTS gmail_ignore_subjects TEXT[] NOT NULL DEFAULT '{}';
 
 INSERT INTO institutions
     (id, name, group_key, connect_method, country, currency, aliases, hint, investment_fallback,
@@ -87,11 +105,11 @@ VALUES
     ('sbi', 'State Bank of India (SBI)', 'in-banks', 'alerts', 'IN', 'INR', ARRAY['sbi', 'state bank'], NULL, NULL, NULL, '{}', NULL,
      ARRAY['cbsalerts.sbi@alerts.sbi.bank.in', 'neftinfo.itps@alerts.sbi.bank.in'], 'sbi_v1', 200),
     ('hdfc', 'HDFC Bank', 'in-banks', 'alerts', 'IN', 'INR', '{}', NULL, NULL, NULL, '{}', NULL,
-     ARRAY['alerts@hdfcbank.bank.in', 'alerts@hdfcbank.net'], NULL, 210),
+     ARRAY['alerts@hdfcbank.bank.in', 'alerts@hdfcbank.net'], 'hdfc_v1', 210),
     ('icici', 'ICICI Bank', 'in-banks', 'alerts', 'IN', 'INR', '{}', NULL, NULL, NULL, '{}', NULL,
      ARRAY['alerts@icici.bank.in', 'alerts@icicibank.com'], NULL, 220),
     ('axis', 'Axis Bank', 'in-banks', 'alerts', 'IN', 'INR', '{}', NULL, NULL, NULL, '{}', NULL,
-     ARRAY['alerts@axis.bank.in', 'alerts@axisbank.com'], NULL, 230),
+     ARRAY['alerts@axis.bank.in', 'alerts@axisbank.com'], 'axis_v1', 230),
     ('kotak', 'Kotak Mahindra Bank', 'in-banks', 'alerts', 'IN', 'INR', ARRAY['kotak'], NULL, NULL, NULL, '{}', NULL, '{}', NULL, 240),
 
     ('wealthsimple', 'Wealthsimple', 'brokers', 'plaid-investments', 'CA', 'CAD', ARRAY['ws', 'tfsa', 'rrsp', 'fhsa'], NULL, NULL, NULL, '{}', NULL, '{}', NULL, 300),
@@ -107,3 +125,59 @@ VALUES
     ('us-broker', 'Fidelity, Schwab, Robinhood and other US brokers', 'brokers', 'plaid-investments', 'US', 'USD',
      ARRAY['fidelity', 'schwab', 'robinhood', 'vanguard', 'etrade', 'e*trade'], NULL, NULL, NULL, '{}', NULL, '{}', NULL, 400)
 ON CONFLICT (id) DO NOTHING;
+
+-- Parsers added after the first seed (no-op when the row was edited by hand).
+UPDATE institutions SET gmail_parser = 'axis_v1' WHERE id = 'axis' AND gmail_parser IS NULL;
+UPDATE institutions SET gmail_parser = 'hdfc_v1' WHERE id = 'hdfc' AND gmail_parser IS NULL;
+
+-- Non-transaction subjects seen in real Axis / HDFC / RBC inboxes. Only filled
+-- while the column is empty, so later edits on the live table are kept.
+UPDATE institutions SET gmail_ignore_subjects = ARRAY[
+    'otp', 'ckyc', 'kyc', 'scheduled maintenance', 'applicable charges', 'whatsapp',
+    'ready for apple pay', 'dispatched', 'delivered', 'query reference', 'account status',
+    'notification from axis bank', 'login', 'password', 'mpin', 'e-statement'
+] WHERE id = 'axis' AND gmail_ignore_subjects = '{}';
+UPDATE institutions SET gmail_ignore_subjects = ARRAY[
+    'account update', 'login pin', 'validate your email', 'otp', 'kyc', 'netbanking',
+    'smart statement', 'e-statement', 'password'
+] WHERE id = 'hdfc' AND gmail_ignore_subjects = '{}';
+UPDATE institutions SET gmail_ignore_subjects = ARRAY[
+    'low balance', 'balance alert', 'password', 'sign-in', 'sign in', 'profile'
+] WHERE id = 'rbc' AND gmail_ignore_subjects = '{}';
+
+-- ---------------------------------------------------------------------------
+-- spend_kind: add 'transfer' and 'income'
+-- ---------------------------------------------------------------------------
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+         WHERE conname = 'chk_bank_transactions_spend_kind'
+           AND pg_get_constraintdef(oid) LIKE '%income%'
+    ) THEN
+        ALTER TABLE bank_transactions DROP CONSTRAINT IF EXISTS chk_bank_transactions_spend_kind;
+        ALTER TABLE bank_transactions
+            ADD CONSTRAINT chk_bank_transactions_spend_kind
+            CHECK (spend_kind IS NULL OR spend_kind IN
+                   ('purchase', 'refund', 'payment', 'other', 'transfer', 'income'));
+    END IF;
+END
+$$;
+
+ALTER TABLE bank_transactions ADD COLUMN IF NOT EXISTS paired_with VARCHAR(50);
+
+-- ---------------------------------------------------------------------------
+-- gmail_messages.parse_revision, gmail_review_rules
+-- ---------------------------------------------------------------------------
+ALTER TABLE gmail_messages ADD COLUMN IF NOT EXISTS parse_revision SMALLINT NOT NULL DEFAULT 1;
+
+CREATE TABLE IF NOT EXISTS gmail_review_rules (
+    id           BIGSERIAL    PRIMARY KEY,
+    user_id      VARCHAR(255) NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    sender       VARCHAR(254) NOT NULL,
+    -- parsers.subjectKey(): lower-cased subject with numbers replaced by '#'
+    subject_key  VARCHAR(200) NOT NULL,
+    action       VARCHAR(10)  NOT NULL DEFAULT 'ignore' CHECK (action IN ('ignore')),
+    created_at   TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    UNIQUE (user_id, sender, subject_key)
+);
