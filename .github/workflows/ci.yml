@@ -88,6 +88,8 @@ jobs:
           PLAID_REDIRECT_URI: http://localhost/plaid
           SLS_TELEMETRY_DISABLED: '1'
         run: |
+          # The casParser Lambda ships as its own zip (Python, casparser).
+          yarn build:cas
           npx serverless package --stage dev
           node scripts/check-cloudwatch-alarms.js
 
