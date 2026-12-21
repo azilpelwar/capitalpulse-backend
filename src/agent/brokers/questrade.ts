@@ -11,9 +11,12 @@
  * about 7 days), so a daily schedule keeps it fresh. A refused token marks
  * the connection for reconnect.
  *
- * Read only: accounts, positions, symbols. No orders. Positions are summed
- * per symbol across accounts and replace this user's broker_source
- * 'questrade' holdings in their default portfolio.
+ * Read only: accounts, positions, balances, symbols. No orders. Positions
+ * are summed per symbol across accounts and replace this user's
+ * broker_source 'questrade' holdings in their default portfolio. Each
+ * account's cash per currency replaces its bank_accounts rows
+ * (source 'questrade', account_type 'brokerage_cash'), which the allocation
+ * API returns in its cash section.
  */
 import type { SpendingDb, SpendingPool } from '../spending/db.js';
 import { withTransaction } from '../spending/db.js';
@@ -143,6 +146,21 @@ export function aggregatePositions(
     .sort((a, b) => a.symbol.localeCompare(b.symbol));
 }
 
+export type QuestradeCash = { accountNumber: string; accountType: string; currency: string; cash: number };
+
+/** Pure: cash per account and currency from v1/accounts/:id/balances. Skips zero and bad rows. */
+export function cashBalances(accountNumber: string, accountType: string, body: unknown): QuestradeCash[] {
+  const rows = ((body as { perCurrencyBalances?: unknown[] } | null)?.perCurrencyBalances ?? []) as Array<Record<string, unknown>>;
+  const out: QuestradeCash[] = [];
+  for (const r of rows) {
+    const currency = String(r.currency ?? '').toUpperCase();
+    const cash = num(r.cash);
+    if (!/^[A-Z]{3}$/.test(currency) || cash == null || Math.abs(cash) < 0.005) continue;
+    out.push({ accountNumber, accountType, currency, cash: Math.round(cash * 100) / 100 });
+  }
+  return out;
+}
+
 type ConnRow = { id: number; refresh: string };
 
 async function lockConnection(db: SpendingDb, userId: string): Promise<ConnRow | null> {
@@ -220,9 +238,13 @@ export async function syncQuestrade(
       .map((a) => a as Record<string, unknown>)
       .filter((a) => String(a.status ?? 'Active') === 'Active' && a.number != null);
     const byAccount: Array<{ accountType: string; positions: unknown[] }> = [];
+    const cash: QuestradeCash[] = [];
     for (const a of accounts) {
-      const body = (await api.get(token, `v1/accounts/${encodeURIComponent(String(a.number))}/positions`)) as { positions?: unknown[] };
-      byAccount.push({ accountType: String(a.type ?? 'Account').slice(0, 30), positions: body.positions ?? [] });
+      const number = String(a.number);
+      const accountType = String(a.type ?? 'Account').slice(0, 30);
+      const body = (await api.get(token, `v1/accounts/${encodeURIComponent(number)}/positions`)) as { positions?: unknown[] };
+      byAccount.push({ accountType, positions: body.positions ?? [] });
+      cash.push(...cashBalances(number, accountType, await api.get(token, `v1/accounts/${encodeURIComponent(number)}/balances`)));
     }
     const ids = [...new Set(byAccount.flatMap((a) => a.positions.map((p) => Number((p as Record<string, unknown>).symbolId))))].filter(
       (n) => Number.isInteger(n) && n > 0,
@@ -242,7 +264,7 @@ export async function syncQuestrade(
       }
     }
     const holdings = aggregatePositions(byAccount, symbols);
-    await replaceHoldings(pool, userId, holdings);
+    await replaceHoldings(pool, userId, holdings, cash);
     await pool.query(
       `UPDATE broker_connections SET last_sync_at = CURRENT_TIMESTAMP, last_error_code = NULL, updated_at = CURRENT_TIMESTAMP
         WHERE user_id = $1 AND broker_type = 'questrade'`,
@@ -256,7 +278,12 @@ export async function syncQuestrade(
   }
 }
 
-async function replaceHoldings(pool: SpendingPool, userId: string, holdings: AggregatedHolding[]): Promise<void> {
+async function replaceHoldings(
+  pool: SpendingPool,
+  userId: string,
+  holdings: AggregatedHolding[],
+  cash: QuestradeCash[],
+): Promise<void> {
   await withTransaction(pool, async (db) => {
     const p = await db.query(`SELECT id FROM portfolios WHERE user_id = $1 ORDER BY created_at ASC LIMIT 1`, [userId]);
     let portfolioId = (p.rows[0] as { id: number } | undefined)?.id;
@@ -295,10 +322,27 @@ async function replaceHoldings(pool: SpendingPool, userId: string, holdings: Agg
         ],
       );
     }
+    await db.query(`DELETE FROM bank_accounts WHERE user_id = $1 AND source = 'questrade'`, [userId]);
+    for (const c of cash) {
+      await db.query(
+        `INSERT INTO bank_accounts
+           (id, user_id, bank_name, account_type, account_number_last4, currency, current_balance,
+            source, source_metadata, is_active, last_synced)
+         VALUES ($1, $2, 'Questrade', 'brokerage_cash', $3, $4, $5, 'questrade', $6::jsonb, true, CURRENT_TIMESTAMP)`,
+        [
+          `qt-${c.accountNumber}-${c.currency}`.slice(0, 50),
+          userId,
+          c.accountNumber.slice(-4),
+          c.currency,
+          c.cash,
+          JSON.stringify({ feature: 'cash', accountName: `Questrade ${c.accountType} cash` }),
+        ],
+      );
+    }
   });
 }
 
-/** Disconnect: forget tokens and remove Questrade holdings. */
+/** Disconnect: forget tokens and remove Questrade holdings and cash. */
 export async function disconnectQuestrade(pool: SpendingPool, userId: string): Promise<void> {
   await withTransaction(pool, async (db) => {
     await db.query(
@@ -309,6 +353,7 @@ export async function disconnectQuestrade(pool: SpendingPool, userId: string): P
       [userId],
     );
     await db.query(`DELETE FROM holdings WHERE user_id = $1 AND broker_source = 'questrade' AND plaid_account_id IS NULL`, [userId]);
+    await db.query(`DELETE FROM bank_accounts WHERE user_id = $1 AND source = 'questrade'`, [userId]);
   });
 }
 

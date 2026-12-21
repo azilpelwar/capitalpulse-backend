@@ -5,6 +5,7 @@
 import type { APIGatewayProxyEvent } from 'aws-lambda';
 import {
   aggregatePositions,
+  cashBalances,
   isPlausibleRefreshToken,
   QuestradeError,
   questradeHttp,
@@ -54,6 +55,24 @@ describe('questrade (pure)', () => {
     expect(isPlausibleRefreshToken(T1)).toBe(true);
     expect(isPlausibleRefreshToken('short')).toBe(false);
     expect(isPlausibleRefreshToken('has spaces in the token here')).toBe(false);
+  });
+
+  it('reads cash per currency from balances and skips zero or bad rows', () => {
+    expect(
+      cashBalances('00000001', 'RESP', {
+        perCurrencyBalances: [
+          { currency: 'CAD', cash: 54.044 },
+          { currency: 'USD', cash: 0 },
+          { currency: 'usd', cash: -3.5 },
+          { currency: 'X', cash: 9 },
+          { currency: 'CAD', cash: 'n/a' },
+        ],
+      }),
+    ).toEqual([
+      { accountNumber: '00000001', accountType: 'RESP', currency: 'CAD', cash: 54.04 },
+      { accountNumber: '00000001', accountType: 'RESP', currency: 'USD', cash: -3.5 },
+    ]);
+    expect(cashBalances('1', 'TFSA', null)).toEqual([]);
   });
 
   it('sums positions per symbol across accounts and skips options and closed rows', () => {
@@ -121,6 +140,14 @@ function fakeApi(): QuestradeApi & { valid: Set<string>; n: number } {
     },
     async get(_t: unknown, path: string) {
       if (path === 'v1/accounts') return { accounts: [{ type: 'TFSA', number: '00000001', status: 'Active' }] };
+      if (path.endsWith('/balances')) {
+        return {
+          perCurrencyBalances: [
+            { currency: 'CAD', cash: 54.04, marketValue: 120 },
+            { currency: 'USD', cash: 0, marketValue: 0 },
+          ],
+        };
+      }
       if (path.startsWith('v1/accounts/')) {
         return { positions: [{ symbol: 'XEQT.TO', symbolId: 1, openQuantity: 4, currentPrice: 30, totalCost: 100 }] };
       }
@@ -135,6 +162,7 @@ function fakeApi(): QuestradeApi & { valid: Set<string>; n: number } {
   afterAll(async () => {
     const c = await openSpendingDb();
     await c.query(`DELETE FROM holdings WHERE user_id = ANY($1::text[])`, [[SPEND_USER.A, SPEND_USER.B]]);
+    await c.query(`DELETE FROM bank_accounts WHERE user_id = ANY($1::text[]) AND source = 'questrade'`, [[SPEND_USER.A, SPEND_USER.B]]);
     await c.query(`DELETE FROM portfolios WHERE user_id = ANY($1::text[])`, [[SPEND_USER.A, SPEND_USER.B]]);
     await c.query(`DELETE FROM broker_connections WHERE user_id = ANY($1::text[])`, [[SPEND_USER.A, SPEND_USER.B]]);
     await closeSpendingDb();
@@ -159,6 +187,11 @@ function fakeApi(): QuestradeApi & { valid: Set<string>; n: number } {
     expect((await runQuestradeSchedule({ db, api, env: ON }))).toEqual({ synced: 1, failed: 0 });
     const h = await c.query(`SELECT symbol, shares::float AS shares, average_price::float AS avg, currency FROM holdings WHERE user_id = $1 AND broker_source = 'questrade'`, [user]);
     expect(h.rows).toEqual([{ symbol: 'XEQT.TO', shares: 4, avg: 25, currency: 'CAD' }]);
+    const cash = await c.query(
+      `SELECT bank_name, account_type, currency, current_balance::float AS balance FROM bank_accounts WHERE user_id = $1 AND source = 'questrade'`,
+      [user],
+    );
+    expect(cash.rows).toEqual([{ bank_name: 'Questrade', account_type: 'brokerage_cash', currency: 'CAD', balance: 54.04 }]);
 
     // Token revoked on Questrade's side -> reconnect needed.
     api.valid.clear();
@@ -174,6 +207,8 @@ function fakeApi(): QuestradeApi & { valid: Set<string>; n: number } {
     await handleQuestrade(event('DELETE', '/questrade/connection', user), { db, api, env: ON });
     const after = await c.query(`SELECT COUNT(*)::int AS n FROM holdings WHERE user_id = $1 AND broker_source = 'questrade'`, [user]);
     expect(after.rows[0].n).toBe(0);
+    const cashAfter = await c.query(`SELECT COUNT(*)::int AS n FROM bank_accounts WHERE user_id = $1 AND source = 'questrade'`, [user]);
+    expect(cashAfter.rows[0].n).toBe(0);
     const tok = await c.query(`SELECT refresh_token_encrypted FROM broker_connections WHERE user_id = $1`, [user]);
     expect(tok.rows[0].refresh_token_encrypted).toBeNull();
   });
