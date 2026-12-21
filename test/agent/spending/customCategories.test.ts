@@ -196,6 +196,40 @@ describe('spending categories handler (no DB)', () => {
     expect(overrides.rows[0]).toEqual({ n: 0 });
   });
 
+  it('database keyword rules and prefix overrides apply to new merchants with no code change', async () => {
+    await c.query(`DELETE FROM category_keyword_rules WHERE keyword LIKE 'ZZTEST%'`);
+    await c.query(
+      `INSERT INTO category_keyword_rules (user_id, keyword, category) VALUES (NULL, 'ZZTESTGYM*', 'personal'), ($1, 'ZZTESTGYM', 'home')`,
+      [SPEND_USER.A],
+    );
+    try {
+      await seedRow({ userId: SPEND_USER.A, id: 'bt_cat_k1', merchant: 'ZZTESTGYM' });
+      await seedRow({ userId: SPEND_USER.A, id: 'bt_cat_k2', merchant: 'ZZTESTGYMNASIUM WEST' });
+      await seedRow({ userId: SPEND_USER.B, id: 'bt_cat_k3', merchant: 'ZZTESTGYM' });
+      await seedRow({ userId: SPEND_USER.A, id: 'bt_cat_u1', merchant: 'UNCLE EXAMPLES TORONTO' });
+      await seedRow({ userId: SPEND_USER.A, id: 'bt_cat_u2', merchant: 'UNCLE EXAMPLES' });
+
+      for (const u of [SPEND_USER.A, SPEND_USER.B]) {
+        await handleSpendingCategories(event({ method: 'POST', path: '/spending/recategorize', userId: u }), { pool: db });
+      }
+      // A's own rule wins for A; the global rule covers B and the stem.
+      expect(await categoryOf('bt_cat_k1')).toEqual({ category: 'home', category_source: 'rule' });
+      expect(await categoryOf('bt_cat_k2')).toEqual({ category: 'personal', category_source: 'rule' });
+      expect(await categoryOf('bt_cat_k3')).toEqual({ category: 'personal', category_source: 'rule' });
+
+      // One pick on "UNCLE EXAMPLES" also covers the longer name.
+      const set = await handleMerchantCategory(
+        event({ method: 'PUT', path: '/spending/merchant-category', userId: SPEND_USER.A, body: { merchant: 'UNCLE EXAMPLES', category: 'dining' } }),
+        { pool: db },
+      );
+      expect(JSON.parse(set.body)).toEqual({ updated: 2 });
+      expect(await categoryOf('bt_cat_u1')).toEqual({ category: 'dining', category_source: 'user' });
+      expect(await categoryOf('bt_cat_u2')).toEqual({ category: 'dining', category_source: 'user' });
+    } finally {
+      await c.query(`DELETE FROM category_keyword_rules WHERE keyword LIKE 'ZZTEST%'`);
+    }
+  });
+
   it('recategorize applies new rules and learned Plaid categories, never touching user or Plaid rows', async () => {
     await seedRow({ userId: SPEND_USER.A, id: 'bt_cat_r1', merchant: 'DIL SE PATIO' });
     await seedRow({ userId: SPEND_USER.A, id: 'bt_cat_r2', merchant: 'UNCLE EXAMPLES', category: 'other', categorySource: null });

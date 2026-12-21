@@ -4,7 +4,9 @@ import {
   customCategoryKey,
   isCategoryKey,
   isCustomCategoryKey,
+  isRuleKeyword,
   isSpendingCategory,
+  lookupMerchant,
   mapPlaidCategory,
   normalizeMerchantKey,
   resolveCategory,
@@ -182,5 +184,40 @@ describe('custom category keys', () => {
     expect(cleanCategoryLabel('')).toBeNull();
     expect(cleanCategoryLabel('x'.repeat(41))).toBeNull();
     expect(cleanCategoryLabel(42)).toBeNull();
+  });
+});
+
+describe('generalizing beyond exact merchants', () => {
+  it('matches overrides and learned entries by whole-word prefix', () => {
+    const map = new Map([['UNCLE JACKS', 'dining'], ['BAR', 'travel']]);
+    expect(lookupMerchant(map, 'UNCLE JACKS')).toBe('dining');
+    expect(lookupMerchant(map, 'UNCLE JACKS TORONTO')).toBe('dining');
+    expect(lookupMerchant(map, 'UNCLE JACKSON')).toBeUndefined();
+    // Short single words only match exactly.
+    expect(lookupMerchant(map, 'BAR EXAMPLE')).toBeUndefined();
+    expect(lookupMerchant(map, '')).toBeUndefined();
+    expect(resolveCategory({ merchant: 'UNCLE JACKS #4 MISSISSAUGA', overrides: map })).toEqual({
+      category: 'dining',
+      source: 'user',
+    });
+  });
+
+  it('database keyword rules come before built-in rules and after learned', () => {
+    const keywordRules = [
+      { keyword: 'ZZQX*', category: 'c_hobbies' },
+      { keyword: 'EXAMPLE GROCER', category: 'shopping' },
+    ];
+    expect(resolveCategory({ merchant: 'ZZQXWIDGETS LTD', keywordRules })).toEqual({ category: 'c_hobbies', source: 'rule' });
+    expect(resolveCategory({ merchant: 'EXAMPLE GROCER', keywordRules })).toEqual({ category: 'shopping', source: 'rule' });
+    expect(
+      resolveCategory({ merchant: 'EXAMPLE GROCER', keywordRules, learned: new Map([['EXAMPLE GROCER', 'travel']]) }).source,
+    ).toBe('learned');
+    // Malformed rules are ignored.
+    expect(resolveCategory({ merchant: 'EXAMPLE GROCER', keywordRules: [{ keyword: 'example grocer', category: 'home' }] }).category).toBe(
+      'groceries',
+    );
+    expect(isRuleKeyword('FOOD HAL*')).toBe(true);
+    expect(isRuleKeyword('FOOD  HALL')).toBe(false);
+    expect(isRuleKeyword('*')).toBe(false);
   });
 });

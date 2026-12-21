@@ -3,7 +3,7 @@
  * driven by a pg Pool, a pg PoolClient, or a test client.
  */
 import { randomUUID } from 'node:crypto';
-import { isCategoryKey, isSpendingCategory, normalizeMerchantKey } from './categories.js';
+import { isCategoryKey, isRuleKeyword, isSpendingCategory, normalizeMerchantKey, type KeywordRule } from './categories.js';
 
 export type SpendingDb = {
   query: (queryText: string, values?: unknown[]) => Promise<{ rows: unknown[] }>;
@@ -109,12 +109,34 @@ export async function loadLearnedCategories(
 export type CategoryContext = {
   overrides: ReadonlyMap<string, string>;
   learned?: ReadonlyMap<string, string>;
+  keywordRules?: ReadonlyArray<KeywordRule>;
 };
+
+/**
+ * Keyword rules from category_keyword_rules: the user's own first, then
+ * everyone's (user_id NULL); higher priority first, then oldest. A custom key
+ * is only kept on the user's own rows.
+ */
+export async function loadKeywordRules(db: SpendingDb, userId: string): Promise<KeywordRule[]> {
+  const result = await db.query(
+    `SELECT keyword, category, user_id IS NULL AS global
+       FROM category_keyword_rules
+      WHERE user_id = $1 OR user_id IS NULL
+      ORDER BY (user_id IS NULL), priority DESC, id
+      LIMIT 2000`,
+    [userId],
+  );
+  return (result.rows as Array<{ keyword: string; category: string; global: boolean }>)
+    .filter((r) => isRuleKeyword(String(r.keyword)))
+    .filter((r) => (r.global ? isSpendingCategory(String(r.category)) : isCategoryKey(String(r.category))))
+    .map((r) => ({ keyword: String(r.keyword), category: String(r.category) }));
+}
 
 export async function loadCategoryContext(db: SpendingDb, userId: string): Promise<CategoryContext> {
   const overrides = await loadMerchantOverrides(db, userId);
   const learned = await loadLearnedCategories(db, userId);
-  return { overrides, learned };
+  const keywordRules = await loadKeywordRules(db, userId);
+  return { overrides, learned, keywordRules };
 }
 
 export type CustomCategory = { key: string; label: string };

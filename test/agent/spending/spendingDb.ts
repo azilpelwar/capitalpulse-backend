@@ -49,6 +49,7 @@ export async function cleanSpendingDb(): Promise<void> {
   await client.query(`DELETE FROM bank_accounts WHERE user_id = ANY($1::text[])`, [users]);
   await client.query(`DELETE FROM merchant_categories WHERE user_id = ANY($1::text[])`, [users]);
   await client.query(`DELETE FROM user_categories WHERE user_id = ANY($1::text[])`, [users]);
+  await client.query(`DELETE FROM category_keyword_rules WHERE user_id = ANY($1::text[])`, [users]);
   await client.query(`DELETE FROM widget_tokens WHERE user_id = ANY($1::text[])`, [users]);
   await client.query(`DELETE FROM capture_events WHERE user_id = ANY($1::text[])`, [users]);
   await client.query(`DELETE FROM capture_tokens WHERE user_id = ANY($1::text[])`, [users]);

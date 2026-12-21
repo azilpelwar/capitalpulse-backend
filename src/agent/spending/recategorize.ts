@@ -6,12 +6,21 @@
  * (category_source NULL / 'rule' / 'learned') are touched. Rows the user set
  * ('user') and rows Plaid categorized ('plaid') are never changed here.
  */
-import { resolveCategory } from './categories.js';
+import { normalizeMerchantKey, resolveCategory } from './categories.js';
 import { loadCategoryContext, withTransaction, type SpendingDb, type SpendingPool } from './db.js';
 
 const BATCH = 500;
 
-export async function recategorizeUserRows(db: SpendingDb, userId: string): Promise<number> {
+/**
+ * `merchantKeyPrefix` limits the run to rows whose normalized merchant key is
+ * that key or starts with it as whole words (used after a manual pick).
+ */
+export async function recategorizeUserRows(
+  db: SpendingDb,
+  userId: string,
+  opts: { merchantKeyPrefix?: string } = {},
+): Promise<number> {
+  const prefix = opts.merchantKeyPrefix;
   const categories = await loadCategoryContext(db, userId);
   const result = await db.query(
     `SELECT id, COALESCE(merchant_name, description, '') AS merchant, category, category_source
@@ -24,6 +33,10 @@ export async function recategorizeUserRows(db: SpendingDb, userId: string): Prom
   );
   const changes: Array<{ id: string; category: string; source: string | null }> = [];
   for (const row of result.rows as Array<{ id: string; merchant: string; category: string | null; category_source: string | null }>) {
+    if (prefix !== undefined) {
+      const key = normalizeMerchantKey(row.merchant);
+      if (key !== prefix && !key.startsWith(`${prefix} `)) continue;
+    }
     const decision = resolveCategory({ merchant: row.merchant, ...categories });
     if (decision.category !== row.category || decision.source !== row.category_source) {
       changes.push({ id: String(row.id), category: decision.category, source: decision.source });

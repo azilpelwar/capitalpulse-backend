@@ -48,12 +48,18 @@ Plaid Link (purpose 'spending')
 - **Category.** User override (`merchant_categories`) → Plaid
   `personal_finance_category` → learned (the category Plaid gave the same
   merchant on another of the user's Plaid accounts, `category_source =
-  'learned'`) → keyword rules (`CATEGORY_RULES`) → `other`. No AI: Gmail-derived
+  'learned'`) → database keyword rules (`category_keyword_rules`: the user's
+  own, then global rows with `user_id` NULL) → built-in keyword rules
+  (`CATEGORY_RULES`) → `other`. Overrides and learned entries also match any
+  longer merchant name that starts with the same words ("UNCLE JACKS" covers
+  "UNCLE JACKS TORONTO"; single words under 4 letters match exactly). To fix a
+  whole class of merchants without a deploy, insert a keyword rule (normalized
+  upper-case words, optional trailing `*` stem) and press Re-run. No AI: Gmail-derived
   merchant text only meets our own rules. Overrides are keyed by a normalized
   merchant key (`normalizeMerchantKey`). A row the user re-categorized keeps
   its category when Plaid later modifies it.
 - **Custom categories.** Users add their own (`user_categories`, migration
-  018, max 50). Keys are `c_` + a slug of the label (`c_car_parking`), never a
+  019, max 50). Keys are `c_` + a slug of the label (`c_car_parking`), never a
   built-in key. The summary lists them in `customCategories` so clients can
   label them. Deleting one drops its merchant overrides and sends its rows back
   through the automatic rules.

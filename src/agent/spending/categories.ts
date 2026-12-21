@@ -7,7 +7,7 @@
  * then 'other'. No AI is used (Ankur, Dec 21): Gmail-derived merchant text
  * stays inside our own rules.
  *
- * Users can add their own categories (user_categories, migration 018). Their
+ * Users can add their own categories (user_categories, migration 019). Their
  * keys look like 'c_coffee_runs' and never collide with a built-in key.
  *
  * Merchant text is untrusted input. It is only matched against fixed keyword
@@ -332,6 +332,46 @@ function containsWord(key: string, word: string): boolean {
   return ` ${key} `.includes(` ${word} `);
 }
 
+/** A keyword rule loaded from category_keyword_rules (checked before CATEGORY_RULES). */
+export type KeywordRule = { keyword: string; category: string };
+
+/** Well-formed rule keyword: normalized words, optional trailing `*`. */
+export function isRuleKeyword(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 100 && /^[A-Z]+( [A-Z]+)*\*?$/.test(value);
+}
+
+/** First matching database rule for a normalized key, or null. */
+function dbRuleCategory(key: string, rules: ReadonlyArray<KeywordRule> | undefined): string | null {
+  if (!key || !rules) return null;
+  for (const rule of rules) {
+    if (isRuleKeyword(rule.keyword) && isCategoryKey(rule.category) && containsWord(key, rule.keyword)) {
+      return rule.category;
+    }
+  }
+  return null;
+}
+
+/**
+ * Look up a merchant in a key -> category map: exact key first, then the
+ * longest stored key that is a whole-word prefix of it. So a pick for
+ * "UNCLE JACKS" also covers "UNCLE JACKS TORONTO" and "UNCLE JACKS MISSISSAUGA"
+ * later, with no code change. Single short words (under 4 letters) only
+ * match exactly, so "THE" or "BAR" can't swallow other merchants.
+ */
+export function lookupMerchant(map: ReadonlyMap<string, string> | undefined, key: string): string | undefined {
+  if (!map || !key) return undefined;
+  const exact = map.get(key);
+  if (exact !== undefined) return exact;
+  const words = key.split(' ');
+  for (let n = words.length - 1; n >= 1; n -= 1) {
+    const prefix = words.slice(0, n).join(' ');
+    if (n === 1 && prefix.length < 4) break;
+    const hit = map.get(prefix);
+    if (hit !== undefined) return hit;
+  }
+  return undefined;
+}
+
 /** Keyword rule category for a merchant, or null when no rule matches. */
 export function ruleCategory(merchant: string | null | undefined): SpendingCategory | null {
   const key = normalizeMerchantKey(merchant);
@@ -348,8 +388,9 @@ export function ruleCategory(merchant: string | null | undefined): SpendingCateg
 export type CategoryDecision = { category: string; source: CategorySource | null };
 
 /**
- * Resolve a category: user override, then Plaid, then learned, then rule,
- * then 'other'. `overrides` maps normalized merchant key -> category (built-in
+ * Resolve a category: user override, then Plaid, then learned, then
+ * database keyword rules, then built-in rules, then 'other'. Overrides and
+ * learned entries also match by whole-word prefix (see lookupMerchant). `overrides` maps normalized merchant key -> category (built-in
  * or custom key); `learned` maps normalized merchant key -> the category Plaid
  * gave that merchant on another of the user's accounts.
  */
@@ -358,14 +399,18 @@ export function resolveCategory(args: {
   plaid?: PlaidPersonalFinanceCategory;
   overrides?: ReadonlyMap<string, string>;
   learned?: ReadonlyMap<string, string>;
+  /** Database keyword rules, already in precedence order. */
+  keywordRules?: ReadonlyArray<KeywordRule>;
 }): CategoryDecision {
   const key = normalizeMerchantKey(args.merchant);
-  const override = key ? args.overrides?.get(key) : undefined;
+  const override = lookupMerchant(args.overrides, key);
   if (isCategoryKey(override)) return { category: override, source: 'user' };
   const fromPlaid = mapPlaidCategory(args.plaid);
   if (fromPlaid) return { category: fromPlaid, source: 'plaid' };
-  const learned = key ? args.learned?.get(key) : undefined;
+  const learned = lookupMerchant(args.learned, key);
   if (isSpendingCategory(learned) && learned !== 'other') return { category: learned, source: 'learned' };
+  const fromDb = dbRuleCategory(key, args.keywordRules);
+  if (fromDb) return { category: fromDb, source: 'rule' };
   const fromRule = ruleCategory(args.merchant);
   if (fromRule) return { category: fromRule, source: 'rule' };
   return { category: 'other', source: null };

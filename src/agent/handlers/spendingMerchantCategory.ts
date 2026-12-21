@@ -12,6 +12,7 @@ import { getAgentPool } from '../db.js';
 import { isCategoryKey, isSpendingCategory, normalizeMerchantKey } from '../spending/categories.js';
 import { withTransaction, type SpendingDb, type SpendingPool } from '../spending/db.js';
 import { corsHeaders, errorBody, INTERNAL_MESSAGE, json, parseJsonBody } from '../spending/http.js';
+import { recategorizeUserRows } from '../spending/recategorize.js';
 import { getAuthorizerUserId } from './auth.js';
 
 const CORS = corsHeaders('PUT,OPTIONS');
@@ -59,15 +60,20 @@ export async function setMerchantCategory(
     const ids = (candidates.rows as Array<{ id: string; merchant: string }>)
       .filter((r) => normalizeMerchantKey(r.merchant) === key)
       .map((r) => String(r.id));
-    if (ids.length === 0) return 0;
-    const updated = await db.query(
-      `UPDATE bank_transactions
-          SET category = $3, category_source = 'user', updated_at = CURRENT_TIMESTAMP
-        WHERE user_id = $1 AND id = ANY($2::text[])
-        RETURNING id`,
-      [userId, ids, category],
-    );
-    return updated.rows.length;
+    const updated =
+      ids.length === 0
+        ? { rows: [] }
+        : await db.query(
+            `UPDATE bank_transactions
+                SET category = $3, category_source = 'user', updated_at = CURRENT_TIMESTAMP
+              WHERE user_id = $1 AND id = ANY($2::text[])
+              RETURNING id`,
+            [userId, ids, category],
+          );
+    // Longer merchant names that start with this one ("UNCLE JACKS TORONTO")
+    // and still carry an automatic category pick the override up too.
+    const widened = await recategorizeUserRows(db, userId, { merchantKeyPrefix: key });
+    return updated.rows.length + widened;
   });
 }
 
