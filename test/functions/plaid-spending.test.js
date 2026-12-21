@@ -217,8 +217,18 @@ describe('get_institutions purpose', () => {
         if (sql.includes('FROM plaid_items')) {
           return {
             rows: [
-              { id: 1, institution_name: 'Broker A', products: null, status: 'active' },
-              { id: 2, institution_name: 'Bank B', products: ['transactions'], status: 'active' },
+              { id: 1, institution_name: 'Broker A', institution_id: 'ins_a', products: null, status: 'active' },
+              { id: 2, institution_name: 'Bank B', institution_id: 'ins_b', products: ['transactions'], status: 'active' },
+            ],
+          };
+        }
+        if (sql.includes('FROM disconnected_connections')) {
+          expect(params[0]).toBe('user_spend_a');
+          return {
+            rows: [
+              { ref: 'spending:ins_old', name: 'Old Card', purpose: 'spending', connected_at: null, disconnected_at: '2026-12-01T00:00:00Z' },
+              // Linked again since: not listed as disconnected.
+              { ref: 'investments:ins_a', name: 'Broker A', purpose: 'investments', connected_at: null, disconnected_at: '2026-11-01T00:00:00Z' },
             ],
           };
         }
@@ -253,6 +263,60 @@ describe('get_institutions purpose', () => {
     expect(body.institutions[1].accounts).toEqual([
       { account_id: 'ba_1', account_name: 'Visa', account_type: 'credit_card', mask: '4242', currency: 'CAD' },
     ]);
+    expect(body.disconnected).toEqual([
+      {
+        ref: 'spending:ins_old',
+        institution_name: 'Old Card',
+        purpose: 'spending',
+        connected_at: null,
+        disconnected_at: '2026-12-01T00:00:00Z',
+      },
+    ]);
     expect(client.release).toHaveBeenCalled();
+  });
+
+  it('still answers when the disconnected table is missing (migration 017 not applied)', async () => {
+    const client = {
+      release: jest.fn(),
+      query: jest.fn(async (sql) => {
+        if (sql.includes('FROM disconnected_connections')) throw Object.assign(new Error('relation does not exist'), { code: '42P01' });
+        return { rows: [] };
+      }),
+    };
+    mockPool.connect.mockResolvedValue(client);
+    jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const res = await handler(event({ action: 'get_institutions' }));
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body)).toMatchObject({ institutions: [], disconnected: [] });
+  });
+});
+
+describe('disconnect keeps a Disconnected marker', () => {
+  it('records name and purpose (no token) before deleting the item', async () => {
+    const calls = [];
+    const client = {
+      release: jest.fn(),
+      query: jest.fn(async (sql, params) => {
+        calls.push([sql, params]);
+        if (sql.includes('FROM plaid_items') || sql.includes('plaid_items WHERE id')) {
+          return {
+            rows: [{ id: 7, user_id: 'user_spend_a', institution_name: 'MBNA', institution_id: 'ins_mbna',
+              products: ['transactions'], access_token: 'enc', created_at: '2026-12-10T00:00:00Z' }],
+          };
+        }
+        return { rows: [] };
+      }),
+    };
+    mockPool.connect.mockResolvedValue(client);
+    mockPlaid.itemRemove.mockResolvedValue({});
+    jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const res = await handler(event({ action: 'disconnect', item_id: 7 }));
+    expect(res.statusCode).toBe(200);
+    const insertAt = calls.findIndex(([sql]) => sql.includes('INSERT INTO disconnected_connections'));
+    const deleteAt = calls.findIndex(([sql]) => sql.includes('DELETE FROM plaid_items'));
+    expect(insertAt).toBeGreaterThan(-1);
+    expect(insertAt).toBeLessThan(deleteAt);
+    expect(calls[insertAt][1]).toEqual(['user_spend_a', 'spending:ins_mbna', 'MBNA', 'spending', '2026-12-10T00:00:00Z']);
+    expect(JSON.stringify(calls[insertAt][1])).not.toContain('enc');
   });
 });

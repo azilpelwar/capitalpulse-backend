@@ -235,5 +235,16 @@ function fakeApi(messages: GmailMessage[]): FakeApi {
       { db },
     );
     expect(JSON.parse(other.body)).toEqual({ updated: 0 });
+
+    // Disconnect: the connection goes, a "Disconnected" marker stays (name and date only).
+    jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const gone = await handleGmail(gmailEvent('DELETE', '/gmail/connection', user), { db });
+    expect(gone.statusCode).toBe(200);
+    const status = JSON.parse((await handleGmail(gmailEvent('GET', '/gmail/status', user), { db })).body);
+    expect(status.connected).toBe(false);
+    expect(status.disconnected).toMatchObject({ email: 'someone@example.test' });
+    expect(typeof status.disconnected.at).toBe('string');
+    const otherStatus = JSON.parse((await handleGmail(gmailEvent('GET', '/gmail/status', SPEND_USER.B), { db })).body);
+    expect(otherStatus.disconnected).toBeNull();
   });
 });

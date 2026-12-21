@@ -60,7 +60,41 @@ export type GmailStatus = {
   backfill: { status: 'pending' | 'running' | 'done' | 'error'; processed: number };
   counts: { parsed: number; unmatched: number; ignored: number };
   catalog: { id: BankId; name: string; country: string; parser: boolean }[];
+  /** Set when Gmail was connected once and then disconnected (migration 017). */
+  disconnected: { email: string; at: string } | null;
 };
+
+/** Best effort: the table may not exist until migration 017 is applied. */
+async function loadDisconnectedGmail(db: SpendingDb, userId: string): Promise<GmailStatus['disconnected']> {
+  try {
+    const r = await db.query(
+      `SELECT name, disconnected_at FROM disconnected_connections WHERE user_id = $1 AND kind = 'gmail'`,
+      [userId],
+    );
+    const row = r.rows[0] as { name: string; disconnected_at: unknown } | undefined;
+    const at = row ? toIsoOrNull(row.disconnected_at) : null;
+    return row && at ? { email: String(row.name), at } : null;
+  } catch {
+    return null;
+  }
+}
+
+async function setDisconnectedGmail(db: SpendingDb, userId: string, email: string | null): Promise<void> {
+  try {
+    if (email) {
+      await db.query(
+        `INSERT INTO disconnected_connections (user_id, kind, ref, name)
+         VALUES ($1, 'gmail', 'gmail', $2)
+         ON CONFLICT (user_id, kind, ref) DO UPDATE SET name = EXCLUDED.name, disconnected_at = CURRENT_TIMESTAMP`,
+        [userId, email.slice(0, 255)],
+      );
+    } else {
+      await db.query(`DELETE FROM disconnected_connections WHERE user_id = $1 AND kind = 'gmail'`, [userId]);
+    }
+  } catch {
+    console.error('gmail: could not update disconnected_connections');
+  }
+}
 
 const SelectionSchema = z
   .object({
@@ -180,7 +214,9 @@ export async function loadGmailStatus(db: SpendingDb, userId: string): Promise<G
         ? 'error'
         : 'active';
   const backfillStatus = String(row?.backfill_status ?? 'pending');
+  const disconnected = connected ? null : await loadDisconnectedGmail(db, userId);
   return {
+    disconnected,
     enabled: oauthEnabled(),
     connected,
     email: connected && row ? String(row.email_address) : null,
@@ -308,6 +344,7 @@ export async function handleGmail(
             pending.extraSenders,
           ],
         );
+        await setDisconnectedGmail(db, userId, null);
         return json(CORS, 200, await loadGmailStatus(db, userId));
       }
 
@@ -437,10 +474,10 @@ export async function handleGmail(
       case 'DELETE /gmail/connection': {
         const deleteData = event.queryStringParameters?.deleteData === 'true';
         const existing = await db.query(
-          `SELECT refresh_token FROM gmail_connections WHERE user_id = $1`,
+          `SELECT refresh_token, email_address FROM gmail_connections WHERE user_id = $1`,
           [userId],
         );
-        const row = existing.rows[0] as { refresh_token: string } | undefined;
+        const row = existing.rows[0] as { refresh_token: string; email_address: string | null } | undefined;
         if (row?.refresh_token) {
           try {
             await revokeToken(fetchFn, await decryptToken(String(row.refresh_token)));
@@ -449,6 +486,8 @@ export async function handleGmail(
           }
         }
         await db.query(`DELETE FROM gmail_connections WHERE user_id = $1`, [userId]);
+        // Keep a "Disconnected" row on Connections (name and date only).
+        if (row?.email_address) await setDisconnectedGmail(db, userId, String(row.email_address));
         await db.query(`DELETE FROM gmail_oauth_states WHERE user_id = $1`, [userId]);
         await db.query(`DELETE FROM gmail_messages WHERE user_id = $1`, [userId]);
         if (deleteData) {
