@@ -54,7 +54,14 @@ describe('identity helpers', () => {
   });
 
   it('generates passwords CAMS accepts', () => {
-    for (let i = 0; i < 200; i += 1) expect(isValidCamsPassword(generateCamsPassword())).toBe(true);
+    for (let i = 0; i < 500; i += 1) {
+      const p = generateCamsPassword();
+      expect(isValidCamsPassword(p)).toBe(true);
+      // Only @ or #, never at the end; always a lowercase letter too.
+      expect(p).toMatch(/^[A-Z][a-z]{3}[@#][0-9]{2}[a-z0-9]{3}$/);
+      // Typed by hand (CAMS blocks paste): no look-alike characters.
+      expect(p).not.toMatch(/[IliOo01]/);
+    }
     expect(isValidCamsPassword('short1#')).toBe(false);
     expect(isValidCamsPassword('1Abcdefg#')).toBe(false);
     expect(isValidCamsPassword('Abcdefgh1')).toBe(false);
