@@ -770,6 +770,8 @@ functions:
             allowCredentials: false
     environment:
       FUNCTION_NAME: spending-capture-tokens
+      # iCloud link of the shared "CapitalPulse" Shortcut (docs/IPHONE_CAPTURE.md).
+      CAPTURE_SHORTCUT_URL: ${env:CAPTURE_SHORTCUT_URL, ''}
 
   # iPhone Shortcut ingest (Apple Pay taps, bank texts). INTENTIONAL, FLAGGED
   # EXCEPTION to the clerkAuthorizer rule, like spendingWidget: no authorizer,

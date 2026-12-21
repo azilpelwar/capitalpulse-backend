@@ -18,9 +18,10 @@ or Plaid do.
 POST   /spending/capture                       X-Capture-Token: <token>
        {"kind":"wallet","amount":"$12.34","merchant":"…","card":"…","date":"2026-12-20","tz":"America/Toronto"}
        {"kind":"sms","text":"…","sender":"…","date":"2026-12-20"}
-       -> 201 {status:"added", duplicate} | 200 {status:"repeat"|"unmatched"|"ignored"}
+       {"kind":"auto","amount":"…","merchant":"…","card":"…","text":"…"}   (shared Shortcut; see below)
+       -> 201 {status:"added", duplicate} | 200 {status:"repeat"|"unmatched"|"ignored"|"connected"}
 POST   /spending/capture-tokens {label}        -> {id, token, label, createdAt}  (token shown once)
-GET    /spending/capture-tokens                -> {tokens:[…]}
+GET    /spending/capture-tokens                -> {tokens:[…], shortcutUrl}
 DELETE /spending/capture-tokens/{id}           -> {revoked:true}
 GET    /spending/capture/review                -> {items:[{id, kind, text, receivedAt}]}
 POST   /spending/capture/review/{id}/dismiss   -> {dismissed:true}
@@ -48,9 +49,62 @@ unless `SPENDING_CAPTURE_ENABLED=true`.
   superseded once Plaid or a statement covers that card (see docs/GMAIL.md).
 - Nothing logs amounts, merchants or message text.
 
+## The shared "CapitalPulse" Shortcut
+
+Users don't build anything. They add one shared Shortcut from an iCloud link,
+paste their setup code when it asks, then point Wallet (and optionally
+Messages) automations at it. Apple doesn't let anyone share automations, so
+that last part stays on the user (about 6 taps each).
+
+`kind:"auto"` is what the shared Shortcut sends for every trigger:
+
+- `amount` filled -> an Apple Pay tap (same as `kind:"wallet"`).
+- only `text` filled -> a bank text (same as `kind:"sms"`).
+- neither -> a setup test (the user ran it by hand): `200 {status:"connected"}`,
+  nothing stored, the token's "last used" updates so the app shows Connected.
+
+Empty fields arrive as `""` from Shortcuts and are ignored.
+
+The link reaches the app through `CAPTURE_SHORTCUT_URL` (only
+`https://www.icloud.com/shortcuts/…` is passed on). Unset, the app shows
+the build-it-yourself steps instead.
+
+### Building it (owner, once)
+
+Easiest on a Mac (Shortcuts app); import questions can't always be added on
+iPhone.
+
+1. New shortcut named **CapitalPulse**. In its settings, allow it to receive
+   any input.
+2. **Text** action containing `PASTE-SETUP-CODE`.
+3. **Get Contents of URL**:
+   - URL: `<API base>/spending/capture` (the prod API, same as the app's).
+   - Method `POST`; header `X-Capture-Token` = the **Text** variable.
+   - Request body **JSON**: `kind` = `auto`; `amount` = Shortcut Input ->
+     Amount; `merchant` = Shortcut Input -> Merchant; `card` = Shortcut Input
+     -> Card or Pass; `text` = Shortcut Input.
+   - If the editor doesn't offer Amount / Merchant / Card or Pass on Shortcut
+     Input, build those three fields inside a Wallet automation (where they
+     show), copy the action, and paste it into the shortcut.
+4. Shortcut details -> **Setup** -> add an import question on the Text
+   action: "Paste your CapitalPulse setup code".
+5. Share -> **Copy iCloud Link**. Set `CAPTURE_SHORTCUT_URL` to it and deploy.
+
+### Checking it once (owner)
+
+1. In the app, Settings -> iPhone, get a code and add the Shortcut from the link.
+2. Run it by hand: the app should flip to Connected (status `connected`).
+   On first run iOS asks to allow the connection: **Always Allow**.
+3. Make the Wallet automation, choose the CapitalPulse shortcut, and tap to
+   pay for something small. It should show on Spending with a Phone label.
+   If nothing arrives, or a text shows under "Texts we couldn't read", the
+   automation didn't hand the purchase details to the shortcut. Fallback:
+   the app's "Build it by hand" steps (the automation posts the fields
+   itself), and tell us what showed so the shared Shortcut can be fixed.
+
 ## Owner steps
 
 1. Apply migration 011 (also needed for Gmail).
-2. Set `SPENDING_CAPTURE_ENABLED=true` and deploy.
-3. In the web app: Settings / Connections -> iPhone, create a phone token and
-   follow the Shortcut steps shown there.
+2. Build and share the Shortcut (above), set `CAPTURE_SHORTCUT_URL`.
+3. Set `SPENDING_CAPTURE_ENABLED=true` and deploy.
+4. In the web app: Settings -> iPhone, follow the steps shown there.

@@ -4,8 +4,8 @@
  * run on the CI Postgres. Synthetic data only.
  */
 import type { APIGatewayProxyEvent } from 'aws-lambda';
-import { handleCaptureTokens } from '../../../src/agent/handlers/captureTokens';
-import { handleSpendingCapture } from '../../../src/agent/handlers/spendingCapture';
+import { handleCaptureTokens, shortcutUrl } from '../../../src/agent/handlers/captureTokens';
+import { handleSpendingCapture, normalizeCaptureBody } from '../../../src/agent/handlers/spendingCapture';
 import {
   captureFingerprint,
   ingestCapture,
@@ -193,6 +193,39 @@ describe('capture handlers without a DB', () => {
     expect(String(r.headers?.['Access-Control-Allow-Headers'])).toContain('X-Capture-Token');
   });
 
+  it('reads the shared Shortcut shape: tap, text, or a setup test', () => {
+    expect(normalizeCaptureBody({ kind: 'auto', amount: '$4.50', merchant: 'Example Cafe', card: 'Visa', text: '' })).toEqual({
+      kind: 'wallet',
+      amount: '$4.50',
+      merchant: 'Example Cafe',
+      card: 'Visa',
+    });
+    expect(normalizeCaptureBody({ amount: '', merchant: '', text: 'Purchase of $5.00 at Example Shop' })).toEqual({
+      kind: 'sms',
+      text: 'Purchase of $5.00 at Example Shop',
+    });
+    expect(normalizeCaptureBody({ kind: 'auto', amount: '', text: ' ' })).toBe('ping');
+    expect(normalizeCaptureBody({})).toBe('ping');
+    expect(normalizeCaptureBody({ kind: 'wallet', amount: '1' })).toEqual({ kind: 'wallet', amount: '1' });
+    expect(normalizeCaptureBody(null)).toBeNull();
+  });
+
+  it('passes on only iCloud Shortcut links', () => {
+    expect(shortcutUrl({ CAPTURE_SHORTCUT_URL: 'https://www.icloud.com/shortcuts/abc123DEF' })).toBe(
+      'https://www.icloud.com/shortcuts/abc123DEF',
+    );
+    expect(shortcutUrl({ CAPTURE_SHORTCUT_URL: 'https://evil.example/shortcuts/abc' })).toBeNull();
+    expect(shortcutUrl({})).toBeNull();
+  });
+
+  it('a setup test with a bad token is still 401', async () => {
+    const r = await handleSpendingCapture(
+      event({ method: 'POST', path: '/spending/capture', body: { kind: 'auto' }, headers: { 'X-Capture-Token': 'short' } }),
+      { db: noDb, env: ON },
+    );
+    expect(r.statusCode).toBe(401);
+  });
+
   it('setup routes are 401 without a user and validate input', async () => {
     expect((await handleCaptureTokens(event({ method: 'GET', path: '/spending/capture-tokens' }), { db: noDb })).statusCode).toBe(401);
     const bad = await handleCaptureTokens(
@@ -232,6 +265,11 @@ describe('capture handlers without a DB', () => {
         now: () => NOW,
       });
     const tap = { kind: 'wallet', amount: '$9.50', merchant: 'Example Bakery', card: 'Example Card', date: '2026-12-20' };
+    // A manual run of the shared Shortcut is a setup test: 200, nothing stored, token marked used.
+    const ping = await post({ kind: 'auto', amount: '', text: '' });
+    expect(JSON.parse(ping.body)).toEqual({ status: 'connected' });
+    const used = await c.query(`SELECT last_used_at FROM capture_tokens WHERE id = $1`, [id]);
+    expect(used.rows[0].last_used_at).not.toBeNull();
     const first = await post(tap);
     expect(first.statusCode).toBe(201);
     expect(JSON.parse(first.body)).toEqual({ status: 'added', duplicate: false });
@@ -242,10 +280,16 @@ describe('capture handlers without a DB', () => {
     // Unreadable alerts go to the review list.
     expect(JSON.parse((await post({ kind: 'sms', text: 'Your statement is ready.' })).body)).toMatchObject({ status: 'unmatched' });
 
-    const rows = await c.query(`SELECT user_id, source, amount::float AS amount FROM bank_transactions WHERE source = 'shortcut' AND user_id = ANY($1::text[])`, [
+    // The shared Shortcut's tap shape lands as a wallet purchase.
+    expect((await post({ kind: 'auto', amount: '$3.25', merchant: 'Example Kiosk', card: '', text: '' })).statusCode).toBe(201);
+
+    const rows = await c.query(`SELECT user_id, source, amount::float AS amount FROM bank_transactions WHERE source = 'shortcut' AND user_id = ANY($1::text[]) ORDER BY amount DESC`, [
       [SPEND_USER.A, SPEND_USER.B],
     ]);
-    expect(rows.rows).toEqual([{ user_id: SPEND_USER.A, source: 'shortcut', amount: 9.5 }]);
+    expect(rows.rows).toEqual([
+      { user_id: SPEND_USER.A, source: 'shortcut', amount: 9.5 },
+      { user_id: SPEND_USER.A, source: 'shortcut', amount: 3.25 },
+    ]);
 
     // Review list is the caller's only; dismiss clears the text.
     const other = await handleCaptureTokens(event({ method: 'GET', path: '/spending/capture/review', userId: SPEND_USER.B }), { db });

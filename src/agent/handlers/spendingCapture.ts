@@ -49,6 +49,26 @@ const SmsSchema = z.object({
 });
 export const CaptureBodySchema = z.discriminatedUnion('kind', [WalletSchema, SmsSchema]);
 
+const blank = (v: unknown) => v === undefined || v === null || (typeof v === 'string' && v.trim() === '');
+
+/**
+ * The shared "CapitalPulse" Shortcut sends one shape for every trigger:
+ * `{kind:"auto", amount?, merchant?, card?, text?}` (kind may be missing).
+ * Wallet taps fill amount; Messages fill text; a manual run fills neither
+ * and is a setup test. Empty fields from Shortcuts arrive as "".
+ * Returns the body to validate, or 'ping' for a setup test.
+ */
+export function normalizeCaptureBody(raw: Record<string, unknown> | null): Record<string, unknown> | 'ping' | null {
+  if (!raw) return null;
+  if (raw.kind !== undefined && raw.kind !== 'auto') return raw;
+  const { kind: _kind, text, sender, amount, merchant, card, ...rest } = raw;
+  const keep = (o: Record<string, unknown>) =>
+    Object.fromEntries(Object.entries(o).filter(([, v]) => !blank(v)));
+  if (!blank(amount)) return keep({ ...rest, kind: 'wallet', amount, merchant, card });
+  if (!blank(text)) return keep({ ...rest, kind: 'sms', text, sender });
+  return 'ping';
+}
+
 export async function handleSpendingCapture(
   event: APIGatewayProxyEvent,
   deps: { db?: SpendingDb; now?: () => Date; env?: NodeJS.ProcessEnv } = {},
@@ -63,16 +83,15 @@ export async function handleSpendingCapture(
   const token = getHeader(event, CAPTURE_TOKEN_HEADER);
   if (!isWellFormedWidgetToken(token)) return unauthorized();
 
-  const parsed = CaptureBodySchema.safeParse(parseJsonBody(event));
-  if (!parsed.success) {
+  const normalized = normalizeCaptureBody(parseJsonBody(event));
+  const parsed = normalized === 'ping' ? null : CaptureBodySchema.safeParse(normalized);
+  if (parsed && !parsed.success) {
     return json(
       CORS,
       400,
-      errorBody(event, 'INVALID_INPUT', 'Expected {kind:"wallet", amount, merchant?, card?} or {kind:"sms", text}'),
+      errorBody(event, 'INVALID_INPUT', 'Expected {kind:"wallet", amount, merchant?, card?}, {kind:"sms", text} or {kind:"auto", amount?, text?}'),
     );
   }
-  const { tz: rawTz, currency, ...rest } = parsed.data;
-  const tz = rawTz && isValidTimeZone(rawTz) ? rawTz : DEFAULT_TIMEZONE;
 
   try {
     const db = deps.db ?? getAgentPool();
@@ -85,6 +104,10 @@ export async function handleSpendingCapture(
     );
     const row = found.rows[0] as { user_id: string } | undefined;
     if (!row) return unauthorized();
+    // Setup test (shortcut run by hand): the token works; last_used_at shows it in the app.
+    if (!parsed) return json(CORS, 200, { status: 'connected' });
+    const { tz: rawTz, currency, ...rest } = parsed.data;
+    const tz = rawTz && isValidTimeZone(rawTz) ? rawTz : DEFAULT_TIMEZONE;
     const result = await ingestCapture(db, String(row.user_id), rest as CaptureInput, {
       tz,
       defaultCurrency: currency?.toUpperCase() ?? 'CAD',
