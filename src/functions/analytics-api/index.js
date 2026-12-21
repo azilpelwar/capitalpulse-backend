@@ -77,18 +77,8 @@ async function getAllocationData(userId) {
         holdingsCount: parseInt(row.holdings_count) || 0,
         percentage: parseFloat(row.percentage) || 0
       })),
-      byBroker: brokerAllocation.map(row => ({
-        broker: row.broker,
-        value: parseFloat(row.value) || 0,
-        holdingsCount: parseInt(row.holdings_count) || 0,
-        percentage: parseFloat(row.percentage) || 0
-      })),
-      byAccountType: accountTypeAllocation.map(row => ({
-        type: row.type,
-        value: parseFloat(row.value) || 0,
-        holdingsCount: parseInt(row.holdings_count) || 0,
-        percentage: parseFloat(row.percentage) || 0
-      })),
+      byBroker: groupByCurrency(brokerAllocation, 'broker'),
+      byAccountType: groupByCurrency(accountTypeAllocation, 'type'),
       topHoldings: topHoldings.map(row => ({
         symbol: row.symbol,
         companyName: row.company_name || null,
@@ -118,6 +108,39 @@ async function getAllocationData(userId) {
     console.error('Error fetching allocation data:', error);
     throw new Error(`Failed to fetch allocation data: ${error.message}`);
   }
+}
+
+/**
+ * Group per-currency rows (one per slice and currency) into one slice each.
+ * byCurrency keeps each currency's own amount so the client converts every
+ * currency at its own rate. value and percentage are the old native sums
+ * (mixed currencies), kept for older clients only.
+ */
+function groupByCurrency(rows, key) {
+  const slices = new Map();
+  let total = 0;
+  for (const row of rows || []) {
+    const name = row[key];
+    const value = parseFloat(row.value) || 0;
+    const count = parseInt(row.holdings_count) || 0;
+    total += value;
+    const slice = slices.get(name) || { [key]: name, value: 0, holdingsCount: 0, percentage: 0, byCurrency: [] };
+    slice.value += value;
+    slice.holdingsCount += count;
+    slice.byCurrency.push({
+      currency: String(row.currency || '').toUpperCase(),
+      value,
+      holdingsCount: count
+    });
+    slices.set(name, slice);
+  }
+  return [...slices.values()]
+    .map(slice => ({
+      ...slice,
+      value: Math.round(slice.value * 100) / 100,
+      percentage: total > 0 ? Math.round((slice.value / total) * 10000) / 100 : 0
+    }))
+    .sort((a, b) => b.value - a.value);
 }
 
 /**
@@ -496,3 +519,5 @@ exports.handler = async (event) => {
   }
 };
 
+
+exports._internals = { groupByCurrency };

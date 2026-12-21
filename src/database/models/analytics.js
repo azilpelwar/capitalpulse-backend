@@ -41,20 +41,18 @@ async function getCurrencyAllocation(userId) {
  * @returns {Promise<Array>} - Array of broker allocations with percentages
  */
 async function getBrokerAllocation(userId) {
+    // One row per broker and currency: amounts in different currencies are
+    // never summed here. The API groups them into one slice per broker.
     const query = `
         SELECT 
             COALESCE(institution_name, broker_source, 'Unknown') as broker,
+            currency,
             SUM(current_value) as value,
-            COUNT(*) as holdings_count,
-            ROUND(SUM(current_value) / NULLIF((
-                SELECT SUM(current_value) 
-                FROM holdings 
-                WHERE user_id = $1 AND shares > 0
-            ), 0) * 100, 2) as percentage
+            COUNT(*) as holdings_count
         FROM holdings
         WHERE user_id = $1 AND shares > 0
-        GROUP BY COALESCE(institution_name, broker_source, 'Unknown')
-        ORDER BY value DESC
+        GROUP BY COALESCE(institution_name, broker_source, 'Unknown'), currency
+        ORDER BY broker, currency
     `;
     
     return await db.queryRows(query, [userId]);
@@ -66,21 +64,18 @@ async function getBrokerAllocation(userId) {
  * @returns {Promise<Array>} - Array of account type allocations with percentages
  */
 async function getAccountTypeAllocation(userId) {
+    // One row per account type and currency (see getBrokerAllocation).
     const query = `
         SELECT 
             COALESCE(pa.account_type, 'Manual') as type,
+            h.currency,
             SUM(h.current_value) as value,
-            COUNT(DISTINCT h.id) as holdings_count,
-            ROUND(SUM(h.current_value) / NULLIF((
-                SELECT SUM(current_value) 
-                FROM holdings 
-                WHERE user_id = $1 AND shares > 0
-            ), 0) * 100, 2) as percentage
+            COUNT(DISTINCT h.id) as holdings_count
         FROM holdings h
         LEFT JOIN plaid_accounts pa ON h.plaid_account_id = pa.id
         WHERE h.user_id = $1 AND h.shares > 0
-        GROUP BY COALESCE(pa.account_type, 'Manual')
-        ORDER BY value DESC
+        GROUP BY COALESCE(pa.account_type, 'Manual'), h.currency
+        ORDER BY type, h.currency
     `;
     
     return await db.queryRows(query, [userId]);
