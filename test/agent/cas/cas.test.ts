@@ -1,5 +1,5 @@
 import type { APIGatewayProxyEvent } from 'aws-lambda';
-import { holdingSymbol, accountKey, MF_FOLIOS_KEY } from '../../../src/agent/cas/apply';
+import { holdingSymbol, accountKey, cleanCasName, MF_FOLIOS_KEY } from '../../../src/agent/cas/apply';
 import { buildCasQuery, casSenders, CAS_SENDERS, findPdf } from '../../../src/agent/cas/gmail';
 import {
   generateCamsPassword,
@@ -9,7 +9,7 @@ import {
   passwordCandidates,
   type IndiaIdentity,
 } from '../../../src/agent/cas/identity';
-import { parseAmfiDate, parseNavFile } from '../../../src/agent/cas/nav';
+import { amcId, parseAmfiDate, parseNavFile } from '../../../src/agent/cas/nav';
 import { processCasPdf } from '../../../src/agent/cas/process';
 import type { CasParser } from '../../../src/agent/cas/parserClient';
 import type { ParsedCas } from '../../../src/agent/cas/types';
@@ -107,6 +107,24 @@ describe('holding keys and symbols', () => {
   });
 });
 
+describe('cleanCasName', () => {
+  it('drops the RTA scheme code from fund names only', () => {
+    expect(cleanCasName('MF', 'ACG1G - HDFC Flexi Cap Fund - Direct Growth')).toBe('HDFC Flexi Cap Fund - Direct Growth');
+    expect(cleanCasName('MF', 'LEAG - NIPPON INDIA LARGE CAP FUND')).toBe('NIPPON INDIA LARGE CAP FUND');
+    expect(cleanCasName('MF', 'HDFC Flexi Cap Fund - Growth')).toBe('HDFC Flexi Cap Fund - Growth');
+    expect(cleanCasName('EQ', 'ABC - XYZ')).toBe('ABC - XYZ');
+    expect(cleanCasName('MF', null)).toBeNull();
+  });
+});
+
+describe('amcId', () => {
+  it('slugs AMFI fund house names', () => {
+    expect(amcId('HDFC Mutual Fund')).toBe('hdfc-mutual-fund');
+    expect(amcId('Baroda BNP Paribas Mutual Fund')).toBe('baroda-bnp-paribas-mutual-fund');
+    expect(amcId('  quant Mutual Fund ')).toBe('quant-mutual-fund');
+  });
+});
+
 describe('AMFI NAV file', () => {
   it('parses dates and NAV lines, skipping headings and N.A.', () => {
     expect(parseAmfiDate('19-Dec-2026')).toBe('2026-12-19');
@@ -121,7 +139,10 @@ describe('AMFI NAV file', () => {
       '119553;INF209K01ZB4;-;Example Closed;N.A.;19-Dec-2026',
     ].join('\r\n');
     const navs = parseNavFile(text);
-    expect(navs.get('INF209K01YY7')).toEqual({ amfiCode: '119551', isin: 'INF209K01YY7', nav: 105.1234, date: '2026-12-19' });
+    expect(navs.get('INF209K01YY7')).toEqual({
+      amfiCode: '119551', isin: 'INF209K01YY7', nav: 105.1234, date: '2026-12-19',
+      name: 'Example Growth', amc: 'Example Mutual Fund',
+    });
     expect(navs.get('INF209K01ZA6')?.nav).toBe(12.5);
     expect(navs.has('INF209K01ZB4')).toBe(false);
     expect(navs.size).toBe(3);

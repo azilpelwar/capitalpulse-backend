@@ -147,6 +147,7 @@ describe('bhavcopy', () => {
     const infy = matchBhavcopy(nse, { isin: 'INE009A01021', symbol: 'INFY' });
     expect(infy?.ticker).toBe('INFY');
     expect(infy?.series).toBe('EQ');
+    expect(matchBhavcopy(bse, { isin: 'INE009A01021', symbol: 'INFY' })?.name).toBe('INFOSYS LTD.');
   });
 
   it('matches by ISIN, falls back to ticker, and prefers EQ then A', () => {
@@ -321,6 +322,47 @@ describe('india holiday window', () => {
     expect(stats.rowsUpserted).toBe(0);
     expect(stats.failed).toEqual([]);
     expect(finishStatus(stats, { fxOnly: false, pricesOnly: true, dryRun: false })).toBe('succeeded');
+  });
+});
+
+describe('exchange names', () => {
+  it('stores the bhavcopy instrument name for a security it prices, unless a better name is set', async () => {
+    const date = '2026-10-16';
+    const csv = [
+      'TradDt,ISIN,TckrSymb,SctySrs,FinInstrmNm,OpnPric,HghPric,LwPric,ClsPric,PrvsClsgPric,TtlTradgVol',
+      `${date},INE171A01029,FEDERALBNK,EQ,FEDERAL BANK LTD,1,2,1,10,9,100`,
+    ].join('\n');
+    const nameWrites: unknown[][] = [];
+    const pool = {
+      query: async (sql: string, params: unknown[] = []) => {
+        if (sql.includes('INSERT INTO security_prices')) {
+          return { rows: [{ inserted: true }], rowCount: 1 };
+        }
+        if (sql.includes('UPDATE securities') && sql.includes('name_source')) {
+          nameWrites.push(params);
+          return { rows: [], rowCount: 1 };
+        }
+        return { rows: [], rowCount: 0 };
+      },
+    } as unknown as DbPool;
+    const security: PricedSecurity = {
+      id: 7,
+      market: 'IN',
+      symbol: 'FEDERALBNK',
+      exchange: 'NSE',
+      isin: 'INE171A01029',
+      currency: 'INR',
+      symbolOverrides: {},
+      firstPriceDate: '2026-01-01',
+    };
+    const stats = emptyStats();
+    stats.securitiesTotal = 1;
+    await indiaWindow(pool, stats, [security], date, date, false, false, {
+      downloadNse: () => Promise.resolve(csv),
+      downloadBse: () => Promise.resolve(csv),
+      fetchYahoo: () => Promise.resolve({ currency: 'INR', exchangeTimezoneName: 'Asia/Kolkata', bars: [] }),
+    });
+    expect(nameWrites).toEqual([[7, 'FEDERAL BANK LTD']]);
   });
 });
 

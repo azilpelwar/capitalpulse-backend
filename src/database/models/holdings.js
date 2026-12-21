@@ -116,11 +116,31 @@ async function getUserHoldings(userId) {
             h.*,
             pa.account_name,
             pi.institution_name,
-            sec.logo_url
+            COALESCE(sec.logo_url, amc.logo_url) AS logo_url,
+            -- Statements name Indian shares by their depository description
+            -- ("AFTER SUB DIVISION ..."); the securities row carries the
+            -- exchange's name once the sync or classify has set it.
+            CASE WHEN sec.market = 'IN' AND sec.name_source IS NOT NULL AND sec.name IS NOT NULL
+                 THEN sec.name END AS display_name
         FROM holdings h
         LEFT JOIN plaid_accounts pa ON h.plaid_account_id = pa.id
         LEFT JOIN plaid_items pi ON pa.plaid_item_id = pi.id
         LEFT JOIN securities sec ON sec.id = h.security_id
+        -- Mutual funds show their fund house's logo (migration 018): the house
+        -- AMFI lists the scheme under, else a name_pattern match on the name.
+        LEFT JOIN mf_schemes ms ON h.product = 'MF' AND ms.isin = h.isin
+        LEFT JOIN LATERAL (
+            SELECT a.logo_url
+            FROM mf_amcs a
+            WHERE h.product = 'MF'
+              AND a.logo_url IS NOT NULL
+              AND (
+                lower(a.name) = lower(ms.amc)
+                OR (a.name_pattern IS NOT NULL AND h.company_name ~* a.name_pattern)
+              )
+            ORDER BY (lower(a.name) = lower(ms.amc)) IS TRUE DESC, a.sort_order, a.id
+            LIMIT 1
+        ) amc ON true
         WHERE h.user_id = $1 AND h.shares > 0
         ORDER BY 
             h.user_id, 

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { parseArgs } from '../src/cli.js';
 import type { DbPool, Queryable } from '../src/db.js';
 import { createLogoDevClient, type LogoDevClient, type LogoResult } from '../src/logos/logo-dev.js';
-import { logoLookups } from '../src/logos/lookup.js';
+import { logoLookups, lookupName } from '../src/logos/lookup.js';
 import { logoKey, runSecurityLogos } from '../src/logos/run.js';
 
 const ENV = {
@@ -33,6 +33,27 @@ describe('logoLookups', () => {
     expect(logoLookups({ market: 'IN', symbol: '500209', exchange: 'BSE', isin: null })).toEqual([
       { param: 'ticker', value: '500209.BO' },
     ]);
+  });
+});
+
+describe('Indian name fallback', () => {
+  it('adds a company-name lookup after ISIN and ticker', () => {
+    expect(
+      logoLookups({ market: 'IN', symbol: 'FEDERALBNK', exchange: 'NSE', isin: 'INE171A01029', name: 'Federal Bank Ltd.' }),
+    ).toEqual([
+      { param: 'isin', value: 'INE171A01029' },
+      { param: 'ticker', value: 'FEDERALBNK.NS' },
+      { param: 'name', value: 'Federal Bank' },
+    ]);
+    // Not for other markets.
+    expect(logoLookups({ market: 'US', symbol: 'AAPL', exchange: null, isin: null, name: 'Apple Inc' })).toHaveLength(1);
+  });
+
+  it('skips depository descriptions that are not company names', () => {
+    expect(lookupName('AFTER SUB DIVISION')).toBeNull();
+    expect(lookupName('FEDERAL BANK LIMITED - EQ SHARES RS 2/-')).toBeNull();
+    expect(lookupName('THE TATA POWER COMPANY LIMITED')).toBe('THE TATA POWER COMPANY');
+    expect(lookupName('')).toBeNull();
   });
 });
 
@@ -102,7 +123,7 @@ describe('cli logos', () => {
 
 type Row = Record<string, unknown>;
 
-function fakePool(candidates: Row[], callsThisMonth = 0, institutions: Row[] = []) {
+function fakePool(candidates: Row[], callsThisMonth = 0, institutions: Row[] = [], amcs: Row[] = []) {
   const updates: Array<{ sql: string; params: readonly unknown[] }> = [];
   const jobFinish: unknown[][] = [];
   const query = vi.fn(async (sql: string, params: readonly unknown[] = []) => {
@@ -122,7 +143,10 @@ function fakePool(candidates: Row[], callsThisMonth = 0, institutions: Row[] = [
     if (sql.includes('FROM institutions i')) {
       return { rows: institutions, rowCount: institutions.length };
     }
-    if (sql.includes('UPDATE securities') || sql.includes('UPDATE institutions')) {
+    if (sql.includes('FROM mf_amcs a')) {
+      return { rows: amcs, rowCount: amcs.length };
+    }
+    if (sql.includes('UPDATE securities') || sql.includes('UPDATE institutions') || sql.includes('UPDATE mf_amcs')) {
       updates.push({ sql, params });
       return { rows: [], rowCount: 1 };
     }
@@ -170,6 +194,28 @@ describe('runSecurityLogos', () => {
     expect(secCall?.[1]?.[0]).toBe(4);
   });
 
+
+  it('looks mutual fund houses up by domain and stores them on mf_amcs', async () => {
+    const { pool, updates } = fakePool([], 0, [], [{ id: 'hdfc', name: 'HDFC Mutual Fund', domain: 'hdfcfund.com', logo_url: null, logo_etag: null }]);
+    const client = fakeClient([{ kind: 'found', downloadUrl: 'https://dl/hdfc', etag: 'h1' }]);
+    const put = vi.fn(async () => undefined);
+    const { stats } = await runSecurityLogos(pool, { dryRun: false, limit: 5 }, { client, put, env: ENV });
+    expect(client.lookup.mock.calls[0]?.[0]).toEqual({ param: 'domain', value: 'hdfcfund.com' });
+    expect(stats.found).toBe(1);
+    const key = logoKey('amc-hdfc', Buffer.from('img'), 'image/png');
+    expect(updates[0]?.sql).toContain('UPDATE mf_amcs');
+    expect(updates[0]?.params).toEqual(['hdfc', `https://logos.example.com/${key}`, 'logo.dev', 'h1']);
+  });
+
+  it('looks a fund house with no known domain up by its AMFI name', async () => {
+    const { pool, updates } = fakePool([], 0, [], [
+      { id: 'new-house-mutual-fund', name: 'New House Mutual Fund', domain: null, logo_url: null, logo_etag: null },
+    ]);
+    const client = fakeClient([{ kind: 'found', downloadUrl: 'https://dl/new', etag: 'n1' }]);
+    await runSecurityLogos(pool, { dryRun: false, limit: 5 }, { client, put: vi.fn(async () => undefined), env: ENV });
+    expect(client.lookup.mock.calls[0]?.[0]).toEqual({ param: 'name', value: 'New House Mutual Fund' });
+    expect(updates[0]?.sql).toContain('UPDATE mf_amcs');
+  });
 
   it('stores a found logo under a hashed key and records misses', async () => {
     const { pool, updates, jobFinish } = fakePool([security(1), security(2)]);

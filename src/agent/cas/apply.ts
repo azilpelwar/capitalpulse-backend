@@ -250,6 +250,17 @@ export function holdingSymbol(p: { kind: string; isin: string | null; symbol: st
   return `BOND:${p.isin ?? 'UNKNOWN'}`.slice(0, 50);
 }
 
+/**
+ * Display name for a CAS position. Mutual fund names carry the RTA scheme code
+ * ("ACG1G - HDFC Flexi Cap Fund - Direct Growth"), which is dropped.
+ */
+export function cleanCasName(kind: string, name: string | null): string | null {
+  if (!name) return null;
+  const trimmed = name.trim();
+  const cleaned = kind === 'MF' ? trimmed.replace(/^[A-Z0-9]{2,10}\s+-\s+/, '') : trimmed;
+  return cleaned || null;
+}
+
 function mask(clientId: string | null): string {
   return clientId ? ` ••${clientId.slice(-4)}` : '';
 }
@@ -337,17 +348,24 @@ export async function rebuildCasHoldings(db: SpendingDb, userId: string): Promis
       h.folios.size ? `Folio ${[...h.folios].join(', ')}` : null,
       several ? `Held in ${[...h.places].join('; ')}` : null,
     ].filter(Boolean).join('. ');
+    // Keep the link to securities (logo, official name) across re-imports;
+    // otherwise it is gone until the next weekday market-data sync.
+    let securityId: number | null = null;
+    if (h.kind === 'EQ' && h.isin) {
+      const sec = await db.query(`SELECT id FROM securities WHERE isin = $1 LIMIT 1`, [h.isin]);
+      securityId = (sec.rows[0] as { id: number } | undefined)?.id ?? null;
+    }
     await db.query(
       `INSERT INTO holdings
          (user_id, portfolio_id, symbol, company_name, shares, average_price, current_price, currency,
           broker_source, broker_account_id, isin, exchange, product, account_name, institution_name,
-          total_invested, current_value, pnl, notes)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, 'INR', 'cas', $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
+          total_invested, current_value, pnl, notes, security_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'INR', 'cas', $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
       [
         userId,
         portfolioId,
         h.symbol,
-        h.name?.slice(0, 255) ?? null,
+        cleanCasName(h.kind, h.name)?.slice(0, 255) ?? null,
         h.units,
         round2(avg),
         round2(price),
@@ -361,6 +379,7 @@ export async function rebuildCasHoldings(db: SpendingDb, userId: string): Promis
         round2(h.value),
         round2(h.value - invested),
         notes ? notes.slice(0, 1000) : null,
+        securityId,
       ],
     );
   }
