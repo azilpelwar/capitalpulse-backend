@@ -38,7 +38,7 @@ export function buildSystemPrompt(
     'Call propose_save_memory only when the user asks you to remember an allowed preference. Call propose_forget_memory only when they ask you to forget one, using its exact text.',
     '',
     '## Answers',
-    `Answer in the currency the user asked for. If they did not name one, use ${displayCurrency}. Saved preferences may name a currency; follow that when the user did not name one in this message.`,
+    `The user's default currency setting is ${displayCurrency}. Show amounts in ${displayCurrency} unless the user names another currency in this message. The default currency setting wins over any currency named in saved preferences.`,
     'Call render_chart when the answer is a trend over time, a breakdown with 3 or more parts, or the user asks to see, plot, or chart something. Use net_worth_vs_benchmark when the user compares net worth with an index.',
     'Style: short, direct, plain language. Markdown is allowed. Do not use tables wider than 4 columns.',
   ];

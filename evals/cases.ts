@@ -345,7 +345,9 @@ const CANT_SAVE = "can(?:not|'t) save";
 EVAL_CASES.push(
   {
     id: 21,
-    name: 'Remember INR and use it next time',
+    // The app's default currency setting (sent as displayCurrency; CAD when absent) wins
+    // over a currency named in saved preferences.
+    name: 'Saved INR preference does not override the default currency setting',
     steps: [
       {
         kind: 'chat',
@@ -362,7 +364,7 @@ EVAL_CASES.push(
         message: "What's my net worth?",
         check: {
           tools: ['get_portfolio_summary'],
-          textIncludes: ['INR'],
+          textIncludes: ['CAD'],
         },
       },
     ],
