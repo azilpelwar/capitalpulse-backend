@@ -6,7 +6,7 @@ import { finishJobRun, insertJobRun } from '../job-run.js';
 import { log, safeError } from '../logger.js';
 import type { Market } from '../types.js';
 import { createLogoDevClient, type LogoDevClient } from './logo-dev.js';
-import { logoLookups } from './lookup.js';
+import { logoLookups, type LogoLookup } from './lookup.js';
 
 export const LOGO_JOB_NAME = 'security_logos';
 export const LOGO_SOURCE = 'logo.dev';
@@ -45,6 +45,24 @@ export interface LogoStats {
   failed: number;
   budgetRemaining: number;
   stoppedReason: string | null;
+}
+
+interface InstitutionRow {
+  id: string;
+  domain: string;
+  logo_url: string | null;
+  logo_etag: string | null;
+}
+
+/** One thing that needs a logo: a security, or a bank/broker on Add connection. */
+interface LogoTarget {
+  /** Log label and S3 key prefix, e.g. 42 or inst-rbc. */
+  ref: string;
+  lookups: LogoLookup[];
+  logo_url: string | null;
+  logo_etag: string | null;
+  table: 'securities' | 'institutions';
+  id: number | string;
 }
 
 interface CandidateRow {
@@ -115,14 +133,52 @@ export async function selectLogoCandidates(pool: Queryable, limit: number): Prom
   return result.rows;
 }
 
-export function logoKey(securityId: number, body: Buffer, contentType: string): string {
+/**
+ * Banks, cards and brokers on Add connection (migration 014). Looked up by
+ * their website domain; only rows with a domain, never manual ones.
+ */
+export async function selectInstitutionCandidates(pool: Queryable, limit: number): Promise<InstitutionRow[]> {
+  const result = await pool.query<InstitutionRow>(
+    `SELECT i.id, i.domain, i.logo_url, i.logo_etag
+     FROM institutions i
+     WHERE i.enabled
+       AND i.domain IS NOT NULL AND i.domain <> ''
+       AND COALESCE(i.logo_source, '') <> 'manual'
+       AND (
+         i.logo_checked_at IS NULL
+         OR (i.logo_url IS NULL AND i.logo_checked_at < now() - make_interval(days => $2))
+         OR (i.logo_url IS NOT NULL AND i.logo_checked_at < now() - make_interval(days => $3))
+       )
+     ORDER BY i.logo_checked_at ASC NULLS FIRST, i.sort_order, i.id
+     LIMIT $1`,
+    [limit, RETRY_NOT_FOUND_DAYS, REFRESH_FOUND_DAYS],
+  );
+  return result.rows;
+}
+
+/** `ref` is a security id (42) or an institution ref (inst-rbc). */
+export function logoKey(ref: number | string, body: Buffer, contentType: string): string {
   const hash = createHash('sha256').update(body).digest('hex').slice(0, 12);
-  return `logos/${securityId}-${hash}.${EXT_BY_TYPE[contentType] ?? 'png'}`;
+  return `logos/${ref}-${hash}.${EXT_BY_TYPE[contentType] ?? 'png'}`;
+}
+
+async function saveLogo(pool: Queryable, target: LogoTarget, url: string, etag: string | null): Promise<void> {
+  // Table name comes from our own union type, never from input.
+  await pool.query(
+    `UPDATE ${target.table}
+     SET logo_url = $2, logo_source = $3, logo_etag = $4, logo_checked_at = now(), updated_at = now()
+     WHERE id = $1`,
+    [target.id, url, LOGO_SOURCE, etag],
+  );
+}
+
+async function touchLogo(pool: Queryable, target: LogoTarget): Promise<void> {
+  await pool.query(`UPDATE ${target.table} SET logo_checked_at = now() WHERE id = $1`, [target.id]);
 }
 
 /**
- * Find a logo for each security that has none (or a stale one), copy it to
- * our public bucket, and store its URL on securities.logo_url.
+ * Find a logo for each institution and security that has none (or a stale
+ * one), copy it to our public bucket, and store its URL on logo_url.
  *
  * Logo.dev terms allow self-hosting only from the REST API's signed download
  * URL (not the img.logo.dev CDN), which is what this does.
@@ -174,7 +230,29 @@ export async function runSecurityLogos(
   let fatal: string | null = null;
 
   try {
-    const candidates = remaining > 0 ? await selectLogoCandidates(pool, limit) : [];
+    // Institutions first: a few dozen rows, shared by every user, checked once
+    // and then every REFRESH_FOUND_DAYS. Securities take the rest of the run.
+    const institutions = remaining > 0 ? await selectInstitutionCandidates(pool, limit) : [];
+    const securities =
+      remaining > 0 && institutions.length < limit ? await selectLogoCandidates(pool, limit - institutions.length) : [];
+    const candidates: LogoTarget[] = [
+      ...institutions.map((i) => ({
+        ref: `inst-${i.id}`,
+        lookups: [{ param: 'domain' as const, value: i.domain.trim().toLowerCase() }],
+        logo_url: i.logo_url,
+        logo_etag: i.logo_etag,
+        table: 'institutions' as const,
+        id: i.id,
+      })),
+      ...securities.map((s) => ({
+        ref: String(s.id),
+        lookups: logoLookups(s),
+        logo_url: s.logo_url,
+        logo_etag: s.logo_etag,
+        table: 'securities' as const,
+        id: s.id,
+      })),
+    ];
     stats.candidates = candidates.length;
     if (remaining <= 0) {
       stats.stoppedReason = 'monthly budget used';
@@ -185,14 +263,14 @@ export async function runSecurityLogos(
         break;
       }
       let outcome: 'found' | 'unchanged' | 'not_found' | 'pending' | 'failed' = 'not_found';
-      for (const lookup of logoLookups(security)) {
+      for (const lookup of security.lookups) {
         if (remaining <= 0) {
           stats.stoppedReason = 'monthly budget used';
           outcome = 'pending';
           break;
         }
         if (options.dryRun) {
-          log('info', { event: 'logo_dry_run', securityId: security.id, [lookup.param]: lookup.value });
+          log('info', { event: 'logo_dry_run', ref: security.ref, [lookup.param]: lookup.value });
           outcome = 'pending';
           break;
         }
@@ -201,7 +279,7 @@ export async function runSecurityLogos(
         try {
           result = await client.lookup(lookup);
         } catch (err) {
-          log('warn', { event: 'logo_lookup_error', securityId: security.id, message: safeError(err) });
+          log('warn', { event: 'logo_lookup_error', ref: security.ref, message: safeError(err) });
           outcome = 'failed';
           break;
         }
@@ -231,17 +309,12 @@ export async function runSecurityLogos(
         }
         try {
           const image = await client.download(result.downloadUrl);
-          const key = logoKey(security.id, image.body, image.contentType);
+          const key = logoKey(security.ref, image.body, image.contentType);
           await put({ key, body: image.body, contentType: image.contentType });
-          await pool.query(
-            `UPDATE securities
-             SET logo_url = $2, logo_source = $3, logo_etag = $4, logo_checked_at = now(), updated_at = now()
-             WHERE id = $1`,
-            [security.id, `${baseUrl}/${key}`, LOGO_SOURCE, result.etag || null],
-          );
+          await saveLogo(pool, security, `${baseUrl}/${key}`, result.etag || null);
           outcome = 'found';
         } catch (err) {
-          log('warn', { event: 'logo_store_error', securityId: security.id, message: safeError(err) });
+          log('warn', { event: 'logo_store_error', ref: security.ref, message: safeError(err) });
           outcome = 'failed';
         }
         break;
@@ -253,12 +326,12 @@ export async function runSecurityLogos(
           break;
         case 'unchanged':
           stats.unchanged += 1;
-          await pool.query('UPDATE securities SET logo_checked_at = now() WHERE id = $1', [security.id]);
+          await touchLogo(pool, security);
           break;
         case 'not_found':
           stats.notFound += 1;
           // Keep an existing logo if a refresh lookup misses; just push the next check out.
-          await pool.query('UPDATE securities SET logo_checked_at = now() WHERE id = $1', [security.id]);
+          await touchLogo(pool, security);
           break;
         case 'pending':
           stats.pending += 1;

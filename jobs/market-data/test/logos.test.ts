@@ -102,7 +102,7 @@ describe('cli logos', () => {
 
 type Row = Record<string, unknown>;
 
-function fakePool(candidates: Row[], callsThisMonth = 0) {
+function fakePool(candidates: Row[], callsThisMonth = 0, institutions: Row[] = []) {
   const updates: Array<{ sql: string; params: readonly unknown[] }> = [];
   const jobFinish: unknown[][] = [];
   const query = vi.fn(async (sql: string, params: readonly unknown[] = []) => {
@@ -119,7 +119,10 @@ function fakePool(candidates: Row[], callsThisMonth = 0) {
     if (sql.includes('FROM securities s')) {
       return { rows: candidates, rowCount: candidates.length };
     }
-    if (sql.includes('UPDATE securities')) {
+    if (sql.includes('FROM institutions i')) {
+      return { rows: institutions, rowCount: institutions.length };
+    }
+    if (sql.includes('UPDATE securities') || sql.includes('UPDATE institutions')) {
       updates.push({ sql, params });
       return { rows: [], rowCount: 1 };
     }
@@ -142,6 +145,32 @@ function fakeClient(results: LogoResult[]): LogoDevClient & { lookup: ReturnType
 }
 
 describe('runSecurityLogos', () => {
+  it('looks institutions up by domain first and stores them on institutions', async () => {
+    const { pool, updates, query } = fakePool(
+      [security(1)],
+      0,
+      [{ id: 'rbc', domain: ' RBC.com ', logo_url: null, logo_etag: null }],
+    );
+    const client = fakeClient([
+      { kind: 'found', downloadUrl: 'https://dl/rbc', etag: 'r1' },
+      { kind: 'not_found' },
+    ]);
+    const put = vi.fn(async () => undefined);
+    const { stats } = await runSecurityLogos(pool, { dryRun: false, limit: 5 }, { client, put, env: ENV });
+
+    expect(client.lookup.mock.calls[0]?.[0]).toEqual({ param: 'domain', value: 'rbc.com' });
+    expect(stats).toMatchObject({ candidates: 2, found: 1, notFound: 1 });
+    const key = logoKey('inst-rbc', Buffer.from('img'), 'image/png');
+    expect(key).toMatch(/^logos\/inst-rbc-[0-9a-f]{12}\.png$/);
+    expect(updates[0]?.sql).toContain('UPDATE institutions');
+    expect(updates[0]?.params).toEqual(['rbc', `https://logos.example.com/${key}`, 'logo.dev', 'r1']);
+    expect(updates[1]?.sql).toContain('UPDATE securities');
+    // Securities get what is left of the per-run limit.
+    const secCall = query.mock.calls.find(([sql]) => String(sql).includes('FROM securities s'));
+    expect(secCall?.[1]?.[0]).toBe(4);
+  });
+
+
   it('stores a found logo under a hashed key and records misses', async () => {
     const { pool, updates, jobFinish } = fakePool([security(1), security(2)]);
     const client = fakeClient([

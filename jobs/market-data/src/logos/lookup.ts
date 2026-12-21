@@ -1,7 +1,7 @@
 import type { Market } from '../types.js';
 
 /** One Logo.dev lookup: exactly one identifier per request. */
-export type LogoLookup = { param: 'ticker' | 'isin'; value: string };
+export type LogoLookup = { param: 'ticker' | 'isin' | 'domain'; value: string };
 
 export interface LogoSecurity {
   market: Market;

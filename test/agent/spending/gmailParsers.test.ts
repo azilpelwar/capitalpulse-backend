@@ -165,6 +165,15 @@ describe('banks', () => {
     expect(JSON.stringify(out)).not.toContain('@');
     expect(out.find((i) => i.id === 'td')).toMatchObject({ gmail: false, gmailParser: false });
   });
+
+  test('logo url: https only, else null', () => {
+    expect(inst({ id: 'a', logo_url: 'https://logos.example.com/logos/inst-a-1.png' }).logoUrl).toBe(
+      'https://logos.example.com/logos/inst-a-1.png',
+    );
+    expect(inst({ id: 'b', logo_url: 'http://x/y.png' }).logoUrl).toBeNull();
+    expect(inst({ id: 'c' }).logoUrl).toBeNull();
+    expect(publicCatalog([inst({ id: 'd', logo_url: 'https://l/x.png' })])[0]).toMatchObject({ logoUrl: 'https://l/x.png' });
+  });
 });
 
 describe('value parsing', () => {
