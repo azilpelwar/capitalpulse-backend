@@ -3,9 +3,14 @@ import {
   MAX_DOWNLOAD_BYTES,
 } from './tmx-source.js';
 
-/** Shared User-Agent for exchange downloads (Nasdaq requires a browser-like UA). */
+/**
+ * Shared User-Agent for exchange downloads. api.nasdaq.com and niftyindices.com
+ * hold the connection open (no response, 60 s timeout) for bot-style agents;
+ * on 2026-12-21 both timed out from AWS with the old "compatible; …" UA while
+ * TSX answered. Use a full desktop browser UA.
+ */
 export const SECTOR_FETCH_USER_AGENT =
-  'Mozilla/5.0 (compatible; CapitalPulseSectorFetch/1.0; +https://github.com/azilpelwar/portfolio-ai-backend)';
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 export type FetchTextFn = (url: string) => Promise<string>;
 export type FetchBytesFn = (url: string) => Promise<Buffer>;
