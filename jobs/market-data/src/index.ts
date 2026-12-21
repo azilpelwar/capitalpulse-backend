@@ -4,6 +4,7 @@ import { createPool } from './db.js';
 import { log, safeError } from './logger.js';
 import { runSecurityLogos } from './logos/run.js';
 import { run } from './run.js';
+import { ensureSectorSnapshots } from './sectors/ensure-snapshots.js';
 import { runFetchSources } from './sectors/fetch-sources.js';
 import { runSectorClassify } from './sectors/sector-classify.js';
 import { runPortfolioSnapshot } from './snapshot/run.js';
@@ -32,6 +33,9 @@ async function main(): Promise<number> {
       if (parsed.command === 'fetch-sources') {
         const { code } = await runFetchSources(pool, parsed.options);
         return code;
+      }
+      if (!parsed.options.dryRun) {
+        await ensureSectorSnapshots(pool);
       }
       const { code } = await runSectorClassify(pool, parsed.options);
       return code;

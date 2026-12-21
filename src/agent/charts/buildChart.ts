@@ -21,6 +21,7 @@ import {
   FOOTNOTE_BENCHMARK_INDEX,
   FOOTNOTE_FX_UNAVAILABLE,
   FOOTNOTE_NET_WORTH_SHARE_COUNTS,
+  FOOTNOTE_SECTOR_UNCLASSIFIED,
   footnoteBenchmarkHistoryStarts,
   NET_WORTH_SHARE_COUNT_CUTOFF,
   roundDisplay,
@@ -970,6 +971,12 @@ async function buildAllocationChart(
   const missingPrice = await missingPriceFootnote(db, ctx.userId);
   if (missingPrice) {
     footnotes.push(missingPrice);
+  }
+  if (
+    groupBy === 'sector' &&
+    DISPLAY_CURRENCIES.some((c) => series[c]!.some((p) => p.x === 'Unclassified'))
+  ) {
+    footnotes.push(FOOTNOTE_SECTOR_UNCLASSIFIED);
   }
 
   const defaultCurrency = resolveDisplayCurrency(undefined, ctx);

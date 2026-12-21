@@ -28,6 +28,7 @@ import {
   TOOLS_B_DISTINCTIVE_VALUE,
   TOOLS_SYMBOL,
 } from './harness';
+import { FOOTNOTE_SECTOR_UNCLASSIFIED } from '../../src/agent/tools/shared/footnotes';
 
 if (process.env.CI === 'true' && !shouldRunToolsDb) {
   throw new Error('render_chart.test: CI=true but shouldRunToolsDb is false');
@@ -230,6 +231,7 @@ const ALLOCATION_SECTOR_EXPECTED = {
       'Excluded 1 holding with no price yet: TNOPRICE',
     );
     expect(chart.series.CAD!.map((p) => p.x)).not.toContain(TOOLS_SYMBOL.NOPRICE);
+    expect(chart.footnotes).toContain(FOOTNOTE_SECTOR_UNCLASSIFIED);
     expectNoOtherUser(result, 'B', { scope: 'all' });
   });
 

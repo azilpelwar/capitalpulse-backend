@@ -18,6 +18,7 @@ import {
   parseNseSectorCsv,
   parseTmxSectorCsv,
 } from '../src/sectors/parsers/index.js';
+import { ensureSectorSnapshots, missingSnapshotSources } from '../src/sectors/ensure-snapshots.js';
 import { runSectorClassify } from '../src/sectors/sector-classify.js';
 import type { SectorS3 } from '../src/sectors/s3.js';
 import {
@@ -1029,5 +1030,53 @@ describe('classify (mocked S3, no HTTP)', () => {
     );
 
     expect(sqlSeen.some((s) => s.includes('UPDATE securities'))).toBe(true);
+  });
+});
+
+describe('missing sector lists', () => {
+  const env = { SECTOR_SNAPSHOT_BUCKET: 'test-bucket' };
+
+  it('fetches sources before classify when a list was never downloaded', async () => {
+    const objects = new Map<string, { body: Buffer; lastModified: Date }>([
+      ['sector-sources/nse/2026-12.csv', { body: Buffer.from('x'), lastModified: new Date() }],
+    ]);
+    const fetchSources = vi.fn(async () => ({ code: 0, results: [] }));
+    const missing = await ensureSectorSnapshots(jobPool(), { s3: mockS3(objects), env }, fetchSources);
+    expect(missing).toEqual(['tmx', 'nasdaq', 'tmx_etp', 'nasdaq_etf']);
+    expect(fetchSources).toHaveBeenCalledTimes(1);
+    expect(fetchSources.mock.calls[0]?.[1]).toEqual({ dryRun: false });
+  });
+
+  it('does not fetch when every list exists', async () => {
+    const objects = new Map<string, { body: Buffer; lastModified: Date }>();
+    for (const source of ['nse', 'tmx', 'nasdaq', 'tmx_etp', 'nasdaq_etf']) {
+      objects.set(`sector-sources/${source}/2026-12.csv`, { body: Buffer.from('x'), lastModified: new Date() });
+    }
+    const fetchSources = vi.fn(async () => ({ code: 0, results: [] }));
+    expect(await missingSnapshotSources({ s3: mockS3(objects), env })).toEqual([]);
+    await ensureSectorSnapshots(jobPool(), { s3: mockS3(objects), env }, fetchSources);
+    expect(fetchSources).not.toHaveBeenCalled();
+  });
+
+  it('classify exits non-zero when securities are skipped for a missing list', async () => {
+    const pool = mockPool({
+      query: vi.fn(async (sql: string) => {
+        const text = String(sql);
+        if (text.includes('INSERT INTO job_runs')) {
+          return { rows: [{ id: '1' }], rowCount: 1 };
+        }
+        if (text.includes('FROM securities')) {
+          return { rows: [security({ id: 1, market: 'US', symbol: 'AAPL' })], rowCount: 1 };
+        }
+        return { rows: [], rowCount: 0 };
+      }) as Queryable['query'],
+    });
+    const { code, report } = await runSectorClassify(
+      pool,
+      { dryRun: false, mode: 'unclassified' },
+      { s3: mockS3(new Map()), env },
+    );
+    expect(report.skipped).toHaveLength(1);
+    expect(code).toBe(1);
   });
 });
