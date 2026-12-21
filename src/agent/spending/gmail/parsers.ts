@@ -17,7 +17,6 @@
  * - Money in to a bank account -> other (income, dividends, interest).
  */
 import type { SpendKind } from '../plaidSync.js';
-import type { BankId } from './banks.js';
 
 export type AlertAccountType = 'credit_card' | 'checking' | 'savings';
 
@@ -212,6 +211,49 @@ export function parseRbc(input: ParseInput): ParseResult {
 }
 
 // ---------------------------------------------------------------------------
+// MBNA (noreply@mbna.ca), subject "MBNA - Transaction Alert"
+// ---------------------------------------------------------------------------
+
+// The time is labelled "UTC" but is the cardholder's local time (an alert for
+// "7:35 PM UTC on 2026-12-20" arrives at 00:35 UTC on Dec 21). So the date is
+// taken as written, never shifted.
+const MBNA_PURCHASE =
+  /A purchase of \$([\d,]+\.\d{2}) from (.+?) was made at \d{1,2}:\d{2}\s*[AP]M(?: [A-Z]{2,4})? on (\d{4})-(\d{2})-(\d{2}) through your MBNA credit card ending in (\d{4})/i;
+
+const MBNA_IGNORED_SUBJECTS =
+  /statement|credit limit|profile|opt in|application|password|sign[- ]in|payment (received|confirmation)/i;
+
+export function parseMbna(input: ParseInput): ParseResult {
+  const parser = 'mbna_v1';
+  const text = input.text.replace(/\s+/g, ' ');
+  const m = MBNA_PURCHASE.exec(text);
+  if (m) {
+    const amount = parseAmount(m[1]!);
+    const date = ymd(Number(m[3]), Number(m[4]), Number(m[5]));
+    const merchant = cleanMerchant(m[2]);
+    if (amount && date) {
+      return {
+        status: 'parsed',
+        parser,
+        alert: {
+          accountType: 'credit_card',
+          last4: m[6]!,
+          amount,
+          currency: 'CAD',
+          direction: 'debit',
+          kind: 'purchase',
+          date,
+          merchant,
+          description: merchant ?? 'Card purchase',
+        },
+      };
+    }
+  }
+  if (MBNA_IGNORED_SUBJECTS.test(input.subject)) return { status: 'ignored', parser };
+  return { status: 'unmatched' };
+}
+
+// ---------------------------------------------------------------------------
 // State Bank of India (cbsalerts.sbi@alerts.sbi.bank.in, neftinfo.itps@...)
 // ---------------------------------------------------------------------------
 
@@ -298,16 +340,25 @@ export function parseSbi(input: ParseInput): ParseResult {
   };
 }
 
-const PARSERS: Partial<Record<BankId, (input: ParseInput) => ParseResult>> = {
-  rbc: parseRbc,
-  sbi: parseSbi,
+/** Parser keys, as stored in institutions.gmail_parser. Bump the version for a new email format. */
+const PARSERS: Record<string, (input: ParseInput) => ParseResult> = {
+  rbc_v1: parseRbc,
+  mbna_v1: parseMbna,
+  sbi_v1: parseSbi,
 };
+
+export const PARSER_KEYS: readonly string[] = Object.keys(PARSERS);
+
+export function hasParser(key: string | null | undefined): boolean {
+  return typeof key === 'string' && Object.prototype.hasOwnProperty.call(PARSERS, key);
+}
 
 /** Generic: statements and OTP mail are never transactions, for any bank. */
 const GENERIC_IGNORED = /\b(statement|e-?statement|otp|one time password|newsletter|offer)\b/i;
 
-export function parseAlert(bankId: BankId | null, input: ParseInput): ParseResult {
-  const parse = bankId ? PARSERS[bankId] : undefined;
+/** Parse with the bank's parser (by key); with none, only skip obvious non-transactions. */
+export function parseAlert(parserKey: string | null, input: ParseInput): ParseResult {
+  const parse = hasParser(parserKey) ? PARSERS[parserKey!] : undefined;
   if (parse) return parse(input);
   if (GENERIC_IGNORED.test(input.subject)) return { status: 'ignored', parser: 'generic' };
   return { status: 'unmatched' };

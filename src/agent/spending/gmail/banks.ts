@@ -1,88 +1,108 @@
 /**
  * Banks whose alert emails CapitalPulse can search for.
  *
- * Each bank lists the sender addresses its alert and statement emails come
- * from. The Gmail search only ever asks for these senders (plus any the user
- * adds), so the sync reads bank mail and nothing else.
+ * The list lives in the `institutions` table (migration 012): a row with
+ * gmail_senders is a Gmail bank. Each lists the sender addresses its alert
+ * and statement emails come from. The Gmail search only ever asks for these
+ * senders (plus any the user adds), so the sync reads bank mail and nothing
+ * else.
  *
- * `parser` names a rule-based parser in parsers.ts. A bank without one is
+ * `gmail_parser` names a rule-based parser in parsers.ts. A bank without one is
  * still searchable: its emails land in the review list instead of being
  * guessed at. No email text is ever sent to an LLM (see docs/GMAIL.md,
  * "Google AI Tools Addendum").
  *
  * Indian banks moved their mail to `.bank.in` domains under an RBI mandate
- * (2025). Senders seen in a real inbox are marked "seen"; the rest come from
- * the banks' public pages and may need adjusting.
+ * (2025). Senders seen in a real inbox: RBC, MBNA, SBI; the rest come from
+ * the banks' public pages and may need adjusting (a row update, no deploy).
  */
 
-export type BankId = 'rbc' | 'sbi' | 'hdfc' | 'axis' | 'icici';
+import { loadInstitutions, type Institution } from '../../institutions/catalog.js';
+import type { SpendingDb } from '../db.js';
+import { hasParser } from './parsers.js';
+
+/** An institutions.id that has Gmail senders. */
+export type BankId = string;
 
 export type BankCatalogEntry = {
   id: BankId;
   name: string;
-  country: 'CA' | 'IN';
-  currency: 'CAD' | 'INR';
+  country: string;
+  currency: string;
   senders: readonly string[];
-  /** Rule-based parser available for this bank's transaction alerts. */
+  /** Parser key in parsers.ts, or null. */
+  parserKey: string | null;
+  /** A rule-based parser exists for this bank's transaction alerts. */
   parser: boolean;
 };
 
-export const BANKS: readonly BankCatalogEntry[] = [
-  {
-    id: 'rbc',
-    name: 'RBC Royal Bank',
-    country: 'CA',
-    currency: 'CAD',
-    senders: ['rbcroyalbankalerts@alerts.rbc.com'], // seen
-    parser: true,
-  },
-  {
-    id: 'sbi',
-    name: 'State Bank of India',
-    country: 'IN',
-    currency: 'INR',
-    senders: [
-      'cbsalerts.sbi@alerts.sbi.bank.in', // seen
-      'neftinfo.itps@alerts.sbi.bank.in', // seen
-    ],
-    parser: true,
-  },
-  {
-    id: 'hdfc',
-    name: 'HDFC Bank',
-    country: 'IN',
-    currency: 'INR',
-    senders: ['alerts@hdfcbank.bank.in', 'alerts@hdfcbank.net'],
-    parser: false,
-  },
-  {
-    id: 'axis',
-    name: 'Axis Bank',
-    country: 'IN',
-    currency: 'INR',
-    senders: ['alerts@axis.bank.in', 'alerts@axisbank.com'],
-    parser: false,
-  },
-  {
-    id: 'icici',
-    name: 'ICICI Bank',
-    country: 'IN',
-    currency: 'INR',
-    senders: ['alerts@icici.bank.in', 'alerts@icicibank.com'],
-    parser: false,
-  },
-];
+/** The banks Gmail can search, built from the institutions table. */
+export class BankCatalog {
+  readonly list: readonly BankCatalogEntry[];
+  private readonly byId: Map<string, BankCatalogEntry>;
 
-const BY_ID = new Map(BANKS.map((b) => [b.id, b]));
+  constructor(entries: readonly BankCatalogEntry[]) {
+    this.list = entries;
+    this.byId = new Map(entries.map((b) => [b.id, b]));
+  }
 
-export function isBankId(value: unknown): value is BankId {
-  return typeof value === 'string' && BY_ID.has(value as BankId);
+  static fromInstitutions(rows: readonly Institution[]): BankCatalog {
+    return new BankCatalog(
+      rows
+        .filter((i) => i.gmailSenders.length > 0)
+        .map((i) => ({
+          id: i.id,
+          name: i.name,
+          country: i.country,
+          currency: i.currency,
+          senders: i.gmailSenders,
+          parserKey: i.gmailParser,
+          parser: hasParser(i.gmailParser),
+        })),
+    );
+  }
+
+  isBankId(value: unknown): value is BankId {
+    return typeof value === 'string' && this.byId.has(value);
+  }
+
+  get(id: BankId): BankCatalogEntry | null {
+    return this.byId.get(id) ?? null;
+  }
+
+  /** Every sender address to search, deduplicated. Unknown bank ids are skipped. */
+  selectedSenders(sel: SenderSelection): string[] {
+    const out = new Set<string>();
+    for (const id of sel.banks) for (const s of this.get(id)?.senders ?? []) out.add(s);
+    for (const s of sel.extraSenders) {
+      const n = normalizeSender(s);
+      if (n) out.add(n);
+    }
+    return [...out];
+  }
+
+  /** The bank a sender belongs to, or null for a user-added sender. */
+  bankForSender(address: string, sel: SenderSelection): BankCatalogEntry | null {
+    for (const id of sel.banks) {
+      const bank = this.get(id);
+      if (bank?.senders.includes(address)) return bank;
+    }
+    return null;
+  }
+
+  /**
+   * Gmail search query for the selected senders received after `afterEpochSec`.
+   * Gmail accepts a Unix timestamp for `after:`.
+   */
+  buildSearchQuery(sel: SenderSelection, afterEpochSec: number): string | null {
+    const senders = this.selectedSenders(sel);
+    if (senders.length === 0) return null;
+    return `from:(${senders.join(' OR ')}) after:${Math.max(0, Math.floor(afterEpochSec))}`;
+  }
 }
 
-export function getBank(id: BankId): BankCatalogEntry {
-  const bank = BY_ID.get(id);
-  if (!bank) throw new Error(`unknown bank ${id}`);
-  return bank;
+export async function loadBankCatalog(db: SpendingDb): Promise<BankCatalog> {
+  return BankCatalog.fromInstitutions(await loadInstitutions(db));
 }
 
 const EMAIL = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/;
@@ -104,32 +124,3 @@ export type SenderSelection = {
   banks: readonly BankId[];
   extraSenders: readonly string[];
 };
-
-/** Every sender address to search, deduplicated. */
-export function selectedSenders(sel: SenderSelection): string[] {
-  const out = new Set<string>();
-  for (const id of sel.banks) for (const s of getBank(id).senders) out.add(s);
-  for (const s of sel.extraSenders) {
-    const n = normalizeSender(s);
-    if (n) out.add(n);
-  }
-  return [...out];
-}
-
-/** The bank a sender belongs to, or null for a user-added sender. */
-export function bankForSender(address: string, sel: SenderSelection): BankId | null {
-  for (const id of sel.banks) {
-    if (getBank(id).senders.includes(address)) return id;
-  }
-  return null;
-}
-
-/**
- * Gmail search query for the selected senders received after `afterEpochSec`.
- * Gmail accepts a Unix timestamp for `after:`.
- */
-export function buildSearchQuery(sel: SenderSelection, afterEpochSec: number): string | null {
-  const senders = selectedSenders(sel);
-  if (senders.length === 0) return null;
-  return `from:(${senders.join(' OR ')}) after:${Math.max(0, Math.floor(afterEpochSec))}`;
-}

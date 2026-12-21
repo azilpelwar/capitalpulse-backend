@@ -29,7 +29,7 @@ import {
   type FetchLike,
   type OAuthClientConfig,
 } from '../spending/gmail/api.js';
-import { BANKS, isBankId, normalizeSender, type BankId } from '../spending/gmail/banks.js';
+import { loadBankCatalog, normalizeSender, type BankCatalog, type BankId } from '../spending/gmail/banks.js';
 import {
   clientKeyForUser,
   consumeOAuthState,
@@ -55,12 +55,12 @@ export type GmailStatus = {
   lastSuccessAt: string | null;
   backfill: { status: 'pending' | 'running' | 'done' | 'error'; processed: number };
   counts: { parsed: number; unmatched: number; ignored: number };
-  catalog: { id: BankId; name: string; country: 'CA' | 'IN'; parser: boolean }[];
+  catalog: { id: BankId; name: string; country: string; parser: boolean }[];
 };
 
 const SelectionSchema = z
   .object({
-    banks: z.array(z.string()).max(BANKS.length),
+    banks: z.array(z.string().max(40)).max(50),
     extraSenders: z.array(z.string().max(254)).max(MAX_EXTRA_SENDERS).default([]),
   })
   .strict();
@@ -75,11 +75,14 @@ const ConnectSchema = z
 type Selection = { banks: BankId[]; extraSenders: string[] };
 
 /** Validate a bank selection; null with a message on bad input. */
-export function parseSelection(body: unknown): { ok: true; value: Selection } | { ok: false; message: string } {
+export function parseSelection(
+  body: unknown,
+  catalog: BankCatalog,
+): { ok: true; value: Selection } | { ok: false; message: string } {
   const parsed = SelectionSchema.safeParse(body);
   if (!parsed.success) return { ok: false, message: 'Expected {banks: string[], extraSenders?: string[]}' };
   const banks = [...new Set(parsed.data.banks)];
-  if (!banks.every(isBankId)) return { ok: false, message: 'Unknown bank in banks' };
+  if (!banks.every((b) => catalog.isBankId(b))) return { ok: false, message: 'Unknown bank in banks' };
   const extra: string[] = [];
   for (const s of parsed.data.extraSenders) {
     const n = normalizeSender(s);
@@ -94,9 +97,8 @@ export function oauthEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.GMAIL_OAUTH_ENABLED === 'true';
 }
 
-const CATALOG = BANKS.map((b) => ({ id: b.id, name: b.name, country: b.country, parser: b.parser }));
-
 export async function loadGmailStatus(db: SpendingDb, userId: string): Promise<GmailStatus> {
+  const catalog = await loadBankCatalog(db);
   const result = await db.query(
     `SELECT email_address, is_active, sync_status, banks, extra_senders, last_sync, last_success_at,
             backfill_status, backfill_processed
@@ -126,7 +128,7 @@ export async function loadGmailStatus(db: SpendingDb, userId: string): Promise<G
     connected,
     email: connected && row ? String(row.email_address) : null,
     status,
-    banks: connected ? ((row?.banks as string[] | null) ?? []).filter(isBankId) : [],
+    banks: connected ? ((row?.banks as string[] | null) ?? []).filter((b) => catalog.isBankId(b)) : [],
     extraSenders: connected ? ((row?.extra_senders as string[] | null) ?? []) : [],
     lastSyncAt: connected ? toIsoOrNull(row?.last_sync) : null,
     lastSuccessAt: connected ? toIsoOrNull(row?.last_success_at) : null,
@@ -141,7 +143,7 @@ export async function loadGmailStatus(db: SpendingDb, userId: string): Promise<G
       unmatched: byStatus.get('unmatched') ?? 0,
       ignored: (byStatus.get('ignored') ?? 0) + (byStatus.get('dismissed') ?? 0),
     },
-    catalog: CATALOG,
+    catalog: catalog.list.map((b) => ({ id: b.id, name: b.name, country: b.country, parser: b.parser })),
   };
 }
 
@@ -151,6 +153,8 @@ export type GmailHandlerDeps = {
   loadClient?: (key: string) => Promise<OAuthClientConfig>;
   clientKeyForUser?: (userId: string) => Promise<string>;
   sync?: GmailSyncDeps;
+  /** Gmail banks; loaded from the institutions table when not given. */
+  banks?: BankCatalog;
 };
 
 function route(event: APIGatewayProxyEvent): string {
@@ -179,7 +183,7 @@ export async function handleGmail(
         if (!oauthEnabled()) {
           return json(CORS, 503, errorBody(event, 'GMAIL_DISABLED', 'Connecting Gmail is not turned on yet.'));
         }
-        const sel = parseSelection(parseJsonBody(event));
+        const sel = parseSelection(parseJsonBody(event), deps.banks ?? (await loadBankCatalog(db)));
         if (!sel.ok) return json(CORS, 400, errorBody(event, 'INVALID_INPUT', sel.message));
         const clientKey = await (deps.clientKeyForUser ?? clientKeyForUser)(userId);
         const client = await loadClient(clientKey);
@@ -251,7 +255,7 @@ export async function handleGmail(
       }
 
       case 'PUT /gmail/banks': {
-        const sel = parseSelection(parseJsonBody(event));
+        const sel = parseSelection(parseJsonBody(event), deps.banks ?? (await loadBankCatalog(db)));
         if (!sel.ok) return json(CORS, 400, errorBody(event, 'INVALID_INPUT', sel.message));
         const updated = await db.query(
           `UPDATE gmail_connections

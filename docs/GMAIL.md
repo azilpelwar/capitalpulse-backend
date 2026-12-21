@@ -12,9 +12,9 @@ Claude Doc "Gmail as a spending source: Google limits and build plan".
 
 | Piece | Where |
 | --- | --- |
-| Bank catalog (senders, which have a parser) | `src/agent/spending/gmail/banks.ts` |
+| Bank list (senders, parser key) | `institutions` table (migration 012), read by `src/agent/spending/gmail/banks.ts`. docs/INSTITUTIONS.md |
 | Email to text (MIME, HTML, entities) | `src/agent/spending/gmail/mime.ts` |
-| Rule-based parsers (RBC, SBI). No LLM reads email | `src/agent/spending/gmail/parsers.ts` |
+| Rule-based parsers (`rbc_v1`, `mbna_v1`, `sbi_v1`). No LLM reads email | `src/agent/spending/gmail/parsers.ts` |
 | Gmail REST client (fetch, retries on 429/5xx) | `src/agent/spending/gmail/api.ts` |
 | OAuth state + PKCE, per-connection OAuth client | `src/agent/spending/gmail/oauth.ts` |
 | Sync, backfill, account rows | `src/agent/spending/gmail/sync.ts` |
