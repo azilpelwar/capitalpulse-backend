@@ -23,8 +23,11 @@ Path: `/capitalpulse/<stage>/<NAME>` (the live stage is `dev`).
 | `CLERK_SECRET_KEY` | `userSync` (email lookup fallback) | no |
 | `AGENT_DB_RO_PASSWORD` | `chat`, `chart` when `AGENT_DB_RO_USER` is set | with the read-only role |
 
-Gmail is parked and not deployed (docs/PARKED_GMAIL.md), so its OAuth settings
-are no longer on any Lambda.
+| `GMAIL_CLIENT_ID` / `GMAIL_CLIENT_SECRET` | `gmail`, `gmailSync` (Gmail bank alerts, docs/GMAIL.md) | for Gmail |
+| `GMAIL_CLIENT_ID_<KEY>` / `GMAIL_CLIENT_SECRET_<KEY>` | extra OAuth clients, one per person in Personal mode | no |
+| `GMAIL_CLIENT_ASSIGNMENTS` | JSON map of Clerk user id to client key, e.g. `{"user_abc":"SPOUSE"}` | no |
+
+The old parked Gmail code (docs/PARKED_GMAIL.md) is replaced by docs/GMAIL.md.
 
 ## One-time setup (owner, before the first deploy of this change)
 

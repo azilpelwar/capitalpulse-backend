@@ -85,6 +85,20 @@ provider:
                   - Ref: AWS::AccountId
                   - stateMachine
                   - capitalpulse-nightly-jobs
+        # spendingStatements invokes itself asynchronously to read a PDF.
+        - Effect: Allow
+          Action:
+            - lambda:InvokeFunction
+          Resource:
+            - Fn::Join:
+                - ':'
+                - - arn
+                  - Ref: AWS::Partition
+                  - lambda
+                  - Ref: AWS::Region
+                  - Ref: AWS::AccountId
+                  - function
+                  - ${self:service}-${self:provider.stage}-spendingStatements
         # SecureString parameters are encrypted with the AWS managed key
         # alias/aws/ssm. Decrypt is only allowed when the call comes through SSM.
         - Effect: Allow
@@ -657,6 +671,176 @@ functions:
       FUNCTION_NAME: spending-widget
       SPENDING_WIDGET_ENABLED: ${env:SPENDING_WIDGET_ENABLED, 'false'}
 
+  # iPhone capture setup (Clerk): phone tokens + unread text-alert review.
+  spendingCaptureTokens:
+    handler: dist/handlers/captureTokens.handler
+    timeout: 30
+    events:
+      - http:
+          path: /spending/capture-tokens
+          method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /spending/capture-tokens
+          method: get
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /spending/capture-tokens/{id}
+          method: delete
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /spending/capture/review
+          method: get
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /spending/capture/review/{id}/dismiss
+          method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+    environment:
+      FUNCTION_NAME: spending-capture-tokens
+
+  # iPhone Shortcut ingest (Apple Pay taps, bank texts). INTENTIONAL, FLAGGED
+  # EXCEPTION to the clerkAuthorizer rule, like spendingWidget: no authorizer,
+  # authenticated by a hashed, revocable, write-only X-Capture-Token. Returns
+  # 404 for everything unless SPENDING_CAPTURE_ENABLED is 'true'.
+  spendingCapture:
+    handler: dist/handlers/spendingCapture.handler
+    timeout: 30
+    events:
+      - http:
+          path: /spending/capture
+          method: post
+          # No authorizer - X-Capture-Token checked in the handler (flagged)
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - X-Capture-Token
+            allowCredentials: false
+    environment:
+      FUNCTION_NAME: spending-capture
+      SPENDING_CAPTURE_ENABLED: ${env:SPENDING_CAPTURE_ENABLED, 'false'}
+
+  # Questrade personal API token: connect, sync, status, disconnect, plus a
+  # daily sync that also rotates the refresh token. Off (404, no-op schedule)
+  # unless QUESTRADE_ENABLED is 'true'. docs/QUESTRADE.md.
+  questrade:
+    handler: dist/handlers/questrade.handler
+    timeout: 120
+    events:
+      - http:
+          path: /questrade/connect
+          method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /questrade/sync
+          method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /questrade/status
+          method: get
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /questrade/connection
+          method: delete
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - schedule:
+          rate: cron(0 10 * * ? *)
+          enabled: true # handler is a no-op until QUESTRADE_ENABLED=true
+    environment:
+      FUNCTION_NAME: questrade
+      QUESTRADE_ENABLED: ${env:QUESTRADE_ENABLED, 'false'}
+
   # Plaid Transactions sync every 2 hours.
   # Schedule disabled by default; enable after migration 007 is applied.
   spendingSync:
@@ -671,6 +855,252 @@ functions:
       PLAID_CLIENT_ID: ${env:PLAID_CLIENT_ID}
       # PLAID_SECRET: SSM (docs/SECRETS.md)
       PLAID_ENV: ${env:PLAID_ENV}
+
+  # Gmail bank alerts: second spending source next to Plaid (docs/GMAIL.md).
+  # New connections stay off until GMAIL_OAUTH_ENABLED is 'true'.
+  gmail:
+    handler: dist/handlers/gmail.handler
+    timeout: 29
+    events:
+      - http:
+          path: /gmail/status
+          method: get
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /gmail/auth-url
+          method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /gmail/connect
+          method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /gmail/banks
+          method: put
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /gmail/sync
+          method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /gmail/review
+          method: get
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /gmail/review/{id}/dismiss
+          method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /gmail/connection
+          method: delete
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+    environment:
+      FUNCTION_NAME: gmail
+      # GMAIL_CLIENT_ID / GMAIL_CLIENT_SECRET (and optional _<KEY> variants,
+      # GMAIL_CLIENT_ASSIGNMENTS): SSM (docs/SECRETS.md, docs/GMAIL.md)
+      GMAIL_REDIRECT_URI: ${env:GMAIL_REDIRECT_URI, ''}
+      GMAIL_OAUTH_ENABLED: ${env:GMAIL_OAUTH_ENABLED, 'false'}
+
+  # Gmail sync every 10 minutes. Disabled by default; enable after migration
+  # 011 is applied and Gmail is connected.
+  gmailSync:
+    handler: dist/handlers/gmailSync.handler
+    timeout: 300
+    events:
+      - schedule:
+          rate: rate(10 minutes)
+          enabled: false
+    environment:
+      FUNCTION_NAME: gmail-sync
+      GMAIL_REDIRECT_URI: ${env:GMAIL_REDIRECT_URI, ''}
+
+  # Statement import. HTTP routes answer fast; a PDF is read by an async
+  # self-invocation of this same function (up to 300 s).
+  spendingStatements:
+    handler: dist/handlers/spendingStatements.handler
+    timeout: 300
+    events:
+      - http:
+          path: /spending/accounts
+          method: get
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /spending/statements/pdf
+          method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /spending/statements/pdf/{id}
+          method: get
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /spending/statements/import
+          method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /spending/statements/mappings
+          method: get
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /spending/statements/mappings
+          method: put
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /spending/statements/map-columns
+          method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+    environment:
+      FUNCTION_NAME: spending-statements
+      STATEMENT_MODEL_ID: ${env:STATEMENT_MODEL_ID, ''}
 
 plugins:
   - serverless-offline

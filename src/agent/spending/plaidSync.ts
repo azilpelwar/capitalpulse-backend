@@ -20,6 +20,7 @@
  *
  * The Plaid client and the DB are injected so this is unit-testable.
  */
+import { reconcileUser } from './reconcile.js';
 import { decryptToken } from '../tokenCrypto.js';
 import {
   isPlaidBankNonSpend,
@@ -457,6 +458,9 @@ export async function loadTransactionItems(
   );
 }
 
+/** How far back a Plaid sync re-checks other sources for duplicates. */
+export const RECONCILE_WINDOW_DAYS = 45;
+
 /**
  * Sync every transactions item (optionally one user's). One item failing
  * does not stop the others; failures are recorded on the item and logged
@@ -472,6 +476,11 @@ export async function syncAllTransactionItems(
   for (const item of items) {
     try {
       const c = await syncPlaidItem(pool, client, item);
+      // Flag Gmail alerts / iPhone taps this sync now covers (reconcile.ts).
+      if (c.added + c.modified > 0) {
+        const from = new Date(Date.now() - RECONCILE_WINDOW_DAYS * 86_400_000).toISOString().slice(0, 10);
+        await reconcileUser(pool, item.user_id, from);
+      }
       total.added += c.added;
       total.modified += c.modified;
       total.removed += c.removed;

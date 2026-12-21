@@ -1,0 +1,217 @@
+/**
+ * Pure tests: cross-source dedupe, statement row rules, Gmail handler guards.
+ * No DB needed (guards return before any query).
+ */
+import type { APIGatewayProxyEvent } from 'aws-lambda';
+import { handleGmail, oauthEnabled, parseSelection } from '../../../src/agent/handlers/gmail';
+import type { SpendingDb } from '../../../src/agent/spending/db';
+import { findDuplicates, findSuperseded, rowsMatch, type ReconcileRow } from '../../../src/agent/spending/reconcile';
+import {
+  parseModelStatement,
+  pdfLooksEncrypted,
+  statementExternalId,
+  statementSpendKind,
+  validateRows,
+} from '../../../src/agent/spending/statements';
+
+function row(over: Partial<ReconcileRow> & Pick<ReconcileRow, 'id' | 'source'>): ReconcileRow {
+  return {
+    date: '2026-12-10',
+    amountCents: 1234,
+    direction: 'debit',
+    currency: 'CAD',
+    last4: '1234',
+    merchant: 'EXAMPLE COFFEE',
+    isDuplicate: false,
+    ...over,
+  };
+}
+
+describe('reconcile', () => {
+  it('matches same amount/direction/currency within 3 days and compatible last4', () => {
+    const a = row({ id: 'g1', source: 'gmail' });
+    expect(rowsMatch(a, row({ id: 'p1', source: 'plaid', date: '2026-12-13' }))).toBe(true);
+    expect(rowsMatch(a, row({ id: 'p1', source: 'plaid', date: '2026-12-14' }))).toBe(false);
+    expect(rowsMatch(a, row({ id: 'p1', source: 'plaid', amountCents: 1235 }))).toBe(false);
+    expect(rowsMatch(a, row({ id: 'p1', source: 'plaid', direction: 'credit' }))).toBe(false);
+    expect(rowsMatch(a, row({ id: 'p1', source: 'plaid', currency: 'USD' }))).toBe(false);
+    expect(rowsMatch(a, row({ id: 'p1', source: 'plaid', last4: '9999' }))).toBe(false);
+    expect(rowsMatch(a, row({ id: 'p1', source: 'plaid', last4: null }))).toBe(true);
+  });
+
+  it('flags the lower source and points gmail at plaid, not at the statement row', () => {
+    const dups = findDuplicates([
+      row({ id: 'g1', source: 'gmail' }),
+      row({ id: 's1', source: 'statement' }),
+      row({ id: 'p1', source: 'plaid' }),
+    ]);
+    expect(dups).toEqual(expect.arrayContaining([
+      { id: 's1', duplicateOf: 'p1' },
+      { id: 'g1', duplicateOf: 'p1' },
+    ]));
+    expect(dups).toHaveLength(2);
+  });
+
+  it('pairs two identical purchases one-to-one and prefers the closest date', () => {
+    const dups = findDuplicates([
+      row({ id: 'g1', source: 'gmail', date: '2026-12-10' }),
+      row({ id: 'g2', source: 'gmail', date: '2026-12-12' }),
+      row({ id: 'p1', source: 'plaid', date: '2026-12-12' }),
+      row({ id: 'p2', source: 'plaid', date: '2026-12-10' }),
+    ]);
+    expect(dups).toEqual(expect.arrayContaining([
+      { id: 'g1', duplicateOf: 'p2' },
+      { id: 'g2', duplicateOf: 'p1' },
+    ]));
+    expect(dups).toHaveLength(2);
+  });
+
+  it('never flags plaid rows and skips rows already flagged', () => {
+    expect(findDuplicates([row({ id: 'p1', source: 'plaid' }), row({ id: 'p2', source: 'plaid' })])).toEqual([]);
+    expect(findDuplicates([row({ id: 'g1', source: 'gmail', isDuplicate: true }), row({ id: 'p1', source: 'plaid' })])).toEqual([]);
+  });
+});
+
+describe('statement rows', () => {
+  it('applies the same spend rules as Plaid', () => {
+    const r = (description: string, direction: 'debit' | 'credit') => ({ date: '2026-12-01', description, amount: 10, direction });
+    expect(statementSpendKind('credit_card', r('EXAMPLE STORE', 'debit'))).toBe('purchase');
+    expect(statementSpendKind('credit_card', r('EXAMPLE STORE', 'credit'))).toBe('refund');
+    expect(statementSpendKind('credit_card', r('PAYMENT - THANK YOU', 'credit'))).toBe('payment');
+    expect(statementSpendKind('checking', r('E-TRANSFER SENT', 'debit'))).toBe('other');
+    expect(statementSpendKind('checking', r('EXAMPLE MORTGAGE', 'debit'))).toBe('purchase');
+    expect(statementSpendKind('savings', r('PAYROLL', 'credit'))).toBe('other');
+  });
+
+  it('validates rows and rejects bad input', () => {
+    const ok = validateRows([{ date: '2026-12-01', description: ' A ', amount: -12.345, direction: 'debit' }]);
+    expect(ok).toEqual({ ok: true, rows: [{ date: '2026-12-01', description: 'A', amount: 12.35, direction: 'debit' }] });
+    expect(validateRows([])).toMatchObject({ ok: false });
+    expect(validateRows([{ date: '12/01/2026', amount: 1, direction: 'debit' }])).toMatchObject({ ok: false });
+    expect(validateRows([{ date: '2026-12-01', amount: 'x', direction: 'debit' }])).toMatchObject({ ok: false });
+    expect(validateRows([{ date: '2026-12-01', amount: 1, direction: 'out' }])).toMatchObject({ ok: false });
+  });
+
+  it('builds stable ids that differ by occurrence', () => {
+    const r = { date: '2026-12-01', description: 'Example', amount: 5, direction: 'debit' as const };
+    expect(statementExternalId('a1', r, 0)).toBe(statementExternalId('a1', { ...r, description: ' EXAMPLE ' }, 0));
+    expect(statementExternalId('a1', r, 0)).not.toBe(statementExternalId('a1', r, 1));
+    expect(statementExternalId('a1', r, 0)).toMatch(/^stmt_[0-9a-f]{40}$/);
+  });
+
+  it('parses model output defensively and spots encrypted PDFs', () => {
+    expect(parseModelStatement(null)).toBeNull();
+    expect(pdfLooksEncrypted(Buffer.from('%PDF-1.7\n/Encrypt 5 0 R'))).toBe(true);
+    expect(pdfLooksEncrypted(Buffer.from('%PDF-1.7\n1 0 obj'))).toBe(false);
+  });
+});
+
+function gmailEvent(method: string, path: string, userId?: string, body?: unknown): APIGatewayProxyEvent {
+  return {
+    body: body === undefined ? null : JSON.stringify(body),
+    headers: {},
+    httpMethod: method,
+    path,
+    resource: path,
+    pathParameters: null,
+    queryStringParameters: null,
+    requestContext: { authorizer: userId ? { userId } : null, requestId: 'req-gmail' },
+  } as unknown as APIGatewayProxyEvent;
+}
+
+const noDb: SpendingDb = {
+  query: async () => {
+    throw new Error('DB must not be called');
+  },
+};
+
+describe('gmail handler guards', () => {
+  const prev = process.env.GMAIL_OAUTH_ENABLED;
+  afterEach(() => {
+    if (prev === undefined) delete process.env.GMAIL_OAUTH_ENABLED;
+    else process.env.GMAIL_OAUTH_ENABLED = prev;
+  });
+
+  it('rejects unauthenticated calls', async () => {
+    const res = await handleGmail(gmailEvent('GET', '/gmail/status'), { db: noDb });
+    expect(res.statusCode).toBe(401);
+  });
+
+  it('is off unless GMAIL_OAUTH_ENABLED=true', async () => {
+    delete process.env.GMAIL_OAUTH_ENABLED;
+    expect(oauthEnabled()).toBe(false);
+    const a = await handleGmail(gmailEvent('POST', '/gmail/auth-url', 'user_x', { banks: ['rbc'] }), { db: noDb });
+    expect(a.statusCode).toBe(503);
+    const c = await handleGmail(gmailEvent('POST', '/gmail/connect', 'user_x', { code: 'c'.repeat(20), state: 's'.repeat(43) }), { db: noDb });
+    expect(c.statusCode).toBe(503);
+  });
+
+  it('validates the auth-url body before touching the DB', async () => {
+    process.env.GMAIL_OAUTH_ENABLED = 'true';
+    const res = await handleGmail(gmailEvent('POST', '/gmail/auth-url', 'user_x', { banks: ['nope'] }), { db: noDb });
+    expect(res.statusCode).toBe(400);
+  });
+
+  it('parses bank selections', () => {
+    expect(parseSelection({ banks: ['rbc', 'rbc', 'sbi'] })).toEqual({ ok: true, value: { banks: ['rbc', 'sbi'], extraSenders: [] } });
+    expect(parseSelection({ banks: [], extraSenders: ['Alerts@Example.com'] })).toEqual({
+      ok: true,
+      value: { banks: [], extraSenders: ['alerts@example.com'] },
+    });
+    expect(parseSelection({ banks: [] })).toMatchObject({ ok: false });
+    expect(parseSelection({ banks: [], extraSenders: ['not an email'] })).toMatchObject({ ok: false });
+    expect(parseSelection({ banks: ['rbc'], other: 1 })).toMatchObject({ ok: false });
+  });
+});
+
+describe('reconcile: superseded alerts', () => {
+  const stmt = (id: string, date: string, cents: number, extra: Partial<ReconcileRow> = {}) =>
+    row({ id, source: 'statement', date, amountCents: cents, ...extra });
+
+  it('drops a reversed or re-priced hold once a statement covers that card and date', () => {
+    const rows = [
+      stmt('s1', '2026-12-01', 500),
+      stmt('s2', '2026-12-10', 4500, { merchant: 'EXAMPLE FUEL' }),
+      stmt('s3', '2026-12-30', 900),
+      row({ id: 'g_hold', source: 'gmail', date: '2026-12-10', amountCents: 10000, merchant: 'EXAMPLE FUEL' }),
+    ];
+    expect(findDuplicates(rows)).toEqual([]);
+    expect(findSuperseded(rows)).toEqual(['g_hold']);
+  });
+
+  it('keeps alerts near the end of the range, on other cards, with no last 4, or outside the range', () => {
+    const rows = [
+      stmt('s1', '2026-12-01', 500),
+      stmt('s2', '2026-12-30', 900),
+      row({ id: 'g_tail', source: 'gmail', date: '2026-12-29', amountCents: 777 }),
+      row({ id: 'g_other', source: 'gmail', date: '2026-12-10', amountCents: 777, last4: '9999' }),
+      row({ id: 'g_none', source: 'shortcut', date: '2026-12-10', amountCents: 777, last4: null }),
+      row({ id: 'g_after', source: 'gmail', date: '2027-01-05', amountCents: 777 }),
+      row({ id: 'g_usd', source: 'gmail', date: '2026-12-10', amountCents: 777, currency: 'USD' }),
+    ];
+    expect(findSuperseded(rows)).toEqual([]);
+  });
+
+  it('ignores Plaid pending rows as coverage and skips rows already matched', () => {
+    const rows = [
+      row({ id: 'p1', source: 'plaid', date: '2026-12-01', pending: true }),
+      row({ id: 'p2', source: 'plaid', date: '2026-12-30', pending: true }),
+      row({ id: 'g1', source: 'gmail', date: '2026-12-10', amountCents: 1 }),
+    ];
+    expect(findSuperseded(rows)).toEqual([]);
+    const posted = rows.map((r) => ({ ...r, pending: false }));
+    expect(findSuperseded(posted)).toEqual(['g1']);
+    expect(findSuperseded(posted, new Set(['g1']))).toEqual([]);
+  });
+
+  it('matches a refund alert to the statement credit instead of dropping it', () => {
+    const rows = [
+      stmt('s1', '2026-12-01', 500),
+      stmt('s_ref', '2026-12-12', 2500, { direction: 'credit' }),
+      stmt('s3', '2026-12-30', 900),
+      row({ id: 'g_ref', source: 'gmail', date: '2026-12-11', amountCents: 2500, direction: 'credit' }),
+    ];
+    expect(findDuplicates(rows)).toEqual([{ id: 'g_ref', duplicateOf: 's_ref' }]);
+    expect(findSuperseded(rows, new Set(['g_ref']))).toEqual([]);
+  });
+});

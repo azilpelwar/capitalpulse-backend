@@ -1,0 +1,375 @@
+/**
+ * Gmail bank alerts (docs/GMAIL.md). Every route has the Clerk authorizer and
+ * every query is scoped by its userId.
+ *
+ *   GET    /gmail/status                  -> GmailStatus (connection + bank catalog)
+ *   POST   /gmail/auth-url  {banks, extraSenders}       -> {authUrl}
+ *   POST   /gmail/connect   {code, state}               -> GmailStatus
+ *   PUT    /gmail/banks     {banks, extraSenders}       -> GmailStatus
+ *   POST   /gmail/sync                    -> {fetched, parsed, unmatched, backfill}
+ *   GET    /gmail/review                  -> {items:[...]}  (emails no parser matched)
+ *   POST   /gmail/review/{id}/dismiss     -> {dismissed:true}
+ *   DELETE /gmail/connection?deleteData=true|false -> {disconnected:true}
+ *
+ * New connections need GMAIL_OAUTH_ENABLED=true. The OAuth redirect lands on
+ * the web app, which posts code + state here with the user's Clerk token; the
+ * state must belong to that same user (oauth.ts).
+ */
+import type { APIGatewayProxyEvent, APIGatewayProxyResult } from 'aws-lambda';
+import { z } from 'zod';
+import { getAgentPool } from '../db.js';
+import { toIsoOrNull, type SpendingDb } from '../spending/db.js';
+import { corsHeaders, errorBody, INTERNAL_MESSAGE, json, parseJsonBody } from '../spending/http.js';
+import {
+  buildAuthUrl,
+  createGmailApi,
+  exchangeCode,
+  GoogleApiError,
+  revokeToken,
+  type FetchLike,
+  type OAuthClientConfig,
+} from '../spending/gmail/api.js';
+import { BANKS, isBankId, normalizeSender, type BankId } from '../spending/gmail/banks.js';
+import {
+  clientKeyForUser,
+  consumeOAuthState,
+  createOAuthState,
+  loadClientConfig,
+} from '../spending/gmail/oauth.js';
+import { loadConnection, syncConnection, type GmailSyncDeps } from '../spending/gmail/sync.js';
+import { decryptToken, encryptToken } from '../tokenCrypto.js';
+import { getAuthorizerUserId } from './auth.js';
+
+const CORS = corsHeaders('GET,POST,PUT,DELETE,OPTIONS');
+const MANUAL_SYNC_MIN_GAP_MS = 60_000;
+const MAX_EXTRA_SENDERS = 10;
+
+export type GmailStatus = {
+  enabled: boolean;
+  connected: boolean;
+  email: string | null;
+  status: 'active' | 'reconnect' | 'error' | null;
+  banks: BankId[];
+  extraSenders: string[];
+  lastSyncAt: string | null;
+  lastSuccessAt: string | null;
+  backfill: { status: 'pending' | 'running' | 'done' | 'error'; processed: number };
+  counts: { parsed: number; unmatched: number; ignored: number };
+  catalog: { id: BankId; name: string; country: 'CA' | 'IN'; parser: boolean }[];
+};
+
+const SelectionSchema = z
+  .object({
+    banks: z.array(z.string()).max(BANKS.length),
+    extraSenders: z.array(z.string().max(254)).max(MAX_EXTRA_SENDERS).default([]),
+  })
+  .strict();
+
+const ConnectSchema = z
+  .object({
+    code: z.string().min(10).max(2048),
+    state: z.string().min(20).max(200),
+  })
+  .strict();
+
+type Selection = { banks: BankId[]; extraSenders: string[] };
+
+/** Validate a bank selection; null with a message on bad input. */
+export function parseSelection(body: unknown): { ok: true; value: Selection } | { ok: false; message: string } {
+  const parsed = SelectionSchema.safeParse(body);
+  if (!parsed.success) return { ok: false, message: 'Expected {banks: string[], extraSenders?: string[]}' };
+  const banks = [...new Set(parsed.data.banks)];
+  if (!banks.every(isBankId)) return { ok: false, message: 'Unknown bank in banks' };
+  const extra: string[] = [];
+  for (const s of parsed.data.extraSenders) {
+    const n = normalizeSender(s);
+    if (!n) return { ok: false, message: 'Each extra sender must be an email address' };
+    if (!extra.includes(n)) extra.push(n);
+  }
+  if (banks.length === 0 && extra.length === 0) return { ok: false, message: 'Pick at least one bank' };
+  return { ok: true, value: { banks: banks as BankId[], extraSenders: extra } };
+}
+
+export function oauthEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.GMAIL_OAUTH_ENABLED === 'true';
+}
+
+const CATALOG = BANKS.map((b) => ({ id: b.id, name: b.name, country: b.country, parser: b.parser }));
+
+export async function loadGmailStatus(db: SpendingDb, userId: string): Promise<GmailStatus> {
+  const result = await db.query(
+    `SELECT email_address, is_active, sync_status, banks, extra_senders, last_sync, last_success_at,
+            backfill_status, backfill_processed
+       FROM gmail_connections WHERE user_id = $1`,
+    [userId],
+  );
+  const row = result.rows[0] as Record<string, unknown> | undefined;
+  const counts = await db.query(
+    `SELECT status, COUNT(*)::int AS n FROM gmail_messages WHERE user_id = $1 GROUP BY status`,
+    [userId],
+  );
+  const byStatus = new Map(
+    (counts.rows as Array<{ status: string; n: number }>).map((r) => [String(r.status), Number(r.n)]),
+  );
+  const connected = row?.is_active === true;
+  const rawStatus = String(row?.sync_status ?? '');
+  const status: GmailStatus['status'] = !connected
+    ? null
+    : rawStatus === 'reconnect'
+      ? 'reconnect'
+      : rawStatus === 'error'
+        ? 'error'
+        : 'active';
+  const backfillStatus = String(row?.backfill_status ?? 'pending');
+  return {
+    enabled: oauthEnabled(),
+    connected,
+    email: connected && row ? String(row.email_address) : null,
+    status,
+    banks: connected ? ((row?.banks as string[] | null) ?? []).filter(isBankId) : [],
+    extraSenders: connected ? ((row?.extra_senders as string[] | null) ?? []) : [],
+    lastSyncAt: connected ? toIsoOrNull(row?.last_sync) : null,
+    lastSuccessAt: connected ? toIsoOrNull(row?.last_success_at) : null,
+    backfill: {
+      status: (['pending', 'running', 'done', 'error'].includes(backfillStatus)
+        ? backfillStatus
+        : 'pending') as GmailStatus['backfill']['status'],
+      processed: Number(row?.backfill_processed ?? 0),
+    },
+    counts: {
+      parsed: byStatus.get('parsed') ?? 0,
+      unmatched: byStatus.get('unmatched') ?? 0,
+      ignored: (byStatus.get('ignored') ?? 0) + (byStatus.get('dismissed') ?? 0),
+    },
+    catalog: CATALOG,
+  };
+}
+
+export type GmailHandlerDeps = {
+  db?: SpendingDb;
+  fetch?: FetchLike;
+  loadClient?: (key: string) => Promise<OAuthClientConfig>;
+  clientKeyForUser?: (userId: string) => Promise<string>;
+  sync?: GmailSyncDeps;
+};
+
+function route(event: APIGatewayProxyEvent): string {
+  return `${event.httpMethod} ${event.resource ?? event.path ?? ''}`;
+}
+
+export async function handleGmail(
+  event: APIGatewayProxyEvent,
+  deps: GmailHandlerDeps = {},
+): Promise<APIGatewayProxyResult> {
+  if (event.httpMethod === 'OPTIONS') return { statusCode: 204, headers: CORS, body: '' };
+  const userId = getAuthorizerUserId(event);
+  if (!userId) return json(CORS, 401, errorBody(event, 'UNAUTHORIZED', 'Unauthorized'));
+
+  const fetchFn = deps.fetch ?? fetch;
+  const loadClient = deps.loadClient ?? loadClientConfig;
+
+  try {
+    const db = deps.db ?? getAgentPool();
+
+    switch (route(event)) {
+      case 'GET /gmail/status':
+        return json(CORS, 200, await loadGmailStatus(db, userId));
+
+      case 'POST /gmail/auth-url': {
+        if (!oauthEnabled()) {
+          return json(CORS, 503, errorBody(event, 'GMAIL_DISABLED', 'Connecting Gmail is not turned on yet.'));
+        }
+        const sel = parseSelection(parseJsonBody(event));
+        if (!sel.ok) return json(CORS, 400, errorBody(event, 'INVALID_INPUT', sel.message));
+        const clientKey = await (deps.clientKeyForUser ?? clientKeyForUser)(userId);
+        const client = await loadClient(clientKey);
+        const { state, codeChallenge } = await createOAuthState(db, userId, { clientKey, ...sel.value });
+        return json(CORS, 200, { authUrl: buildAuthUrl({ client, state, codeChallenge }) });
+      }
+
+      case 'POST /gmail/connect': {
+        if (!oauthEnabled()) {
+          return json(CORS, 503, errorBody(event, 'GMAIL_DISABLED', 'Connecting Gmail is not turned on yet.'));
+        }
+        const parsed = ConnectSchema.safeParse(parseJsonBody(event));
+        if (!parsed.success) return json(CORS, 400, errorBody(event, 'INVALID_INPUT', 'Expected {code, state}'));
+        const pending = await consumeOAuthState(db, userId, parsed.data.state);
+        if (!pending) {
+          return json(CORS, 400, errorBody(event, 'INVALID_STATE', 'This Gmail link has expired or is not yours. Start again from Connections.'));
+        }
+        const client = await loadClient(pending.clientKey);
+        let tokens;
+        try {
+          tokens = await exchangeCode(fetchFn, client, parsed.data.code, pending.codeVerifier);
+        } catch (error) {
+          console.error('gmail connect: code exchange failed', {
+            code: error instanceof GoogleApiError ? error.code : 'UNKNOWN',
+          });
+          return json(CORS, 400, errorBody(event, 'GMAIL_CONSENT_FAILED', 'Google did not accept the sign-in. Try connecting again.'));
+        }
+        if (!tokens.scope.split(' ').includes('https://www.googleapis.com/auth/gmail.readonly')) {
+          return json(CORS, 400, errorBody(event, 'GMAIL_SCOPE_MISSING', 'Allow CapitalPulse to read email on the Google screen, then try again.'));
+        }
+        if (!tokens.refreshToken) {
+          return json(CORS, 400, errorBody(event, 'GMAIL_NO_REFRESH', 'Google did not grant offline access. Remove CapitalPulse at myaccount.google.com/permissions and connect again.'));
+        }
+        const profile = await createGmailApi(fetchFn, tokens.accessToken).getProfile();
+        await db.query(
+          `INSERT INTO gmail_connections
+             (id, user_id, email_address, access_token, refresh_token, token_expiry, is_active,
+              sync_status, oauth_client_key, banks, extra_senders, backfill_status,
+              backfill_page_token, backfill_processed, sync_watermark, last_error_code)
+           VALUES ($1, $2, $3, $4, $5, to_timestamp($6 / 1000.0), true, 'active', $7, $8::text[], $9::text[],
+                   'pending', NULL, 0, NULL, NULL)
+           ON CONFLICT (user_id) DO UPDATE SET
+             email_address = EXCLUDED.email_address,
+             access_token = EXCLUDED.access_token,
+             refresh_token = EXCLUDED.refresh_token,
+             token_expiry = EXCLUDED.token_expiry,
+             is_active = true,
+             sync_status = 'active',
+             oauth_client_key = EXCLUDED.oauth_client_key,
+             banks = EXCLUDED.banks,
+             extra_senders = EXCLUDED.extra_senders,
+             backfill_status = 'pending',
+             backfill_page_token = NULL,
+             last_error_code = NULL,
+             updated_at = CURRENT_TIMESTAMP`,
+          [
+            `gmail_${userId}`.slice(0, 255),
+            userId,
+            profile.emailAddress.slice(0, 255),
+            await encryptToken(tokens.accessToken),
+            await encryptToken(tokens.refreshToken),
+            tokens.expiresAt,
+            pending.clientKey,
+            pending.banks,
+            pending.extraSenders,
+          ],
+        );
+        return json(CORS, 200, await loadGmailStatus(db, userId));
+      }
+
+      case 'PUT /gmail/banks': {
+        const sel = parseSelection(parseJsonBody(event));
+        if (!sel.ok) return json(CORS, 400, errorBody(event, 'INVALID_INPUT', sel.message));
+        const updated = await db.query(
+          `UPDATE gmail_connections
+              SET banks = $2::text[], extra_senders = $3::text[],
+                  backfill_status = 'pending', backfill_page_token = NULL,
+                  updated_at = CURRENT_TIMESTAMP
+            WHERE user_id = $1 AND is_active = true
+            RETURNING id`,
+          [userId, sel.value.banks, sel.value.extraSenders],
+        );
+        if (updated.rows.length === 0) {
+          return json(CORS, 404, errorBody(event, 'GMAIL_NOT_CONNECTED', 'Gmail is not connected'));
+        }
+        return json(CORS, 200, await loadGmailStatus(db, userId));
+      }
+
+      case 'POST /gmail/sync': {
+        const conn = await loadConnection(db, userId);
+        if (!conn) return json(CORS, 404, errorBody(event, 'GMAIL_NOT_CONNECTED', 'Gmail is not connected'));
+        const recent = await db.query(
+          `SELECT 1 FROM gmail_connections
+            WHERE id = $1 AND last_sync > now() - ($2 || ' milliseconds')::interval`,
+          [conn.id, String(MANUAL_SYNC_MIN_GAP_MS)],
+        );
+        if (recent.rows.length > 0) {
+          return json(CORS, 429, errorBody(event, 'SYNC_TOO_SOON', 'Synced less than a minute ago. Try again shortly.'));
+        }
+        // API Gateway allows 29 s; the scheduled run continues any backfill.
+        const result = await syncConnection(db, conn, {
+          fetch: fetchFn,
+          loadClient,
+          deadline: Date.now() + 22_000,
+          ...deps.sync,
+        });
+        if (result.status === 'reconnect') {
+          return json(CORS, 409, errorBody(event, 'GMAIL_RECONNECT', 'Gmail access has expired. Reconnect Gmail.'));
+        }
+        return json(CORS, 200, {
+          fetched: result.fetched,
+          parsed: result.parsed,
+          unmatched: result.unmatched,
+          backfill: result.backfill,
+        });
+      }
+
+      case 'GET /gmail/review': {
+        const result = await db.query(
+          `SELECT message_id, bank_id, sender, subject, received_at
+             FROM gmail_messages
+            WHERE user_id = $1 AND status = 'unmatched'
+            ORDER BY received_at DESC NULLS LAST
+            LIMIT 100`,
+          [userId],
+        );
+        return json(CORS, 200, {
+          items: (result.rows as Array<Record<string, unknown>>).map((r) => ({
+            id: String(r.message_id),
+            bankId: r.bank_id == null ? null : String(r.bank_id),
+            sender: String(r.sender),
+            subject: String(r.subject ?? ''),
+            receivedAt: toIsoOrNull(r.received_at),
+          })),
+        });
+      }
+
+      case 'POST /gmail/review/{id}/dismiss': {
+        const id = event.pathParameters?.id ?? '';
+        if (!/^[A-Za-z0-9]{6,64}$/.test(id)) {
+          return json(CORS, 400, errorBody(event, 'INVALID_INPUT', 'Invalid message id'));
+        }
+        const result = await db.query(
+          `UPDATE gmail_messages SET status = 'dismissed', updated_at = now()
+            WHERE user_id = $1 AND message_id = $2 AND status = 'unmatched'
+            RETURNING message_id`,
+          [userId, id],
+        );
+        if (result.rows.length === 0) {
+          return json(CORS, 404, errorBody(event, 'NOT_FOUND', 'Email not found'));
+        }
+        return json(CORS, 200, { dismissed: true });
+      }
+
+      case 'DELETE /gmail/connection': {
+        const deleteData = event.queryStringParameters?.deleteData === 'true';
+        const existing = await db.query(
+          `SELECT refresh_token FROM gmail_connections WHERE user_id = $1`,
+          [userId],
+        );
+        const row = existing.rows[0] as { refresh_token: string } | undefined;
+        if (row?.refresh_token) {
+          try {
+            await revokeToken(fetchFn, await decryptToken(String(row.refresh_token)));
+          } catch {
+            console.error('gmail disconnect: revoke failed');
+          }
+        }
+        await db.query(`DELETE FROM gmail_connections WHERE user_id = $1`, [userId]);
+        await db.query(`DELETE FROM gmail_oauth_states WHERE user_id = $1`, [userId]);
+        await db.query(`DELETE FROM gmail_messages WHERE user_id = $1`, [userId]);
+        if (deleteData) {
+          await db.query(`DELETE FROM bank_transactions WHERE user_id = $1 AND source = 'gmail'`, [userId]);
+          await db.query(`DELETE FROM bank_accounts WHERE user_id = $1 AND source = 'gmail'`, [userId]);
+        }
+        return json(CORS, 200, { disconnected: true, dataDeleted: deleteData });
+      }
+
+      default:
+        return json(CORS, 404, errorBody(event, 'NOT_FOUND', 'Unknown route'));
+    }
+  } catch (error) {
+    console.error('gmail handler failed', {
+      requestId: event.requestContext?.requestId,
+      route: route(event),
+      name: (error as Error)?.name,
+      code: error instanceof GoogleApiError ? error.code : undefined,
+    });
+    return json(CORS, 500, errorBody(event, 'INTERNAL', INTERNAL_MESSAGE));
+  }
+}
+
+export const handler = (event: APIGatewayProxyEvent) => handleGmail(event);

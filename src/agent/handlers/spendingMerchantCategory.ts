@@ -43,7 +43,7 @@ export async function setMerchantCategory(
       `SELECT id, COALESCE(merchant_name, description, '') AS merchant
          FROM bank_transactions
         WHERE user_id = $1
-          AND source = 'plaid'
+          AND source IN ('plaid', 'gmail', 'statement', 'shortcut')
           AND spend_kind IN ('purchase', 'refund')`,
       [userId],
     );

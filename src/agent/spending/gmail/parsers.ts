@@ -1,0 +1,314 @@
+/**
+ * Rule-based parsers for bank alert emails. Deterministic: regular
+ * expressions over the email text, no LLM. Each parser returns:
+ *
+ * - `{ status: 'parsed', alert }` for a transaction alert,
+ * - `{ status: 'ignored' }` for bank mail that is not a transaction
+ *   (low-balance warnings, statements, tax notices, duplicate confirmations),
+ * - `{ status: 'unmatched' }` for anything it does not recognise. Unmatched
+ *   emails go to the review list; they are never guessed at.
+ *
+ * Spend rules (same idea as Plaid bank accounts in plaidSync.ts):
+ * - Card purchase -> purchase. Card credit -> refund, or payment when it is a
+ *   payment to the card.
+ * - Bank-account withdrawals with no merchant (RBC "Withdrawal Warning") and
+ *   transfers (NEFT / IMPS / RTGS / own-account) -> other: shown, not counted,
+ *   so a card payment or a move between your own accounts is not counted twice.
+ * - Money in to a bank account -> other (income, dividends, interest).
+ */
+import type { SpendKind } from '../plaidSync.js';
+import type { BankId } from './banks.js';
+
+export type AlertAccountType = 'credit_card' | 'checking' | 'savings';
+
+export type ParsedAlert = {
+  accountType: AlertAccountType;
+  /** Last 4 digits of the card or account, when the email shows them. */
+  last4: string | null;
+  /** Positive amount. */
+  amount: number;
+  currency: string;
+  direction: 'debit' | 'credit';
+  kind: SpendKind;
+  /** Calendar date 'YYYY-MM-DD'. */
+  date: string;
+  merchant: string | null;
+  description: string;
+};
+
+export type ParseResult =
+  | { status: 'parsed'; parser: string; alert: ParsedAlert }
+  | { status: 'ignored'; parser: string }
+  | { status: 'unmatched' };
+
+export type ParseInput = {
+  subject: string;
+  text: string;
+  /** Used when the email shows no transaction date. Epoch ms. */
+  receivedAt: number | null;
+};
+
+const MONTHS: Record<string, number> = {
+  january: 1, february: 2, march: 3, april: 4, may: 5, june: 6,
+  july: 7, august: 8, september: 9, october: 10, november: 11, december: 12,
+  jan: 1, feb: 2, mar: 3, apr: 4, jun: 6, jul: 7, aug: 8, sep: 9, sept: 9, oct: 10, nov: 11, dec: 12,
+};
+
+function ymd(y: number, m: number, d: number): string | null {
+  if (!(y >= 2000 && y <= 2100 && m >= 1 && m <= 12 && d >= 1 && d <= 31)) return null;
+  const t = new Date(Date.UTC(y, m - 1, d));
+  if (t.getUTCMonth() !== m - 1) return null;
+  return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+}
+
+/** "December 16, 2026" -> 2026-12-16. */
+export function parseLongDate(s: string): string | null {
+  const m = /([A-Za-z]{3,9})\.?\s+(\d{1,2}),?\s+(\d{4})/.exec(s);
+  if (!m) return null;
+  const month = MONTHS[m[1]!.toLowerCase()];
+  return month ? ymd(Number(m[3]), month, Number(m[2])) : null;
+}
+
+/** "19/12/26" or "15/10/2026" (day first, as Indian banks write it). */
+export function parseDayFirstDate(s: string): string | null {
+  const m = /(\d{1,2})[/-](\d{1,2})[/-](\d{2}|\d{4})\b/.exec(s);
+  if (!m) return null;
+  const year = m[3]!.length === 2 ? 2000 + Number(m[3]) : Number(m[3]);
+  return ymd(year, Number(m[2]), Number(m[1]));
+}
+
+/** "1,01579.40" / "26,966.75" / "201.44" -> number. Indian grouping included. */
+export function parseAmount(s: string): number | null {
+  const cleaned = s.replace(/,/g, '').trim();
+  if (!/^\d+(\.\d{1,2})?$/.test(cleaned)) return null;
+  const n = Math.round(Number(cleaned) * 100) / 100;
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+function last4Of(masked: string | undefined | null): string | null {
+  if (!masked) return null;
+  const digits = masked.replace(/\D/g, '');
+  return digits.length >= 4 ? digits.slice(-4) : null;
+}
+
+function receivedDate(receivedAt: number | null): string | null {
+  if (receivedAt == null) return null;
+  return new Date(receivedAt).toISOString().slice(0, 10);
+}
+
+/** Value on the line after a "Label:" line (how RBC lays out its detail table). */
+export function labelValue(text: string, label: string): string | null {
+  const lines = text.split('\n');
+  const want = label.toLowerCase();
+  for (let i = 0; i < lines.length - 1; i += 1) {
+    if (lines[i]!.trim().toLowerCase() === want) {
+      const value = lines[i + 1]!.trim();
+      return value.length > 0 ? value : null;
+    }
+  }
+  return null;
+}
+
+function cleanMerchant(s: string | null | undefined): string | null {
+  if (!s) return null;
+  const t = s.replace(/\s+/g, ' ').trim().replace(/\.$/, '');
+  return t.length > 0 ? t.slice(0, 200) : null;
+}
+
+const CARD_PAYMENT = /\b(PAYMENT|PAIEMENT|THANK YOU|MERCI)\b/i;
+
+// ---------------------------------------------------------------------------
+// RBC Royal Bank (rbcroyalbankalerts@alerts.rbc.com)
+// ---------------------------------------------------------------------------
+
+const RBC_IGNORED_SUBJECTS = /low balance|balance alert|statement|e-?transfer (sent|received)|password|sign[- ]in|profile/i;
+
+export function parseRbc(input: ParseInput): ParseResult {
+  const text = input.text;
+  const parser = 'rbc_v1';
+
+  const purchase =
+    /purchase of \$([\d,]+\.\d{2}) was made on your RBC Royal Bank credit card account ([*\dX]+)\s+on ([A-Za-z]+ \d{1,2}, \d{4})(?: towards (.+?)\.\s)?/i.exec(
+      text + ' ',
+    );
+  if (purchase) {
+    const amount = parseAmount(purchase[1]!);
+    const date =
+      parseLongDate(labelValue(text, 'Transaction Date:') ?? '') ?? parseLongDate(purchase[3]!);
+    const merchant = cleanMerchant(labelValue(text, 'Transaction Description:') ?? purchase[4]);
+    if (amount && date) {
+      return {
+        status: 'parsed',
+        parser,
+        alert: {
+          accountType: 'credit_card',
+          last4: last4Of(labelValue(text, 'Account:') ?? purchase[2]),
+          amount,
+          currency: 'CAD',
+          direction: 'debit',
+          kind: 'purchase',
+          date,
+          merchant,
+          description: merchant ?? 'Card purchase',
+        },
+      };
+    }
+  }
+
+  const credit =
+    /credit card account ([*\dX]+)\s+was credited for \$([\d,]+\.\d{2}) on ([A-Za-z]+ \d{1,2}, \d{4})(?: from (.+?)\.\s)?/i.exec(
+      text + ' ',
+    );
+  if (credit) {
+    const amount = parseAmount(credit[2]!);
+    const date = parseLongDate(labelValue(text, 'Transaction Date:') ?? '') ?? parseLongDate(credit[3]!);
+    const merchant = cleanMerchant(labelValue(text, 'Transaction Description:') ?? credit[4]);
+    if (amount && date) {
+      return {
+        status: 'parsed',
+        parser,
+        alert: {
+          accountType: 'credit_card',
+          last4: last4Of(labelValue(text, 'Account:') ?? credit[1]),
+          amount,
+          currency: 'CAD',
+          direction: 'credit',
+          kind: merchant && CARD_PAYMENT.test(merchant) ? 'payment' : 'refund',
+          date,
+          merchant,
+          description: merchant ?? 'Card credit',
+        },
+      };
+    }
+  }
+
+  const withdrawal = /withdrawal of \$([\d,]+\.\d{2}) was debited from your bank account ([*\dX]+)/i.exec(text);
+  if (withdrawal) {
+    const amount = parseAmount(withdrawal[1]!);
+    const date =
+      parseLongDate(labelValue(text, 'Transaction Date:') ?? '') ?? receivedDate(input.receivedAt);
+    if (amount && date) {
+      return {
+        status: 'parsed',
+        parser,
+        alert: {
+          accountType: 'checking',
+          last4: last4Of(withdrawal[2]),
+          amount,
+          currency: 'CAD',
+          direction: 'debit',
+          // No merchant: could be a bill, a transfer or a card payment. Shown, not counted.
+          kind: 'other',
+          date,
+          merchant: null,
+          description: 'Withdrawal',
+        },
+      };
+    }
+  }
+
+  if (RBC_IGNORED_SUBJECTS.test(input.subject)) return { status: 'ignored', parser };
+  return { status: 'unmatched' };
+}
+
+// ---------------------------------------------------------------------------
+// State Bank of India (cbsalerts.sbi@alerts.sbi.bank.in, neftinfo.itps@...)
+// ---------------------------------------------------------------------------
+
+const SBI_TRANSFER = /\b(NEFT|IMPS|RTGS|TRANSFER|TRF|SELF|OWN A\/?C|SBICAP|DEPOSIT BY TRANSFER)\b/i;
+
+export function parseSbi(input: ParseInput): ParseResult {
+  const parser = 'sbi_v1';
+  // English part only: SBI repeats the alert in Hindi after it.
+  const text = input.text.replace(/\s+/g, ' ');
+
+  if (/TDS of INR|statement|e-?statement|OTP|one time password|rewardz/i.test(text + ' ' + input.subject)) {
+    return { status: 'ignored', parser };
+  }
+  // NEFT confirmation that the beneficiary was credited: same money as the debit alert.
+  if (/has been credited to Beneficiary/i.test(text)) return { status: 'ignored', parser };
+
+  // "Your A/C XXXXX808537 has credit for <desc> of Rs 78.75 on 19/12/26."
+  const hasCredit =
+    /A\/C\s*([X\d]+)\s+has (credit|debit) (?:for|by) (.+?) of (?:Rs\.?|INR)\s*([\d,]+(?:\.\d{1,2})?) on (\d{1,2}\/\d{1,2}\/\d{2,4})/i.exec(
+      text,
+    );
+  // "Your A/C XXXXX808537 Credited INR 5627.89 on 04/07/26 -Deposit by transfer from X."
+  const verb =
+    /A\/C\s*([X\d]+)\s+(credited|debited)(?: by| with)? (?:Rs\.?|INR)\s*([\d,]+(?:\.\d{1,2})?) on (\d{1,2}\/\d{1,2}\/\d{2,4})\s*-?\s*([^.]*)/i.exec(
+      text,
+    );
+  // NEFT emails: "A/c Debited: XX8537 Date: 15/10/2026 ... Amount Remitted: INR 25,000.00"
+  const neftDebit = /A\/c Debited:\s*([X\d]+).*?Date:\s*(\d{1,2}\/\d{1,2}\/\d{4}).*?Amount Remitted:\s*INR\s*([\d,]+(?:\.\d{1,2})?)/i.exec(text);
+  const neftCredit = /Credited to Your A\/c:\s*([X\d]+)\s*Amount:\s*INR\s*([\d,]+(?:\.\d{1,2})?)/i.exec(text);
+
+  let last4: string | null = null;
+  let amount: number | null = null;
+  let date: string | null = null;
+  let direction: 'debit' | 'credit' | null = null;
+  let description = '';
+
+  if (hasCredit) {
+    last4 = last4Of(hasCredit[1]);
+    direction = hasCredit[2]!.toLowerCase() === 'debit' ? 'debit' : 'credit';
+    description = hasCredit[3]!;
+    amount = parseAmount(hasCredit[4]!);
+    date = parseDayFirstDate(hasCredit[5]!);
+  } else if (verb) {
+    last4 = last4Of(verb[1]);
+    direction = verb[2]!.toLowerCase().startsWith('debit') ? 'debit' : 'credit';
+    amount = parseAmount(verb[3]!);
+    date = parseDayFirstDate(verb[4]!);
+    description = verb[5]!.trim();
+  } else if (neftDebit) {
+    last4 = last4Of(neftDebit[1]);
+    direction = 'debit';
+    date = parseDayFirstDate(neftDebit[2]!);
+    amount = parseAmount(neftDebit[3]!);
+    description = 'NEFT transfer';
+  } else if (neftCredit) {
+    last4 = last4Of(neftCredit[1]);
+    direction = 'credit';
+    amount = parseAmount(neftCredit[2]!);
+    date = parseDayFirstDate(/Date:\s*(\d{1,2}\/\d{1,2}\/\d{4})/i.exec(text)?.[1] ?? '') ?? receivedDate(input.receivedAt);
+    description = 'NEFT received';
+  }
+
+  if (!direction || !amount || !date) return { status: 'unmatched' };
+
+  const desc = description.replace(/\s+/g, ' ').trim().slice(0, 200) || (direction === 'debit' ? 'Debit' : 'Credit');
+  let kind: SpendKind;
+  if (direction === 'credit') kind = 'other';
+  else kind = SBI_TRANSFER.test(desc) ? 'other' : 'purchase';
+
+  return {
+    status: 'parsed',
+    parser,
+    alert: {
+      accountType: 'savings',
+      last4,
+      amount,
+      currency: 'INR',
+      direction,
+      kind,
+      date,
+      merchant: kind === 'purchase' ? cleanMerchant(desc) : null,
+      description: desc,
+    },
+  };
+}
+
+const PARSERS: Partial<Record<BankId, (input: ParseInput) => ParseResult>> = {
+  rbc: parseRbc,
+  sbi: parseSbi,
+};
+
+/** Generic: statements and OTP mail are never transactions, for any bank. */
+const GENERIC_IGNORED = /\b(statement|e-?statement|otp|one time password|newsletter|offer)\b/i;
+
+export function parseAlert(bankId: BankId | null, input: ParseInput): ParseResult {
+  const parse = bankId ? PARSERS[bankId] : undefined;
+  if (parse) return parse(input);
+  if (GENERIC_IGNORED.test(input.subject)) return { status: 'ignored', parser: 'generic' };
+  return { status: 'unmatched' };
+}
