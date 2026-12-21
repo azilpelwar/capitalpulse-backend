@@ -49,7 +49,10 @@ if (process.env.CI === 'true' && !shouldRunToolsDb) {
     clearTools();
   });
 
-  /** NW excludes null-security TORPHAN; otherwise same fixture FX as summary. */
+  /**
+   * Same total as the portfolio summary: TORPHAN has no security (so no price
+   * series) and is carried at its stored value.
+   */
   function expectedLastCad(): number {
     const usdCad = 1.36;
     const usdInr = 83.5;
@@ -60,7 +63,8 @@ if (process.env.CI === 'true' && !shouldRunToolsDb) {
       75000 * (usdCad / usdInr) +
       1250 * usdCad +
       10000 * (usdCad / usdInr) +
-      500 * usdCad
+      500 * usdCad +
+      36 * usdCad // TORPHAN
     );
   }
 

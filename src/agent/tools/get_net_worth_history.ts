@@ -44,17 +44,33 @@ type NetWorthSqlRow = {
 const EMPTY_MESSAGE = 'No net worth history found for this account.';
 
 /**
- * Positions over time: shares today minus Plaid transactions after each day.
+ * Positions over time: shares today minus Plaid transactions after each day;
+ * holdings with no price series carried at their stored value; nightly
+ * snapshots on their days. Rules are documented on the JS copy.
  * Identical copy of NET_WORTH_POSITIONS_SQL in src/database/models/analytics.js
  * (the agent's tsconfig cannot import it); a test checks they match.
  */
 export const NET_WORTH_POSITIONS_SQL = `
-cur AS (
-  SELECT h.plaid_account_id AS acct, h.security_id, h.currency, SUM(h.shares) AS shares
+held AS (
+  SELECT h.id AS holding_id, h.plaid_account_id AS acct, h.security_id,
+         COALESCE(h.broker_source, '') AS src, h.currency, h.shares,
+         COALESCE(h.current_value, h.shares * h.current_price) AS carried,
+         (s.id IS NOT NULL AND s.is_active AND s.currency = h.currency
+          AND EXISTS (SELECT 1 FROM security_prices p WHERE p.security_id = s.id)) AS priced
   FROM holdings h
-  JOIN securities s ON s.id = h.security_id
-  WHERE h.user_id = $1 AND h.shares > 0 AND s.is_active AND s.currency = h.currency
-  GROUP BY h.plaid_account_id, h.security_id, h.currency
+  LEFT JOIN securities s ON s.id = h.security_id
+  WHERE h.user_id = $1 AND h.shares > 0
+),
+cur AS (
+  SELECT acct, security_id, currency, SUM(shares) AS shares, array_agg(DISTINCT src) AS srcs
+  FROM held
+  WHERE priced
+  GROUP BY acct, security_id, currency
+),
+flat AS (
+  SELECT acct, security_id, src, currency, carried AS value
+  FROM held
+  WHERE NOT priced AND carried IS NOT NULL
 ),
 tx AS (
   SELECT t.plaid_account_id AS acct,
@@ -71,11 +87,13 @@ tx AS (
   WHERE t.user_id = $1 AND t.quantity <> 0 AND t.trade_date > $2::date
 ),
 keys AS (
-  SELECT acct, security_id, currency FROM cur
+  SELECT acct, security_id, currency, srcs FROM cur
   UNION
-  SELECT tx.acct, tx.security_id, s.currency
+  SELECT tx.acct, tx.security_id, s.currency, NULL::text[]
   FROM tx JOIN securities s ON s.id = tx.security_id
   WHERE s.is_active
+    AND NOT EXISTS (SELECT 1 FROM cur c WHERE c.acct = tx.acct AND c.security_id = tx.security_id)
+    AND NOT EXISTS (SELECT 1 FROM flat f WHERE f.acct = tx.acct AND f.security_id = tx.security_id)
 ),
 cov AS (
   SELECT pa.id AS acct, pi.investment_tx_since AS since
@@ -83,14 +101,32 @@ cov AS (
   JOIN plaid_items pi ON pi.id = pa.plaid_item_id
   WHERE pi.user_id = $1 AND pi.investment_tx_since IS NOT NULL
 ),
+snap AS (
+  SELECT snapshot_date AS d, currency, market_value AS value
+  FROM portfolio_snapshots
+  WHERE user_id = $1 AND snapshot_date >= $2::date
+),
+known AS (
+  SELECT DISTINCT hs.snapshot_date AS d, hs.plaid_account_id AS acct, COALESCE(hs.broker_source, '') AS src
+  FROM holding_snapshots hs
+  WHERE hs.user_id = $1 AND hs.snapshot_date >= $2::date
+),
 days AS (
   SELECT DISTINCT sp.price_date AS d
   FROM security_prices sp
   WHERE sp.security_id IN (SELECT security_id FROM keys)
     AND sp.price_date >= $2::date
+  UNION
+  SELECT d FROM snap
+  UNION
+  SELECT g::date
+  FROM generate_series($2::date, CURRENT_DATE, interval '1 day') g
+  WHERE EXTRACT(ISODOW FROM g) < 6
+    AND NOT EXISTS (SELECT 1 FROM keys)
+    AND EXISTS (SELECT 1 FROM flat)
 ),
 pos AS (
-  SELECT days.d, k.security_id, k.currency,
+  SELECT days.d, k.acct, k.srcs, k.security_id, k.currency,
          GREATEST(COALESCE(c.shares, 0) - COALESCE((
            SELECT SUM(tx.quantity) FROM tx
            WHERE tx.acct = k.acct AND tx.security_id = k.security_id AND tx.trade_date > days.d
@@ -101,16 +137,50 @@ pos AS (
   LEFT JOIN cur c ON c.acct IS NOT DISTINCT FROM k.acct AND c.security_id = k.security_id
   LEFT JOIN cov ON cov.acct = k.acct
 ),
-est AS (
-  SELECT pos.d, pos.currency, SUM(pos.shares * px.close) AS value, bool_or(pos.estimated) AS estimated
+val AS (
+  SELECT pos.d, pos.acct, pos.srcs, pos.currency,
+         pos.shares * COALESCE(px.before, px.after) AS value,
+         (pos.estimated OR px.before IS NULL) AS estimated
   FROM pos
-  JOIN LATERAL (
-    SELECT p.close FROM security_prices p
-    WHERE p.security_id = pos.security_id AND p.price_date <= pos.d
-    ORDER BY p.price_date DESC LIMIT 1
-  ) px ON true
-  WHERE pos.shares > 0
-  GROUP BY pos.d, pos.currency
+  CROSS JOIN LATERAL (
+    SELECT (SELECT p.close FROM security_prices p
+             WHERE p.security_id = pos.security_id AND p.price_date <= pos.d
+             ORDER BY p.price_date DESC LIMIT 1) AS before,
+           (SELECT p.close FROM security_prices p
+             WHERE p.security_id = pos.security_id AND p.price_date > pos.d
+             ORDER BY p.price_date ASC LIMIT 1) AS after
+  ) px
+  WHERE pos.shares > 0 AND COALESCE(px.before, px.after) IS NOT NULL
+  UNION ALL
+  SELECT days.d, f.acct, ARRAY[f.src], f.currency, f.value, true
+  FROM days CROSS JOIN flat f
+),
+est AS (
+  SELECT d, currency, SUM(value) AS value, bool_or(estimated) AS estimated
+  FROM val
+  GROUP BY d, currency
+),
+late AS (
+  SELECT v.d, v.currency, SUM(v.value) AS value
+  FROM val v
+  WHERE v.d IN (SELECT d FROM snap)
+    AND EXISTS (SELECT 1 FROM known k WHERE k.d = v.d)
+    AND NOT EXISTS (
+      SELECT 1 FROM known k
+      WHERE k.d = v.d
+        AND CASE WHEN v.acct IS NOT NULL THEN k.acct = v.acct
+                 ELSE k.acct IS NULL AND k.src = ANY(v.srcs) END
+    )
+  GROUP BY v.d, v.currency
+),
+nw AS (
+  SELECT d, currency, value, CASE WHEN estimated THEN 'estimated' ELSE 'rebuilt' END AS kind
+  FROM est
+  WHERE d NOT IN (SELECT d FROM snap)
+  UNION ALL
+  SELECT d, currency, value, 'actual' FROM snap
+  UNION ALL
+  SELECT d, currency, value, 'estimated' FROM late
 )`;
 
 /**
@@ -124,16 +194,8 @@ export function buildNetWorthHistorySql(): string {
 
   return `
 WITH ${NET_WORTH_POSITIONS_SQL.trim()},
-snap AS (
-  SELECT snapshot_date AS d, currency, market_value AS value
-  FROM portfolio_snapshots
-  WHERE user_id = $1 AND snapshot_date >= $2::date
-),
 merged AS (
-  SELECT d, currency, value, estimated FROM est
-  WHERE d NOT IN (SELECT d FROM snap)
-  UNION ALL
-  SELECT d, currency, value, false FROM snap
+  SELECT d, currency, value, (kind = 'estimated') AS estimated FROM nw
 ),
 converted AS (
   SELECT m.d, m.estimated, m.currency, m.value,
