@@ -1,6 +1,7 @@
 /**
  * PUT /spending/merchant-category {merchant, category} -> {updated}
  *
+ * `category` is a built-in category or one of the caller's custom keys.
  * Saves a per-user override (merchant_categories) and re-labels that user's
  * card rows for the same normalized merchant (category_source = 'user').
  * Every statement is scoped by the authorizer userId.
@@ -8,7 +9,7 @@
 import type { APIGatewayProxyEvent, APIGatewayProxyResult } from 'aws-lambda';
 import { z } from 'zod';
 import { getAgentPool } from '../db.js';
-import { normalizeMerchantKey, SPENDING_CATEGORIES } from '../spending/categories.js';
+import { isCategoryKey, isSpendingCategory, normalizeMerchantKey } from '../spending/categories.js';
 import { withTransaction, type SpendingDb, type SpendingPool } from '../spending/db.js';
 import { corsHeaders, errorBody, INTERNAL_MESSAGE, json, parseJsonBody } from '../spending/http.js';
 import { getAuthorizerUserId } from './auth.js';
@@ -18,20 +19,28 @@ const CORS = corsHeaders('PUT,OPTIONS');
 const BodySchema = z
   .object({
     merchant: z.string().trim().min(1).max(200),
-    category: z.enum(SPENDING_CATEGORIES),
+    category: z.string().refine(isCategoryKey),
   })
   .strict();
 
-/** Apply an override for one user. Returns how many rows changed. */
+/**
+ * Apply an override for one user. Returns how many rows changed, null when the
+ * merchant has no letters, or 'unknown_category' when a custom key is not one
+ * of the user's categories.
+ */
 export async function setMerchantCategory(
   pool: SpendingPool,
   userId: string,
   merchant: string,
   category: string,
-): Promise<number | null> {
+): Promise<number | null | 'unknown_category'> {
   const key = normalizeMerchantKey(merchant);
   if (!key) return null;
   return withTransaction(pool, async (db: SpendingDb) => {
+    if (!isSpendingCategory(category)) {
+      const own = await db.query(`SELECT 1 FROM user_categories WHERE user_id = $1 AND key = $2`, [userId, category]);
+      if (own.rows.length === 0) return 'unknown_category' as const;
+    }
     await db.query(
       `INSERT INTO merchant_categories (user_id, merchant_key, category, updated_at)
        VALUES ($1, $2, $3, now())
@@ -83,6 +92,9 @@ export async function handleMerchantCategory(
       parsed.data.merchant,
       parsed.data.category,
     );
+    if (updated === 'unknown_category') {
+      return json(CORS, 400, errorBody(event, 'INVALID_INPUT', 'Unknown category'));
+    }
     if (updated === null) {
       return json(CORS, 400, errorBody(event, 'INVALID_INPUT', 'Merchant name has no letters'));
     }

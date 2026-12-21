@@ -1,5 +1,9 @@
 import {
   CATEGORY_RULES,
+  cleanCategoryLabel,
+  customCategoryKey,
+  isCategoryKey,
+  isCustomCategoryKey,
   isSpendingCategory,
   mapPlaidCategory,
   normalizeMerchantKey,
@@ -48,6 +52,24 @@ describe('ruleCategory', () => {
     ['EXAMPLE HOTEL', 'travel'],
     ['ANNUAL FEE', 'fees'],
     ['EXAMPLE HARDWARE', 'home'],
+    // Real RBC alert merchants that used to land in Other (Dec 2026).
+    ['QUEEN?S CROSS FOOD HAL', 'dining'],
+    ['DIL SE PATIO', 'dining'],
+    ['ONTOP WASH AND DETAILI', 'transport'],
+    ['401 DIXIE MAZDA', 'transport'],
+    ['IMPARK S2P', 'transport'],
+    ['TORONTO PARKING AUTHOR', 'transport'],
+    ['VIRGIN PLUS', 'bills'],
+    ['INDIGO - BAY ADELAIDE', 'shopping'],
+    ['TIM HORTONS #2952', 'dining'],
+    // Order-sensitive names.
+    ['SHOPPERS DRUG MART #123', 'health'],
+    ['ENBRIDGE GAS', 'bills'],
+    ['ROGERS CENTRE', 'entertainment'],
+    ['CANADIAN TIRE GAS BAR', 'transport'],
+    ['CANADIAN TIRE #123', 'home'],
+    ['GOOGLE STORAGE', 'subscriptions'],
+    ['OLIVE GARDEN', 'dining'],
   ])('%s -> %s', (merchant, expected) => {
     expect(ruleCategory(merchant)).toBe(expected);
   });
@@ -109,8 +131,56 @@ describe('resolveCategory precedence', () => {
     expect(resolveCategory({ merchant: 'ZZQX WIDGETS' })).toEqual({ category: 'other', source: null });
   });
 
+  it('accepts a custom category key as an override', () => {
+    const overrides = new Map([['EXAMPLE GROCER', 'c_costco_runs']]);
+    expect(resolveCategory({ merchant: 'EXAMPLE GROCER', overrides })).toEqual({ category: 'c_costco_runs', source: 'user' });
+  });
+
+  it('learned Plaid category beats rules but not Plaid or the user', () => {
+    const learned = new Map([['EXAMPLE GROCER', 'shopping'], ['UNCLE EXAMPLE', 'dining']]);
+    expect(resolveCategory({ merchant: 'EXAMPLE GROCER #4', learned })).toEqual({ category: 'shopping', source: 'learned' });
+    expect(resolveCategory({ merchant: 'UNCLE EXAMPLE', learned })).toEqual({ category: 'dining', source: 'learned' });
+    expect(resolveCategory({ merchant: 'EXAMPLE GROCER', learned, plaid: { primary: 'TRAVEL' } }).source).toBe('plaid');
+    expect(
+      resolveCategory({ merchant: 'EXAMPLE GROCER', learned, overrides: new Map([['EXAMPLE GROCER', 'home']]) }).source,
+    ).toBe('user');
+  });
+
+  it('ignores a learned value that is not a built-in category', () => {
+    const learned = new Map([['EXAMPLE GROCER', 'c_custom'], ['ZZQX WIDGETS', 'other']]);
+    expect(resolveCategory({ merchant: 'EXAMPLE GROCER', learned }).source).toBe('rule');
+    expect(resolveCategory({ merchant: 'ZZQX WIDGETS', learned })).toEqual({ category: 'other', source: null });
+  });
+
   it('ignores an override that is not a known category', () => {
     const overrides = new Map([['EXAMPLE GROCER', 'not-a-category']]);
     expect(resolveCategory({ merchant: 'EXAMPLE GROCER', overrides }).source).toBe('rule');
+  });
+});
+
+describe('custom category keys', () => {
+  it('slugs a label into a c_ key', () => {
+    expect(customCategoryKey('Car & parking!')).toBe('c_car_parking');
+    expect(customCategoryKey('  Kids  ')).toBe('c_kids');
+    expect(customCategoryKey('Café')).toBe('c_cafe');
+    expect(customCategoryKey('!!!')).toBeNull();
+    expect(customCategoryKey('x'.repeat(80))).toBe(`c_${'x'.repeat(40)}`);
+  });
+
+  it('recognises built-in and custom keys only', () => {
+    expect(isCustomCategoryKey('c_kids')).toBe(true);
+    expect(isCustomCategoryKey('kids')).toBe(false);
+    expect(isCustomCategoryKey('c_Kids')).toBe(false);
+    expect(isCustomCategoryKey(`c_${'a'.repeat(41)}`)).toBe(false);
+    expect(isCategoryKey('dining')).toBe(true);
+    expect(isCategoryKey('c_kids')).toBe(true);
+    expect(isCategoryKey('payment')).toBe(false);
+  });
+
+  it('cleans labels', () => {
+    expect(cleanCategoryLabel('  Kids   stuff ')).toBe('Kids stuff');
+    expect(cleanCategoryLabel('')).toBeNull();
+    expect(cleanCategoryLabel('x'.repeat(41))).toBeNull();
+    expect(cleanCategoryLabel(42)).toBeNull();
   });
 });

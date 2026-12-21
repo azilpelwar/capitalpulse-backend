@@ -2,7 +2,13 @@
  * Spending categories and how a card transaction gets one.
  *
  * Precedence: the user's own override (merchant_categories) wins, then Plaid's
- * personal_finance_category, then the keyword rules below, then 'other'.
+ * personal_finance_category, then what Plaid said about the same merchant on
+ * another of the user's accounts ('learned'), then the keyword rules below,
+ * then 'other'. No AI is used (Ankur, Dec 21): Gmail-derived merchant text
+ * stays inside our own rules.
+ *
+ * Users can add their own categories (user_categories, migration 018). Their
+ * keys look like 'c_coffee_runs' and never collide with a built-in key.
  *
  * Merchant text is untrusted input. It is only matched against fixed keyword
  * lists here; it is never interpreted.
@@ -26,13 +32,49 @@ export const SPENDING_CATEGORIES = [
 
 export type SpendingCategory = (typeof SPENDING_CATEGORIES)[number];
 
-export type CategorySource = 'plaid' | 'rule' | 'user';
+export type CategorySource = 'plaid' | 'rule' | 'user' | 'learned';
 
 export function isSpendingCategory(value: unknown): value is SpendingCategory {
   return (
     typeof value === 'string' &&
     (SPENDING_CATEGORIES as readonly string[]).includes(value)
   );
+}
+
+/** Key of a user-defined category: 'c_' + 1..40 of [a-z0-9_]. */
+const CUSTOM_KEY_RE = /^c_[a-z0-9_]{1,40}$/;
+
+export function isCustomCategoryKey(value: unknown): value is string {
+  return typeof value === 'string' && CUSTOM_KEY_RE.test(value);
+}
+
+/** A built-in category or a well-formed custom key (existence is checked elsewhere). */
+export function isCategoryKey(value: unknown): value is string {
+  return isSpendingCategory(value) || isCustomCategoryKey(value);
+}
+
+/**
+ * Key for a new custom category label: "Car & parking!" -> "c_car_parking".
+ * Returns null when the label has no letters or digits.
+ */
+export function customCategoryKey(label: string): string | null {
+  const slug = label
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 40)
+    .replace(/_+$/g, '');
+  return slug ? `c_${slug}` : null;
+}
+
+/** Display label for a new custom category: trimmed, single spaces, 1..40 chars. */
+export function cleanCategoryLabel(label: unknown): string | null {
+  if (typeof label !== 'string') return null;
+  const s = label.replace(/[\u0000-\u001f\u007f]/g, '').replace(/\s+/g, ' ').trim();
+  if (s.length === 0 || s.length > 40) return null;
+  return s;
 }
 
 /** Plaid personal_finance_category (PFCv1/v2 share these primaries). */
@@ -150,51 +192,112 @@ export function isPlaidIncome(pfc: PlaidPersonalFinanceCategory): boolean {
  * UBER). Words are generic merchant types plus a few large Canadian chains.
  */
 export const CATEGORY_RULES: ReadonlyArray<{ category: SpendingCategory; words: readonly string[] }> = [
-  { category: 'dining', words: ['UBER EATS', 'UBEREATS', 'DOORDASH', 'SKIP THE DISHES', 'SKIPTHEDISHES'] },
+  // Specific names that a broader word further down would get wrong.
+  { category: 'entertainment', words: ['ROGERS CENTRE', 'ROGERS ARENA', 'SCOTIABANK ARENA', 'BUDWEISER STAGE'] },
+  { category: 'bills', words: ['ENBRIDGE'] },
+  { category: 'transport', words: ['CANADIAN TIRE GAS', 'COSTCO GAS', 'COSTCO FUEL', 'INDIGO PARK'] },
+  { category: 'dining', words: ['UBER EATS', 'UBEREATS', 'DOORDASH', 'SKIP THE DISHES', 'SKIPTHEDISHES', 'FANTUAN', 'RITUAL'] },
   {
     category: 'subscriptions',
-    words: ['NETFLIX', 'SPOTIFY', 'DISNEY PLUS', 'DISNEYPLUS', 'CRAVE', 'APPLE COM BILL', 'GOOGLE STORAGE', 'YOUTUBE PREMIUM', 'PRIME VIDEO', 'AMAZON PRIME', 'PATREON', 'SUBSCRIPTION'],
+    words: [
+      'NETFLIX', 'SPOTIFY', 'DISNEY PLUS', 'DISNEYPLUS', 'CRAVE', 'APPLE COM BILL', 'GOOGLE STORAGE', 'GOOGLE ONE',
+      'YOUTUBE PREMIUM', 'YOUTUBEPREMIUM', 'PRIME VIDEO', 'AMAZON PRIME', 'PATREON', 'SUBSCRIPTION', 'OPENAI', 'CHATGPT',
+      'ANTHROPIC', 'CLAUDE AI', 'ADOBE', 'DROPBOX', 'ICLOUD', 'AUDIBLE', 'KINDLE UNLTD', 'MICROSOFT', 'MSFT',
+      'NYTIMES', 'GLOBE AND MAIL', 'PARAMOUNT', 'HOTSTAR', 'SONYLIV', 'ZEE', 'GITHUB', 'NOTION', 'CANVA',
+    ],
   },
   {
     category: 'groceries',
-    words: ['GROCER*', 'SUPERMARKET', 'SUPERSTORE', 'FOOD BASICS', 'NO FRILLS', 'NOFRILLS', 'LOBLAWS', 'METRO', 'SOBEYS', 'FRESHCO', 'FARM BOY', 'FARMBOY', 'WALMART SUPERCENTER', 'COSTCO WHOLESALE'],
+    words: [
+      'GROCER*', 'SUPERMARKET', 'SUPERSTORE', 'FOOD BASICS', 'NO FRILLS', 'NOFRILLS', 'LOBLAWS', 'METRO', 'SOBEYS',
+      'FRESHCO', 'FARM BOY', 'FARMBOY', 'WALMART SUPERCENTER', 'COSTCO WHOLESALE', 'WHOLE FOODS', 'FOODLAND',
+      'ZEHRS', 'FORTINOS', 'VALU MART', 'YOUR INDEPENDENT', 'LONGO', 'NATIONS FRESH', 'ADONIS', 'BULK BARN',
+      'PATEL BROTHERS', 'IQBAL', 'BLUE SKY', 'FRUITS', 'PRODUCE', 'BUTCHER*', 'MEAT', 'HALAL', 'MARKET',
+      'SPICE', 'INSTACART', 'VOILA', 'PC EXPRESS',
+    ],
   },
   {
     category: 'dining',
-    words: ['RESTAURANT', 'RESTO', 'CAFE', 'COFFEE', 'TIM HORTONS', 'STARBUCKS', 'MCDONALD*', 'PIZZA', 'SUSHI', 'BURGER', 'BAKERY', 'BISTRO', 'GRILL', 'DINER', 'PUB', 'BAR', 'KITCHEN',],
+    words: [
+      'RESTAURANT*', 'RESTO', 'CAFE', 'COFFEE', 'TIM HORTONS', 'STARBUCKS', 'MCDONALD*', 'PIZZA*', 'SUSHI', 'BURGER*',
+      'BAKERY', 'BISTRO', 'GRILL', 'DINER', 'PUB', 'BAR', 'KITCHEN', 'FOOD HAL*', 'FOOD COURT', 'FOOD TRUCK', 'PATIO',
+      'TAVERN', 'BRASSERIE', 'EATERY', 'EATS', 'TAQUERIA', 'SHAWARMA', 'BIRYANI', 'CURRY', 'DHABA', 'TANDOOR*',
+      'MASALA', 'NOODLE*', 'RAMEN', 'PHO', 'THAI', 'WINGS', 'CHICKEN', 'SUBWAY', 'WENDY*', 'POPEYES', 'KFC',
+      'DOMINO*', 'HARVEY*', 'MARY BROWN*', 'CHIPOTLE', 'BOOSTER JUICE', 'SECOND CUP', 'BALZAC*', 'BOSTON PIZZA',
+      'SWISS CHALET', 'KELSEY*', 'MONTANA*', 'SCADDABUSH', 'EARLS', 'CACTUS CLUB', 'THE KEG', 'DELI', 'BAGEL*',
+      'DONUT*', 'GELATO', 'ICE CREAM', 'BUBBLE TEA', 'CHATIME', 'TEA', 'JUICE', 'BREWERY', 'BREW*', 'LOUNGE',
+      'PANERA', 'OSMOW*', 'FRESHII', 'BARBURRITO', 'MUCHO BURRITO', 'BURRITO*', 'TACO*', 'POKE', 'OLIVE GARDEN', 'SWEETS',
+    ],
   },
   {
     category: 'transport',
-    words: ['UBER', 'LYFT', 'PRESTO', 'TTC', 'GO TRANSIT', 'PETRO', 'ESSO', 'SHELL', 'PIONEER', 'ULTRAMAR', 'HUSKY', 'CHEVRON', 'GAS', 'FUEL', 'PARKING', 'IMPARK', 'ETR'],
+    words: [
+      'UBER', 'LYFT', 'PRESTO', 'TTC', 'GO TRANSIT', 'METROLINX', 'UP EXPRESS', 'BIKE SHARE', 'COMMUNAUTO',
+      'PETRO*', 'ESSO', 'SHELL', 'PIONEER', 'ULTRAMAR', 'HUSKY', 'CHEVRON', 'MOBIL', 'GAS', 'FUEL',
+      'PARKING', 'IMPARK', 'HONK', 'PAYBYPHONE', 'PRECISE PARKLINK', 'ETR',
+      'CAR WASH', 'WASH', 'DETAIL*', 'AUTO*', 'COLLISION', 'MECHANIC*', 'GARAGE', 'LUBE', 'MIDAS', 'TIRES',
+      'KAL TIRE', 'MAZDA', 'TOYOTA', 'HONDA', 'NISSAN', 'HYUNDAI', 'KIA', 'FORD', 'CHEVROLET', 'GMC', 'BMW',
+      'MERCEDES', 'AUDI', 'VOLKSWAGEN', 'VW', 'SUBARU', 'LEXUS', 'ACURA', 'TESLA', 'VOLVO', 'JEEP', 'DODGE',
+    ],
   },
   {
     category: 'travel',
-    words: ['AIR CANADA', 'WESTJET', 'PORTER', 'AIRLINE', 'AIRWAYS', 'HOTEL', 'MOTEL', 'AIRBNB', 'EXPEDIA', 'BOOKING COM', 'VIA RAIL', 'MARRIOTT', 'HILTON', 'ENTERPRISE RENT', 'AVIS', 'HERTZ'],
+    words: [
+      'AIR CANADA', 'WESTJET', 'PORTER', 'FLAIR', 'AIRLINE*', 'AIRWAYS', 'AIR INDIA', 'EMIRATES', 'LUFTHANSA',
+      'KLM', 'AIRPORT', 'GTAA', 'DUTY FREE', 'HOTEL*', 'MOTEL', 'INN', 'RESORT', 'HOSTEL', 'AIRBNB', 'EXPEDIA',
+      'BOOKING COM', 'TRIVAGO', 'VIA RAIL', 'MARRIOTT', 'HILTON', 'HYATT', 'ENTERPRISE RENT', 'AVIS', 'HERTZ',
+      'BUDGET RENT', 'NATIONAL CAR', 'MAKEMYTRIP',
+    ],
   },
   {
     category: 'health',
-    words: ['PHARMA*', 'SHOPPERS DRUG', 'REXALL', 'DRUG MART', 'DENT*', 'CLINIC', 'MEDICAL', 'OPTOMETR*', 'PHYSIO*', 'HOSPITAL'],
+    words: [
+      'PHARMA*', 'SHOPPERS DRUG', 'REXALL', 'DRUG MART', 'DRUG*', 'GUARDIAN', 'DENT*', 'CLINIC', 'MEDICAL',
+      'OPTOMETR*', 'OPTICAL', 'PHYSIO*', 'CHIRO*', 'HOSPITAL', 'LIFELABS', 'DYNACARE', 'VET*', 'ANIMAL HOSP*',
+    ],
   },
   {
     category: 'bills',
-    words: ['HYDRO', 'ENBRIDGE', 'ROGERS', 'BELL CANADA', 'TELUS', 'FIDO', 'KOODO', 'VIRGIN PLUS', 'FREEDOM MOBILE', 'INSURANCE', 'UTILIT*', 'TELECOM', 'INTERNET', 'CITY OF', 'TAX'],
+    words: [
+      'HYDRO', 'ENBRIDGE', 'ALECTRA', 'RELIANCE', 'ENERCARE', 'ROGERS', 'BELL CANADA', 'BELL MOBILITY', 'TELUS',
+      'FIDO', 'KOODO', 'VIRGIN PLUS', 'VIRGIN MOBILE', 'FREEDOM MOBILE', 'PUBLIC MOBILE', 'CHATR', 'LUCKY MOBILE',
+      'TEKSAVVY', 'INSURANCE', 'INSUR*', 'UTILIT*', 'TELECOM', 'INTERNET', 'CITY OF', 'TAX', 'SERVICEONTARIO',
+      'SERVICE ONTARIO', 'RECEIVER GENERAL', 'CRA',
+    ],
   },
   {
     category: 'entertainment',
-    words: ['CINEPLEX', 'CINEMA', 'THEATRE', 'THEATER', 'TICKETMASTER', 'STEAM', 'PLAYSTATION', 'XBOX', 'NINTENDO', 'MUSEUM', 'CONCERT'],
+    words: [
+      'CINEPLEX', 'CINEMA', 'THEATRE', 'THEATER', 'TICKETMASTER', 'STUBHUB', 'STEAM', 'PLAYSTATION', 'XBOX',
+      'NINTENDO', 'MUSEUM', 'CONCERT', 'GOLF', 'BOWL*', 'ARCADE', 'RIPLEY*', 'CN TOWER', 'WONDERLAND', 'ZOO',
+      'AQUARIUM', 'SKI', 'BOOKMYSHOW',
+    ],
   },
   {
     category: 'home',
-    words: ['HOME DEPOT', 'RONA', 'LOWES', 'IKEA', 'CANADIAN TIRE', 'HOME HARDWARE', 'STRUCTUBE', 'WAYFAIR', 'HARDWARE', 'FURNITURE'],
+    words: [
+      'HOME DEPOT', 'RONA', 'LOWES', 'IKEA', 'CANADIAN TIRE', 'HOME HARDWARE', 'STRUCTUBE', 'WAYFAIR', 'HARDWARE',
+      'FURNITURE', 'HOMESENSE', 'BED BATH', 'LEON*', 'THE BRICK', 'SLEEP COUNTRY', 'LUMBER', 'GARDEN*', 'NURSERY',
+      'PLUMB*', 'CLEANING', 'MOVING', 'STORAGE', 'PAINT*',
+    ],
   },
   {
     category: 'personal',
-    words: ['SALON', 'BARBER', 'SPA', 'GYM', 'FITNESS', 'GOODLIFE', 'YOGA', 'SEPHORA', 'BEAUTY'],
+    words: [
+      'SALON', 'BARBER*', 'SPA', 'GYM', 'FITNESS', 'GOODLIFE', 'YOGA', 'SEPHORA', 'BEAUTY', 'NAIL*', 'LASER',
+      'WAX*', 'MASSAGE', 'DRY CLEAN*', 'CLEANERS', 'LAUNDR*', 'TAILOR*', 'COSMETIC*',
+    ],
   },
-  { category: 'fees', words: ['ANNUAL FEE', 'INTEREST CHARGE', 'PURCHASE INTEREST', 'CASH ADVANCE FEE', 'OVERLIMIT FEE', 'LATE FEE', 'SERVICE CHARGE', 'FOREIGN TRANSACTION FEE'] },
+  { category: 'fees', words: ['ANNUAL FEE', 'INTEREST CHARGE', 'PURCHASE INTEREST', 'CASH ADVANCE FEE', 'OVERLIMIT FEE', 'LATE FEE', 'SERVICE CHARGE', 'FOREIGN TRANSACTION FEE', 'MONTHLY FEE', 'NSF'] },
   {
     category: 'shopping',
-    words: ['AMAZON', 'AMZN', 'WALMART', 'COSTCO', 'BEST BUY', 'WINNERS', 'HUDSON BAY', 'DOLLARAMA', 'INDIGO', 'APPLE STORE', 'STORE', 'SHOP', 'MALL', 'BOUTIQUE', 'OUTLET'],
+    words: [
+      'AMAZON', 'AMZN', 'WALMART', 'COSTCO', 'BEST BUY', 'WINNERS', 'MARSHALLS', 'HUDSON BAY', 'DOLLARAMA', 'DOLLAR',
+      'GIANT TIGER', 'INDIGO', 'CHAPTERS', 'APPLE STORE', 'STAPLES', 'MICHAELS', 'SPORT CHEK', 'SPORTCHEK',
+      'DECATHLON', 'LULULEMON', 'ROOTS', 'ARITZIA', 'SIMONS', 'UNIQLO', 'ZARA', 'OLD NAVY', 'GAP', 'NIKE', 'ADIDAS',
+      'TEMU', 'SHEIN', 'ETSY', 'EBAY', 'ALIEXPRESS', 'SHOPIFY', 'TOYS', 'STORE', 'SHOP', 'MALL', 'BOUTIQUE',
+      'OUTLET', 'FLIPKART', 'MYNTRA',
+    ],
   },
 ];
 
@@ -241,22 +344,28 @@ export function ruleCategory(merchant: string | null | undefined): SpendingCateg
   return null;
 }
 
-export type CategoryDecision = { category: SpendingCategory; source: CategorySource | null };
+/** `category` is a built-in category or a user's custom key (from an override). */
+export type CategoryDecision = { category: string; source: CategorySource | null };
 
 /**
- * Resolve a category: user override, then Plaid, then rule, then 'other'.
- * `overrides` maps normalized merchant key -> category.
+ * Resolve a category: user override, then Plaid, then learned, then rule,
+ * then 'other'. `overrides` maps normalized merchant key -> category (built-in
+ * or custom key); `learned` maps normalized merchant key -> the category Plaid
+ * gave that merchant on another of the user's accounts.
  */
 export function resolveCategory(args: {
   merchant: string | null | undefined;
   plaid?: PlaidPersonalFinanceCategory;
   overrides?: ReadonlyMap<string, string>;
+  learned?: ReadonlyMap<string, string>;
 }): CategoryDecision {
   const key = normalizeMerchantKey(args.merchant);
   const override = key ? args.overrides?.get(key) : undefined;
-  if (isSpendingCategory(override)) return { category: override, source: 'user' };
+  if (isCategoryKey(override)) return { category: override, source: 'user' };
   const fromPlaid = mapPlaidCategory(args.plaid);
   if (fromPlaid) return { category: fromPlaid, source: 'plaid' };
+  const learned = key ? args.learned?.get(key) : undefined;
+  if (isSpendingCategory(learned) && learned !== 'other') return { category: learned, source: 'learned' };
   const fromRule = ruleCategory(args.merchant);
   if (fromRule) return { category: fromRule, source: 'rule' };
   return { category: 'other', source: null };

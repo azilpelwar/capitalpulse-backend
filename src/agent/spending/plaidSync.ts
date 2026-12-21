@@ -27,6 +27,7 @@ import {
   isPlaidIncome,
   isPlaidTransferLike,
   resolveCategory,
+  type CategorySource,
   type PlaidPersonalFinanceCategory,
 } from './categories.js';
 import {
@@ -172,7 +173,7 @@ export type MappedPlaidRow = {
   merchant: string;
   description: string;
   category: string;
-  categorySource: 'plaid' | 'rule' | 'user' | null;
+  categorySource: CategorySource | null;
 };
 
 /** Our bank_accounts.account_type for the Plaid accounts we track. */

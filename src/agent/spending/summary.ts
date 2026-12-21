@@ -12,8 +12,8 @@
  * - Day / week / month boundaries use the caller's IANA time zone. Rows carry
  *   a calendar date (DATE column), compared against "today" in that zone.
  */
-import { isSpendingCategory, type SpendingCategory } from './categories.js';
-import { toIsoOrNull, type SpendingDb } from './db.js';
+import { isSpendingCategory } from './categories.js';
+import { loadCustomCategories, toIsoOrNull, type CustomCategory, type SpendingDb } from './db.js';
 import type { SpendKind } from './plaidSync.js';
 
 export type SpendingSourceStatus = 'ok' | 'error' | 'login_required';
@@ -41,7 +41,8 @@ export interface SpendingSummary {
   today: { total: number; count: number };
   week: { total: number; count: number };
   month: { total: number; count: number; label: string; previousMonthToDateTotal: number | null };
-  byCategory: { category: SpendingCategory; total: number; count: number }[];
+  /** `category` is a built-in key or one of `customCategories[].key`. */
+  byCategory: { category: string; total: number; count: number }[];
   byCard: {
     cardId: string;
     label: string;
@@ -56,12 +57,14 @@ export interface SpendingSummary {
     date: string;
     merchant: string;
     amount: number;
-    category: SpendingCategory;
+    category: string;
     cardLabel: string;
     pending: boolean;
     source: SpendingRowSource;
   }[];
   otherCurrencies: { currency: string; monthTotal: number }[];
+  /** The user's own categories, so clients can label custom keys. */
+  customCategories: CustomCategory[];
   /**
    * Money in this month: spend_kind 'income' (deposits, salary, money from
    * others). Own-account transfers are paired off and never appear here.
@@ -205,8 +208,10 @@ function isSpend(row: SummaryRow): boolean {
   return !row.isDuplicate && (row.kind === 'purchase' || row.kind === 'refund');
 }
 
-function toCategory(value: string | null): SpendingCategory {
-  return isSpendingCategory(value) ? value : 'other';
+/** A built-in key, or a custom key the user still has; anything else is 'other'. */
+function toCategory(value: string | null, custom: ReadonlySet<string>): string {
+  if (isSpendingCategory(value)) return value;
+  return value !== null && custom.has(value) ? value : 'other';
 }
 
 /** Pure summary builder. `now` and `tz` decide today / week / month. */
@@ -216,7 +221,9 @@ export function buildSpendingSummary(
   sources: readonly SummarySource[],
   now: Date,
   tz: string,
+  customCategories: readonly CustomCategory[] = [],
 ): SpendingSummary {
+  const customKeys = new Set(customCategories.map((c) => c.key));
   const timezone = isValidTimeZone(tz) ? tz : DEFAULT_TIMEZONE;
   const w = summaryWindows(localDate(now, timezone));
   const currency = primaryCurrency(accounts);
@@ -248,9 +255,9 @@ export function buildSpendingSummary(
 
   const monthRows = primary.filter((r) => r.date >= w.monthStart);
 
-  const byCategoryMap = new Map<SpendingCategory, { cents: number; count: number }>();
+  const byCategoryMap = new Map<string, { cents: number; count: number }>();
   for (const r of monthRows) {
-    const c = toCategory(r.category);
+    const c = toCategory(r.category, customKeys);
     const agg = byCategoryMap.get(c) ?? { cents: 0, count: 0 };
     agg.cents += toCents(r.amount);
     agg.count += 1;
@@ -312,7 +319,7 @@ export function buildSpendingSummary(
       date: r.date,
       merchant: r.merchant,
       amount: fromCents(toCents(r.amount)),
-      category: toCategory(r.category),
+      category: toCategory(r.category, customKeys),
       cardLabel: cardLabel(accountById.get(r.accountId)),
       pending: r.pending,
       source: r.source,
@@ -380,6 +387,7 @@ export function buildSpendingSummary(
     daily,
     recent,
     otherCurrencies,
+    customCategories: [...customCategories],
     moneyIn,
   };
 }
@@ -487,5 +495,6 @@ export async function loadSpendingSummary(
     });
   }
 
-  return buildSpendingSummary(rows, accounts, sources, now, timezone);
+  const customCategories = await loadCustomCategories(db, userId);
+  return buildSpendingSummary(rows, accounts, sources, now, timezone, customCategories);
 }
