@@ -82,7 +82,7 @@ node dist/index.js logos [--dry-run] [--limit N]
 
 Indian stocks also fall back to a Logo.dev `name` lookup with the company name (skipped when the name is a depository description such as "AFTER SUB DIVISION"). Mutual funds have no ticker: they show their fund house's logo from `mf_amcs` (migration 018). The backend's daily AMFI NAV job records each held scheme's fund house (`mf_schemes`) and adds any house it hasn't seen to `mf_amcs`, so new AMCs need no change. The job looks each house up by `domain` when one is known (seeded for the largest), else by its AMFI name.
 
-`classify` also writes NSE's company name to `securities.name` for Indian securities it finds in the NSE list; the API shows it for CAS shares in place of the statement's description.
+Indian company names: `sync` stores the exchange's instrument name (`FinInstrmNm` in the NSE/BSE bhavcopy) for every Indian security it prices, so any traded stock, new listings included, gets a proper name (`securities.name_source = 'bhavcopy'`). `classify` replaces it with NSE's mixed-case company-list name where it has one (`'nse_list'`). `'manual'` names are never touched. The API shows this name for Indian shares in place of a statement's depository description.
 
 To set a logo by hand: `UPDATE securities SET logo_url = 'https://…', logo_source = 'manual' WHERE …`.
 

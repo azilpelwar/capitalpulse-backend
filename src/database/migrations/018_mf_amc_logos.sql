@@ -15,6 +15,10 @@
 --               largest houses; name_pattern matches scheme names for funds
 --               the NAV job hasn't seen yet. Neither is required.
 --
+-- Company names: securities.name_source (below) lets the nightly sync store
+-- the exchange's own name for any Indian stock it prices, so a share never
+-- shows a statement's depository description ("AFTER SUB DIVISION ...").
+--
 -- Also, for rows that already exist:
 --   * strips the CAS scheme-code prefix from MF holding names
 --     ("ACG1G - HDFC Flexi Cap Fund" -> "HDFC Flexi Cap Fund"); new imports
@@ -27,6 +31,7 @@
 -- Idempotent: safe to run twice. Seed rows use ON CONFLICT DO NOTHING.
 --
 -- Manual rollback (dev only, after owner approval):
+--   ALTER TABLE securities DROP COLUMN IF EXISTS name_source;
 --   DROP TABLE IF EXISTS mf_schemes;
 --   DROP TABLE IF EXISTS mf_amcs;
 --   (name cleanup and security links are not reverted; the next CAS import
@@ -48,6 +53,12 @@ CREATE TABLE IF NOT EXISTS mf_amcs (
     created_at       TIMESTAMPTZ  NOT NULL DEFAULT now(),
     updated_at       TIMESTAMPTZ  NOT NULL DEFAULT now()
 );
+
+-- Where securities.name came from: 'bhavcopy' (exchange instrument name, set
+-- by the nightly sync for every traded NSE/BSE stock), 'nse_list' (NSE's
+-- company list, set by classify), 'manual' (never overwritten). NULL = the
+-- name a holding brought in, which either job may replace.
+ALTER TABLE securities ADD COLUMN IF NOT EXISTS name_source VARCHAR(20);
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_mf_amcs_name ON mf_amcs (lower(name));
 

@@ -356,7 +356,8 @@ export async function applySectorClassification(
     ? await db.query(
         `UPDATE securities
          SET classification_source = $1,
-             name = COALESCE($3, name),
+             name = CASE WHEN name_source = 'manual' THEN name ELSE COALESCE($3::text, name) END,
+             name_source = CASE WHEN name_source = 'manual' OR $3::text IS NULL THEN name_source ELSE 'nse_list' END,
              classified_at = now(),
              updated_at = now()
          WHERE id = $2`,
@@ -369,7 +370,8 @@ export async function applySectorClassification(
              industry = $3,
              country = COALESCE($4, country),
              classification_source = $5,
-             name = COALESCE($7, name),
+             name = CASE WHEN name_source = 'manual' THEN name ELSE COALESCE($7::text, name) END,
+             name_source = CASE WHEN name_source = 'manual' OR $7::text IS NULL THEN name_source ELSE 'nse_list' END,
              classified_at = now(),
              updated_at = now()
          WHERE id = $6`,

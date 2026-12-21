@@ -18,9 +18,9 @@ const shouldRun = process.env.CI === 'true' || process.env.RUN_DB_SMOKE === '1';
             [userId, `${userId}@example.test`]
         );
         const sec = await db.query(
-            `INSERT INTO securities (market, symbol, exchange, currency, name, logo_url, logo_source)
-             VALUES ('CA', 'ZLOGOTEST', 'TSX', 'CAD', 'Logo Test', 'https://logos.example.com/logos/1-abc.png', 'logo.dev')
-             ON CONFLICT (market, symbol) DO UPDATE SET logo_url = EXCLUDED.logo_url
+            `INSERT INTO securities (market, symbol, exchange, currency, name, name_source, logo_url, logo_source)
+             VALUES ('IN', 'ZLOGOTEST', 'NSE', 'INR', 'Logo Test', 'bhavcopy', 'https://logos.example.com/logos/1-abc.png', 'logo.dev')
+             ON CONFLICT (market, symbol) DO UPDATE SET logo_url = EXCLUDED.logo_url, name_source = EXCLUDED.name_source
              RETURNING id`
         );
         securityId = sec.rows[0].id;
@@ -54,7 +54,7 @@ const shouldRun = process.env.CI === 'true' || process.env.RUN_DB_SMOKE === '1';
             expect(by['MF:999999'].logo_url).toBeNull();
             expect(by['MF:888888'].logo_url).toBe('https://logos.example.com/logos/amc-hdfc-1.png');
             expect(by['ZLOGOTEST.NS'].display_name).toBe('Logo Test');
-            expect(by['ZLOGOTEST.TO'].display_name).toBeNull();
+            expect(by.NOLINK.display_name).toBeNull();
         } finally {
             await db.query(`UPDATE mf_amcs SET logo_url = NULL WHERE id = 'hdfc'`);
             await db.query(`DELETE FROM mf_schemes WHERE isin = 'INF888888888'`);

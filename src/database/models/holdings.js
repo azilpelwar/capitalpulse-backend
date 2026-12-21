@@ -117,9 +117,10 @@ async function getUserHoldings(userId) {
             pa.account_name,
             pi.institution_name,
             COALESCE(sec.logo_url, amc.logo_url) AS logo_url,
-            -- CAS names shares by their depository description ("AFTER SUB
-            -- DIVISION ..."); the securities row carries NSE's company name.
-            CASE WHEN h.broker_source = 'cas' AND h.product = 'EQ' AND sec.name IS NOT NULL
+            -- Statements name Indian shares by their depository description
+            -- ("AFTER SUB DIVISION ..."); the securities row carries the
+            -- exchange's name once the sync or classify has set it.
+            CASE WHEN sec.market = 'IN' AND sec.name_source IS NOT NULL AND sec.name IS NOT NULL
                  THEN sec.name END AS display_name
         FROM holdings h
         LEFT JOIN plaid_accounts pa ON h.plaid_account_id = pa.id
