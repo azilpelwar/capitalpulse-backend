@@ -121,6 +121,9 @@ async function getTopHoldings(userId, limit = 10) {
  * same institution has an account with the same last 4, name, type and
  * currency. The spending link's row wins (it refreshes on every transactions
  * sync), then the most recently synced.
+ *
+ * Also returns uninvested brokerage cash synced from Questrade's API
+ * (account_type 'brokerage_cash'), so a broker's total includes its cash.
  * @param {string} userId
  * @returns {Promise<Array>} rows: id, institution, account_name, account_type, mask, currency, balance, last_synced
  */
@@ -164,7 +167,17 @@ async function getCashAccounts(userId) {
               AND (o.priority, -EXTRACT(EPOCH FROM o.synced_at), o.id)
                 < (c.priority, -EXTRACT(EPOCH FROM c.synced_at), c.id)
         )
-        ORDER BY institution, account_type, account_name
+        UNION ALL
+        -- Uninvested cash in brokerage accounts synced from the broker's own API (Questrade).
+        SELECT ba.id, ba.bank_name, COALESCE(ba.source_metadata->>'accountName', ''), ba.account_type,
+               ba.account_number_last4, ba.currency, ba.current_balance, ba.last_synced
+        FROM bank_accounts ba
+        WHERE ba.user_id = $1
+          AND ba.is_active = true
+          AND ba.source = 'questrade'
+          AND ba.account_type = 'brokerage_cash'
+          AND ba.current_balance IS NOT NULL
+        ORDER BY 2, 4, 3
     `;
 
     return await db.queryRows(query, [userId]);
