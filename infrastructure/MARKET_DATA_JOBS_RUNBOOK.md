@@ -74,6 +74,7 @@ put_secret() {
 put_secret /capitalpulse/jobs/db-password "DB password: "
 put_secret /capitalpulse/jobs/tiingo-api-key "Tiingo API key: "
 put_secret /capitalpulse/jobs/alpha-vantage-api-key "Alpha Vantage API key: "
+put_secret /capitalpulse/jobs/logo-dev-secret-key "Logo.dev secret key (sk_...): "
 unset -f put_secret
 ```
 
@@ -398,3 +399,20 @@ Commit, then run `jobs/market-data/scripts/push-image.sh`. The task definitions 
 ## 11. Costs
 
 Estimate, not a measurement. Fargate on ARM at 0.25 vCPU and 0.5 GB for a few minutes per weekday, a public IPv4 address while the task is running, ECR storage for the retained images, and CloudWatch logs kept 30 days. Expect cents per month. At one weekday execution, Step Functions stays inside the free tier.
+
+## 12. Security logos
+
+The `capitalpulse-security-logos` task runs `logos` daily at 21:30 America/Toronto from its own EventBridge schedule (`capitalpulse-security-logos`, same `ScheduleState` as the others). It is not part of the nightly state machine, so a logo failure never affects prices or snapshots. Logos land in the public bucket `capitalpulse-logos-<account id>` under `logos/` and are served from its S3 URL (or `LogoPublicBaseUrl` if set).
+
+Setup, once:
+
+1. Sign up at logo.dev (free Community plan: about $5 of API credit a month, which is roughly 250 logo lookups). Copy the **secret** key (`sk_…`), not the publishable one.
+2. `put_secret /capitalpulse/jobs/logo-dev-secret-key "Logo.dev secret key (sk_...): "` (section 2).
+3. Check account-level S3 Block Public Access is off for policies, or the bucket policy will fail to apply: `aws s3control get-public-access-block --account-id "$ACCOUNT_ID"`. `BlockPublicPolicy` / `RestrictPublicBuckets` must be false (or the call returns NoSuchPublicAccessBlockConfiguration).
+4. Apply migration `009_security_logos.sql`, deploy the stack (section 3 script), and push the image (section 4).
+5. First run by hand, same as section 9 with `--task-definition capitalpulse-security-logos` and no overrides. Logs: stream prefix `security-logos` in `/capitalpulse/market-data`.
+
+Check: `SELECT symbol, logo_url, logo_checked_at FROM securities ORDER BY logo_checked_at DESC NULLS LAST LIMIT 20;` and the latest `job_runs` row with `job_name = 'security_logos'`.
+
+Cost: one short Fargate task a day (cents a month), S3 storage of a few MB, and GET requests per logo view (browsers cache them for a year). Logo.dev stays on the free plan as long as `LOGO_MONTHLY_CALL_BUDGET` (default 200) holds.
+
