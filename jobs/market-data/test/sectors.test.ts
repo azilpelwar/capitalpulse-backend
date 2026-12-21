@@ -1080,3 +1080,60 @@ describe('missing sector lists', () => {
     expect(code).toBe(1);
   });
 });
+
+describe('sector mapping corrections', () => {
+  const labelMap = (source: string, raw: string, symbol?: string): string | null => {
+    if (source === 'nasdaq' && symbol === 'GOOG') return 'Communication Services';
+    if (source === 'tmx' && symbol === 'ENB') return 'Energy';
+    if (source === 'nasdaq' && raw === 'Consumer Discretionary') return 'Consumer Discretionary';
+    if (source === 'nasdaq' && raw === 'Technology') return 'Information Technology';
+    if (source === 'tmx' && raw === 'Utilities & Pipelines') return 'Utilities';
+    return null;
+  };
+  const indexes = buildSnapshotIndexes(
+    [
+      {
+        source: 'tmx',
+        rows: [
+          { symbol: 'ENB', rawLabel: 'Utilities & Pipelines' },
+          { symbol: 'FTS', rawLabel: 'Utilities & Pipelines' },
+          { symbol: 'MMMM', rawLabel: 'CDR' },
+          { symbol: 'IGBT', rawLabel: 'Closed-End Funds' },
+        ],
+      },
+      {
+        source: 'nasdaq',
+        rows: [
+          { symbol: 'AMZN', rawLabel: 'Consumer Discretionary' },
+          { symbol: 'GOOG', rawLabel: 'Technology' },
+        ],
+      },
+    ],
+    [],
+  );
+
+  it('per-symbol sector wins over the exchange label', () => {
+    expect(decideAssetType(security({ id: 1, market: 'CA', symbol: 'ENB' }), indexes, labelMap).sector).toBe('Energy');
+    expect(decideAssetType(security({ id: 2, market: 'CA', symbol: 'FTS' }), indexes, labelMap).sector).toBe('Utilities');
+    expect(decideAssetType(security({ id: 3, market: 'US', symbol: 'GOOG' }), indexes, labelMap).sector).toBe(
+      'Communication Services',
+    );
+  });
+
+  it('a Canadian CDR not in the TSX list takes the US share sector', () => {
+    const d = decideAssetType(security({ id: 4, market: 'CA', symbol: 'AMZN' }), indexes, labelMap);
+    expect(d.assetType).toBe('EQUITY');
+    expect(d.sector).toBe('Consumer Discretionary');
+  });
+
+  it('a TSX CDR with no US match stays Unclassified', () => {
+    const d = decideAssetType(security({ id: 5, market: 'CA', symbol: 'MMMM' }), indexes, labelMap);
+    expect(d.sector).toBe('Unclassified');
+  });
+
+  it('TSX closed-end funds are classified as FUND', () => {
+    const d = decideAssetType(security({ id: 6, market: 'CA', symbol: 'IGBT' }), indexes, labelMap);
+    expect(d.assetType).toBe('FUND');
+    expect(d.sector).toBeNull();
+  });
+});
