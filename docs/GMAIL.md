@@ -74,12 +74,24 @@ uploaded by the user, not read from Gmail, so the Bedrock read is outside it.
 Personal mode means only the Google account that created the OAuth app can
 connect. No Google verification, no CASA review, no 7-day token expiry.
 
-1. Signed in to Google **as the Gmail you will connect**, create a new Google
-   Cloud project, e.g. `CapitalPulse Gmail`. Keep the existing sign-in
-   project for Clerk only.
-2. Enable the **Gmail API**.
-3. Google Auth Platform → Audience: choose **Personal** (you can't switch an
-   existing app to it, so do this in the new project).
+1. Signed in to Google **as the Gmail you will connect**, open the Personal
+   mode onboarding page: https://console.cloud.google.com/auth/overview/personal
+   and create the project there (e.g. `CapitalPulse Gmail`). Keep the existing
+   sign-in project for Clerk only.
+   - The normal Google Auth Platform "Get started" wizard only offers
+     **Internal** / **External**. Personal mode is not in that list; it is only
+     reachable from the page above.
+   - Personal mode is a one-time choice made when the app is created. A project
+     whose audience is already Internal or External can't be switched; make a
+     new project instead.
+2. Enable the **Gmail API** in that project.
+3. If the Personal page isn't available to your account, fall back to
+   **External**: add yourself under Audience → Test users, then **Publish app**
+   (leave it unverified). Publishing is needed because Testing-status apps get
+   refresh tokens that expire after 7 days. Expect the "Google hasn't verified
+   this app" screen (Advanced → continue) and the lifetime 100-user cap for
+   unverified apps using restricted scopes. Publish may ask you to complete
+   Branding (home page, privacy policy, authorized domain `capitalpulse.app`).
 4. Data access: add scope `https://www.googleapis.com/auth/gmail.readonly`.
 5. Clients → create a **Web application** client. Authorized redirect URI:
    `https://capitalpulse.app/auth/gmail/callback` (add
