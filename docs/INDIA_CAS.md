@@ -25,8 +25,9 @@ until `CAS_IMPORT_ENABLED=true`.
    - More senders without a code change: `CAS_EXTRA_SENDERS="addr:depository,addr:rta"`.
 3. **Passwords tried, in order:**
    - depository: PAN in capitals, then PAN + DDMMYYYY (if DOB saved);
-   - CAMS / KFintech: the password CapitalPulse generated for the CAMS form,
-     then the PAN forms;
+   - CAMS / KFintech: the CAMS password saved in CapitalPulse (generated, or
+     the user's own), then the PAN forms. Saving a new one retries
+     CAMS / KFintech emails that did not open;
    - upload: the password typed with the upload, then all of the above.
 4. **Someone else's statement** in the same inbox does not open with this
    user's PAN. It is recorded as `not_mine` (counted, never shown, never
@@ -77,7 +78,7 @@ The Connections card shows what to do. The cases it covers:
 | `GET /cas/status` | identity summary (last 4 only), Gmail state, accounts (masked), last 20 imports, counts, `attention` codes |
 | `PUT /cas/identity {pan, dob?, holds?}` | save; a different PAN deletes all earlier CAS data first |
 | `DELETE /cas/identity` | delete identity, imports, accounts, folios, transactions, CAS holdings |
-| `POST /cas/cams-password` | generate and store a CAMS form password; returned once |
+| `POST /cas/cams-password` | generate and store a CAMS form password (returned once); or `{password}` to store the user's own (validated against CAMS rules, never returned) |
 | `PUT /cas/accounts/{id} {coveredBy: 'cas' \| 'kite'}` | confirm who covers a demat account |
 | `POST /cas/upload {fileName, dataBase64, password?}` | 202; processed asynchronously (PDF ≤ 4 MB) |
 | `POST /cas/sync` | 202; read new CAS emails now |
