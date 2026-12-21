@@ -72,6 +72,27 @@ Claude Doc "Gmail as a spending source: Google limits and build plan".
   Revision 3 (Dec 21): RBC's older purchase layout (amount only in the table,
   no card number, so the row has no last 4), Axis credit card alerts (label and
   sentence layouts), SBI KYC/nominee/contact notices ignored.
+- **Keeping up with format changes (no AI):** there is no shared, maintained
+  catalogue of bank alert formats, and banks change templates without notice.
+  So reading is layered, cheapest and most certain first:
+  1. the bank's own parser (`rbc_v1`, `axis_v1`...);
+  2. the user's **saved mapping** for this sender + subject pattern
+     (`gmail_parse_templates`, migration 018);
+  3. a **strict generic read** for any bank (`generic.ts`): only when the email
+     has one direction word, exactly one transaction amount (balances, limits,
+     dues excluded) and one masked card/account number. Otherwise review.
+  In review, `GET /gmail/review/{id}/preview` fetches the email from Gmail
+  (shown to the signed-in user, never stored or logged) with every candidate
+  amount, date, card number and merchant. The user picks which is which and
+  what it is (`POST /gmail/review/{id}/map`); the mapping stores only where
+  each field sits (the 3 words before it, digits folded to `#`, and its
+  position) and the choices, never values. The group is re-read at once; any
+  left over is re-read on the next sync. New banks and changed layouts need no
+  code change.
+- **Drift alert:** a sender that used to be read and, in the last 14 days, has
+  2+ emails in review and more unread than read shows in `GET /gmail/status`
+  `drift` (the web app shows a banner) and is logged as `gmail parse drift`
+  (bank id and counts only) on each sync.
 - **Open in Gmail:** review groups carry `latestId`; the web app links to
   `https://mail.google.com/mail/?authuser=<connected address>#all/<id>`. Email
   bodies are still never stored.

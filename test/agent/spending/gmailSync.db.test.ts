@@ -247,4 +247,79 @@ function fakeApi(messages: GmailMessage[]): FakeApi {
     const otherStatus = JSON.parse((await handleGmail(gmailEvent('GET', '/gmail/status', SPEND_USER.B), { db })).body);
     expect(otherStatus.disconnected).toBeNull();
   });
+
+  it('maps a new layout once from review, re-reads the group, and flags drift', async () => {
+    const c = await openSpendingDb();
+    const db = asDb(c);
+    const user = SPEND_USER.A;
+    await c.query(
+      `INSERT INTO gmail_connections (id, user_id, email_address, access_token, refresh_token, token_expiry, banks, sync_status, backfill_status)
+       VALUES ('gc_test_c', $1, 'someone@example.test', 'x', 'y', now() + interval '1 hour', ARRAY['rbc'], 'active', 'done')`,
+      [user],
+    );
+    const layout = (amount: string, date: string) =>
+      `<table><tr><td>Amount</td><td>$${amount}</td></tr><tr><td>Card</td><td>****1234</td></tr><tr><td>When</td><td>${date}</td></tr></table>`;
+    const t = Date.now() - 2 * 86_400_000;
+    const api = fakeApi([
+      message('18aa0000n1', 'Card activity 1', layout('42.10', 'December 18, 2026'), t),
+      message('18aa0000n2', 'Card activity 2', layout('9.99', 'December 19, 2026'), t),
+    ]);
+    // Two emails in a new layout land in review; RBC used to be read fine before.
+    await c.query(
+      `INSERT INTO gmail_messages (user_id, message_id, bank_id, sender, subject, received_at, status, parse_revision)
+       VALUES ($1, '18aa0000n1', 'rbc', 'rbcroyalbankalerts@alerts.rbc.com', 'Card activity 1', now() - interval '2 days', 'unmatched', $2),
+              ($1, '18aa0000n2', 'rbc', 'rbcroyalbankalerts@alerts.rbc.com', 'Card activity 2', now() - interval '1 day', 'unmatched', $2),
+              ($1, '18aa0000old', 'rbc', 'rbcroyalbankalerts@alerts.rbc.com', 'You made a purchase.', now() - interval '60 days', 'parsed', $2)`,
+      [user, PARSE_REVISION],
+    );
+    const deps = { db, sync: { api, now: () => Date.now(), sleep: async () => {}, minMsPerMessage: 0 } };
+
+    const status = JSON.parse((await handleGmail(gmailEvent('GET', '/gmail/status', user), deps)).body) as {
+      drift: Array<{ bankId: string; unmatchedRecent: number }>;
+    };
+    expect(status.drift).toEqual([expect.objectContaining({ bankId: 'rbc', unmatchedRecent: 2 })]);
+
+    const previewEvent = { ...gmailEvent('GET', '/gmail/review/{id}/preview', user), pathParameters: { id: '18aa0000n1' } } as APIGatewayProxyEvent;
+    const previewRes = await handleGmail(previewEvent, deps);
+    expect(previewRes.statusCode).toBe(200);
+    const preview = JSON.parse(previewRes.body) as {
+      text: string;
+      candidates: { amounts: Array<{ id: string; value: number }>; dates: Array<{ id: string }>; cards: Array<{ id: string }> };
+    };
+    expect(preview.text).toContain('42.10');
+    expect(preview.candidates.amounts.map((a) => a.value)).toEqual([42.1]);
+
+    const mapEvent = {
+      ...gmailEvent('POST', '/gmail/review/{id}/map', user, {
+        amount: preview.candidates.amounts[0]!.id,
+        date: preview.candidates.dates[0]!.id,
+        card: preview.candidates.cards[0]!.id,
+        merchant: null,
+        direction: 'debit',
+        accountType: 'credit_card',
+        kind: 'purchase',
+      }),
+      pathParameters: { id: '18aa0000n1' },
+    } as APIGatewayProxyEvent;
+    const mapped = await handleGmail(mapEvent, deps);
+    expect(JSON.parse(mapped.body)).toEqual({ parsed: 2, remaining: 0 });
+
+    const rows = await c.query(
+      `SELECT external_id, amount::float AS amount, transaction_date::text AS date FROM bank_transactions
+        WHERE user_id = $1 AND source = 'gmail' ORDER BY external_id`,
+      [user],
+    );
+    expect(rows.rows).toEqual([
+      { external_id: '18aa0000n1', amount: 42.1, date: '2026-12-18' },
+      { external_id: '18aa0000n2', amount: 9.99, date: '2026-12-19' },
+    ]);
+    const stored = await c.query(`SELECT subject_key, template::text AS t FROM gmail_parse_templates WHERE user_id = $1`, [user]);
+    expect(stored.rows[0].subject_key).toBe('card activity #');
+    // Only where fields sit and the user's choices: no amounts or card digits.
+    expect(stored.rows[0].t).not.toMatch(/42|9\.99|1234/);
+
+    // Another user can't preview or map user A's email.
+    const other = { ...gmailEvent('GET', '/gmail/review/{id}/preview', SPEND_USER.B), pathParameters: { id: '18aa0000n2' } } as APIGatewayProxyEvent;
+    expect((await handleGmail(other, deps)).statusCode).toBe(404);
+  });
 });
