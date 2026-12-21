@@ -59,6 +59,9 @@ export async function handleChatStream(
   responseStream: Writable,
   context: Context,
 ): Promise<void> {
+  // The pg pool keeps sockets open for idleTimeoutMillis (30 s). Without this,
+  // a streaming invocation stays billed until they close, long after `done`.
+  context.callbackWaitsForEmptyEventLoop = false;
   const requestId = requestIdFrom(event, context);
 
   const userId = getAuthorizerUserId(event);

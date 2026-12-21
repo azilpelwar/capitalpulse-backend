@@ -10,7 +10,11 @@ import { toolResult } from './result.js';
 import { resolveDisplayCurrency } from './shared/currency.js';
 import { convertAmountSql } from './shared/fx.js';
 import { todayUtc } from './shared/dates.js';
-import { roundDisplay, toIsoDate } from './shared/footnotes.js';
+import {
+  FOOTNOTE_SECTOR_UNCLASSIFIED,
+  roundDisplay,
+  toIsoDate,
+} from './shared/footnotes.js';
 import { withReadOnlyTx } from './shared/readOnly.js';
 
 export const getPortfolioSummaryInput = z
@@ -170,6 +174,9 @@ async function handleGetPortfolioSummary(
 
     if (asOf == null) {
       asOf = fxAnchor;
+    }
+    if (bySector.has('Unclassified')) {
+      footnotes.push(FOOTNOTE_SECTOR_UNCLASSIFIED);
     }
 
     const toAlloc = (map: Map<string, number>): AllocationRow[] =>

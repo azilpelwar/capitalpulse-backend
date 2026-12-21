@@ -108,6 +108,13 @@ describe('handleChatStream pre-stream validation', () => {
     handleChatStream = mod.handleChatStream;
   });
 
+  it('does not wait for idle DB sockets before ending the invocation', async () => {
+    const { stream } = createFakeResponseStream();
+    const context = makeContext();
+    await handleChatStream(makeEvent({ authorizer: {} }), stream, context);
+    expect(context.callbackWaitsForEmptyEventLoop).toBe(false);
+  });
+
   it('returns 401 JSON when authorizer userId is missing', async () => {
     const { stream, getOutput } = createFakeResponseStream();
     const event = makeEvent({ authorizer: {} });

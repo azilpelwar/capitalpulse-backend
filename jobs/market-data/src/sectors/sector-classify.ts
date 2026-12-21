@@ -414,6 +414,24 @@ export async function runSectorClassify(
     );
   }
 
+  // A stock list that is missing or unreadable leaves that market's securities
+  // Unclassified. Fail the run so the job alert fires instead of a silent success.
+  const blockedSources = report.bySource.filter(
+    (stats) =>
+      (STOCK_SOURCES as readonly SectorSource[]).includes(stats.source) &&
+      stats.status !== 'ok' &&
+      stats.skipped > 0,
+  );
+  if (!options.dryRun && blockedSources.length > 0) {
+    log('error', {
+      event: 'sector_classify_blocked',
+      sources: blockedSources.map((stats) => stats.source),
+      skipped: blockedSources.reduce((sum, stats) => sum + stats.skipped, 0),
+      message: 'securities left Unclassified because a sector list is missing',
+    });
+    return { code: 1, report };
+  }
+
   return { code: 0, report };
 }
 

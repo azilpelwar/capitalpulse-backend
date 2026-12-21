@@ -13,6 +13,7 @@ import {
   TOOLS_B_DISTINCTIVE_VALUE,
   TOOLS_SYMBOL,
 } from './harness';
+import { FOOTNOTE_SECTOR_UNCLASSIFIED } from '../../src/agent/tools/shared/footnotes';
 
 if (process.env.CI === 'true' && !shouldRunToolsDb) {
   throw new Error('get_portfolio_summary.test: CI=true but shouldRunToolsDb is false');
@@ -97,6 +98,9 @@ function expectedTotal(currency: 'CAD' | 'USD' | 'INR'): number {
     );
     expect(result.allocationBySector.map((a) => a.key)).toEqual(
       expect.arrayContaining(['ETF / Fund', 'Unclassified', 'Information Technology']),
+    );
+    expect((result as { footnotes?: string[] }).footnotes).toContain(
+      FOOTNOTE_SECTOR_UNCLASSIFIED,
     );
     expect(result.allocationByCurrency.map((a) => a.key).sort()).toEqual([
       'CAD',
