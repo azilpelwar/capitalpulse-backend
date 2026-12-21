@@ -168,12 +168,22 @@ function createClient() {
       expect(bySource.tmx).toBeGreaterThanOrEqual(1);
       expect(bySource.nasdaq).toBeGreaterThanOrEqual(1);
 
+      // Nasdaq "Miscellaneous" stays unmapped. NSE Services / Diversified were
+      // left out by 003 and mapped by 014 (every exchange label -> GICS).
       const ambiguous = await client.query(
         `SELECT source, raw_label FROM sector_map
-         WHERE (source = 'nse' AND raw_label IN ('Services', 'Diversified'))
-            OR (source = 'nasdaq' AND raw_label = 'Miscellaneous')`,
+         WHERE source = 'nasdaq' AND raw_label = 'Miscellaneous'`,
       );
       expect(ambiguous.rows).toEqual([]);
+      const nse014 = await client.query(
+        `SELECT raw_label, sector FROM sector_map
+         WHERE source = 'nse' AND raw_label IN ('Services', 'Diversified')
+         ORDER BY raw_label`,
+      );
+      expect(nse014.rows).toEqual([
+        { raw_label: 'Diversified', sector: 'Industrials' },
+        { raw_label: 'Services', sector: 'Industrials' },
+      ]);
     });
 
     it('effective_sector: override wins over sector', async () => {
