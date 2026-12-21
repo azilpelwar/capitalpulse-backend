@@ -87,7 +87,7 @@ active Gmail connection), `{casJob: 'nav'}` 18:30 UTC Mon–Sat.
 
 ## Owner steps
 
-1. Apply migration `015_india_cas.sql` (after 014 from backend PR 64).
+1. Apply migration `015_india_cas.sql` (after 014_sector_mapping_complete.sql).
 2. Build the parser artifact before deploying: `yarn build:cas` (runs
    `scripts/build-cas-parser.sh`, needs Python 3 and pip; it downloads
    manylinux wheels for Lambda). `yarn deploy:dev` now runs it.

@@ -117,7 +117,7 @@ export function nameTypeSuggestion(name: string | null): string | null {
 export function decideAssetType(
   security: SecurityForClassify,
   indexes: SnapshotIndexes,
-  mapSector: (source: SectorSource, rawLabel: string) => string | null,
+  mapSector: (source: SectorSource, rawLabel: string, symbol?: string) => string | null,
 ): AssetTypeDecision {
   // 1. asset_type_override
   if (security.asset_type_override) {
@@ -153,7 +153,9 @@ export function decideAssetType(
       if (hit) {
         const label = (hit.row.rawLabel ?? '').trim();
         // Unmapped / empty → Unclassified (never guess).
-        sector = label ? mapSector(hit.source, label) ?? 'Unclassified' : 'Unclassified';
+        sector = label
+          ? mapSector(hit.source, label, hit.row.symbol) ?? 'Unclassified'
+          : 'Unclassified';
         industry = hit.row.industry ?? null;
         country = hit.row.country ?? country ?? 'IN';
       }
@@ -187,12 +189,44 @@ export function decideAssetType(
         row = hit.row;
       }
     }
+    // Canadian Depositary Receipts: TSX labels them "CDR", and Cboe Canada CDRs
+    // are not in the TSX list at all. Most trade under the US ticker, so take
+    // the sector of the US share from the Nasdaq list.
+    if (source === 'tmx' && (!row || (row.rawLabel ?? '').trim() === 'CDR')) {
+      const usRow = indexes.stockBySource.get('nasdaq')?.get(marketKey('US', security.symbol));
+      if (usRow) {
+        const usLabel = (usRow.rawLabel ?? '').trim();
+        return {
+          assetType: 'EQUITY',
+          rule: 'rule:4:stock_list:nasdaq',
+          sector: usLabel
+            ? mapSector('nasdaq', usLabel, usRow.symbol) ?? 'Unclassified'
+            : 'Unclassified',
+          industry: usRow.industry ?? null,
+          country: usRow.country ?? security.country,
+          stockSource: 'tmx',
+        };
+      }
+    }
     if (!row) {
       continue;
     }
     const label = (row.rawLabel ?? '').trim();
+    // TSX closed-end funds are funds, not operating companies.
+    if (source === 'tmx' && label === 'Closed-End Funds') {
+      return {
+        assetType: 'FUND',
+        rule: 'rule:4:stock_list:tmx',
+        sector: null,
+        industry: null,
+        country: row.country ?? security.country,
+        stockSource: source,
+      };
+    }
     // Unmapped or empty label → Unclassified (never guess a GICS sector).
-    const mapped = label ? mapSector(source, label) ?? 'Unclassified' : 'Unclassified';
+    const mapped = label
+      ? mapSector(source, label, row.symbol) ?? 'Unclassified'
+      : 'Unclassified';
     const rule: AssetTypeRuleSource =
       source === 'nse'
         ? 'rule:4:stock_list:nse'
