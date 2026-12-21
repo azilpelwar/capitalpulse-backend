@@ -15,12 +15,14 @@
 --                         is_duplicate = true it is left out of totals)
 --   capture_tokens        write-only tokens for iPhone Shortcuts (hash only)
 --   capture_events        each Apple Pay tap / text alert received
+--   statement_mappings    confirmed CSV column mappings per format
 --   broker_connections  + api_server, last_error_code (Questrade API)
 --
 -- Idempotent: safe to run twice.
 --
 -- Manual rollback (dev only, after owner approval):
 --   DROP TABLE IF EXISTS capture_events;
+--   DROP TABLE IF EXISTS statement_mappings;
 --   DROP TABLE IF EXISTS capture_tokens;
 --   ALTER TABLE broker_connections DROP COLUMN IF EXISTS api_server,
 --     DROP COLUMN IF EXISTS last_error_code;
@@ -188,5 +190,16 @@ CREATE INDEX IF NOT EXISTS idx_capture_events_fingerprint ON capture_events (use
 -- ---------------------------------------------------------------------------
 ALTER TABLE broker_connections ADD COLUMN IF NOT EXISTS api_server VARCHAR(255);
 ALTER TABLE broker_connections ADD COLUMN IF NOT EXISTS last_error_code VARCHAR(40);
+
+-- statement_mappings: a CSV column mapping the user confirmed, per format
+-- (format_key = hash of the normalised header row, made in the browser).
+CREATE TABLE IF NOT EXISTS statement_mappings (
+    user_id VARCHAR(255) NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    format_key VARCHAR(64) NOT NULL,
+    bank_name VARCHAR(100) NOT NULL,
+    mapping JSONB NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, format_key)
+);
 
 COMMIT;

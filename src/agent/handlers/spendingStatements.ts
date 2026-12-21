@@ -6,6 +6,9 @@
  *   POST /spending/statements/pdf   {fileName, dataBase64}  -> 202 {jobId}
  *   GET  /spending/statements/pdf/{id}       -> {status, statement?, error?}
  *   POST /spending/statements/import {account, rows}         -> {imported, skipped, duplicatesFlagged}
+ *   GET  /spending/statements/mappings       -> {mappings:[{formatKey, bankName, mapping}]}
+ *   PUT  /spending/statements/mappings {formatKey, bankName, mapping} -> {saved:true}
+ *   POST /spending/statements/map-columns {headers, shapes} -> {mapping}  (masked shapes only, see csvMapping.ts)
  *
  * Reading a PDF takes longer than API Gateway's 29 s, so POST .../pdf stores
  * the file as a job and invokes this same Lambda asynchronously
@@ -34,9 +37,19 @@ import {
   type StatementAccountInput,
   type StatementModel,
 } from '../spending/statements.js';
+import {
+  MAPPING_SYSTEM_PROMPT,
+  MAPPING_TOOL_NAME,
+  MAPPING_TOOL_SCHEMA,
+  MapColumnsSchema,
+  mappingPrompt,
+  parseModelMapping,
+  SaveMappingSchema,
+  type MappingModel,
+} from '../spending/csvMapping.js';
 import { getAuthorizerUserId } from './auth.js';
 
-const CORS = corsHeaders('GET,POST,OPTIONS');
+const CORS = corsHeaders('GET,POST,PUT,OPTIONS');
 /** Base64 of the PDF must fit Lambda's 6 MB request limit (Bedrock allows 4.5 MB). */
 export const MAX_PDF_BYTES = 4_200_000;
 const MAX_BODY_CHARS = 5_900_000;
@@ -46,6 +59,7 @@ export type StatementsDeps = {
   /** Start async processing of a job (default: async Lambda self-invoke). */
   startJob?: (jobId: string) => Promise<void>;
   model?: StatementModel;
+  mappingModel?: MappingModel;
 };
 
 function parseBody(event: APIGatewayProxyEvent): Record<string, unknown> | null {
@@ -119,6 +133,37 @@ function bedrockModel(): StatementModel {
     );
     for (const block of response.output?.message?.content ?? []) {
       if ('toolUse' in block && block.toolUse?.name === STATEMENT_TOOL_NAME) return block.toolUse.input;
+    }
+    return null;
+  };
+}
+
+function bedrockMappingModel(): MappingModel {
+  const client = new BedrockRuntimeClient({ region: process.env.REGION || process.env.AWS_REGION || 'us-east-1' });
+  const modelId = process.env.STATEMENT_MODEL_ID?.trim() || DEFAULT_CHAT_MODEL_ID;
+  return async (prompt) => {
+    const response = await client.send(
+      new ConverseCommand({
+        modelId,
+        system: [{ text: MAPPING_SYSTEM_PROMPT }],
+        messages: [{ role: 'user', content: [{ text: prompt }] }],
+        toolConfig: {
+          tools: [
+            {
+              toolSpec: {
+                name: MAPPING_TOOL_NAME,
+                description: 'Record which column holds which field.',
+                inputSchema: { json: MAPPING_TOOL_SCHEMA } as unknown as ToolInputSchema,
+              },
+            },
+          ],
+          toolChoice: { tool: { name: MAPPING_TOOL_NAME } },
+        },
+        inferenceConfig: { maxTokens: 500, temperature: 0 },
+      }),
+    );
+    for (const block of response.output?.message?.content ?? []) {
+      if ('toolUse' in block && block.toolUse?.name === MAPPING_TOOL_NAME) return block.toolUse.input;
     }
     return null;
   };
@@ -198,6 +243,44 @@ export async function handleStatements(
           source: String(r.source),
         })),
       });
+    }
+
+    if (route === 'GET /spending/statements/mappings') {
+      const r = await db.query(
+        `SELECT format_key, bank_name, mapping FROM statement_mappings WHERE user_id = $1 ORDER BY updated_at DESC LIMIT 100`,
+        [userId],
+      );
+      return json(CORS, 200, {
+        mappings: (r.rows as Array<Record<string, unknown>>).map((m) => ({
+          formatKey: String(m.format_key),
+          bankName: String(m.bank_name),
+          mapping: m.mapping,
+        })),
+      });
+    }
+
+    if (route === 'PUT /spending/statements/mappings') {
+      const parsed = SaveMappingSchema.safeParse(parseBody(event));
+      if (!parsed.success) return json(CORS, 400, errorBody(event, 'INVALID_INPUT', 'Expected {formatKey, bankName, mapping}'));
+      await db.query(
+        `INSERT INTO statement_mappings (user_id, format_key, bank_name, mapping)
+         VALUES ($1, $2, $3, $4::jsonb)
+         ON CONFLICT (user_id, format_key)
+         DO UPDATE SET bank_name = EXCLUDED.bank_name, mapping = EXCLUDED.mapping, updated_at = now()`,
+        [userId, parsed.data.formatKey, parsed.data.bankName, JSON.stringify(parsed.data.mapping)],
+      );
+      return json(CORS, 200, { saved: true });
+    }
+
+    if (route === 'POST /spending/statements/map-columns') {
+      const parsed = MapColumnsSchema.safeParse(parseBody(event));
+      if (!parsed.success) {
+        return json(CORS, 400, errorBody(event, 'INVALID_INPUT', 'Send header names and column shapes only'));
+      }
+      const raw = await (deps.mappingModel ?? bedrockMappingModel())(mappingPrompt(parsed.data));
+      const mapping = parseModelMapping(raw, parsed.data.headers.length);
+      if (!mapping) return json(CORS, 422, errorBody(event, 'NO_MAPPING', 'Could not work out the columns. Pick them yourself.'));
+      return json(CORS, 200, { mapping });
     }
 
     if (route === 'POST /spending/statements/pdf') {
