@@ -8,7 +8,7 @@ applied on the live database).
 
 ## Upcoming (not in this list yet)
 
-- Later migrations continue after `012_`.
+- Later migrations continue after `015_`.
 
 Ankur fills the **Date applied to dev** column when a migration is applied to the
 dev database. CI uses this table as the sole ordered source of files to apply
@@ -34,6 +34,7 @@ Postgres container only — never against a real database).
 | 12 | `012_institutions.sql` | 012 | |
 | 13 | `013_tmx_sector_labels.sql` | 013 | |
 | 14 | `014_sector_mapping_complete.sql` | 014 | |
+| 15 | `015_india_cas.sql` | 015 | |
 <!-- migration-apply-order:end -->
 
 pgvector 0.8.0 installed on the dev Postgres (PG 15, EC2) on 2026-10-28; created by the `postgres` superuser, so migration 005's `CREATE EXTENSION IF NOT EXISTS vector` is a no-op for `portfolio_user`.

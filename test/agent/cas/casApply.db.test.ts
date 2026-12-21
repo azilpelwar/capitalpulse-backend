@@ -1,0 +1,196 @@
+/**
+ * applyParsedCas / uploads against a disposable Postgres (CI=true or
+ * RUN_DB_SMOKE=1). Synthetic users, ISINs and identifiers only.
+ */
+import { applyParsedCas, rebuildCasHoldings } from '../../../src/agent/cas/apply';
+import { applyNavs } from '../../../src/agent/cas/nav';
+import { loadIdentity, saveIdentity, setCamsPassword } from '../../../src/agent/cas/identity';
+import type { ParsedAccount, ParsedCas, ParsedFolioScheme } from '../../../src/agent/cas/types';
+import { casStatus, processUploadJob } from '../../../src/agent/handlers/cas';
+import { syncCasGmail } from '../../../src/agent/cas/gmail';
+import { loadConnection } from '../../../src/agent/spending/gmail/sync';
+import type { GmailApi } from '../../../src/agent/spending/gmail/api';
+import type { GmailMessage } from '../../../src/agent/spending/gmail/mime';
+import type { CasParser } from '../../../src/agent/cas/parserClient';
+import { asDb, closeSpendingDb, openSpendingDb, shouldRunSpendingDb, SPEND_USER } from '../spending/spendingDb';
+
+const PAN = 'ABCDE1234F';
+const USER = SPEND_USER.A;
+
+function demat(clientId: string, equities: Array<[string, string, string]>): ParsedAccount {
+  return {
+    kind: 'demat', depository: 'CDSL', dpId: '12000000', clientId, brokerName: 'Example Broker', jointHolders: 0,
+    equities: equities.map(([isin, symbol, units]) => ({ isin, name: symbol, symbol, exchange: 'NSE', units, price: '100', value: String(Number(units) * 100) })),
+    mutualFunds: [], bonds: [],
+  };
+}
+
+function cas(periodTo: string, accounts: ParsedAccount[], folios: ParsedFolioScheme[] = []): ParsedCas {
+  return { ok: true, passwordIndex: 0, issuer: 'CDSL', casType: null, periodFrom: null, periodTo, warnings: 0, accounts, folios, skippedOtherInvestor: 0 };
+}
+
+const folio = (f: string, isin: string, units: string, nav: string): ParsedFolioScheme => ({
+  folio: f, amc: 'Example AMC', isin, amfi: '100001', name: 'Example Flexi Cap Growth', type: 'EQUITY', rta: 'CAMS',
+  units, nav, value: String(Number(units) * Number(nav)), cost: '1000', valuationDate: '2026-11-30',
+  transactions: [{ date: '2026-11-05', type: 'PURCHASE_SIP', description: 'SIP', amount: '1000', units: '10', nav: '100', balance: units }],
+});
+
+async function newImport(c: Awaited<ReturnType<typeof openSpendingDb>>): Promise<string> {
+  const r = await c.query<{ id: string }>(`INSERT INTO cas_imports (user_id, source, status) VALUES ($1, 'upload', 'running') RETURNING id::text`, [USER]);
+  return r.rows[0]!.id;
+}
+
+async function clean(c: Awaited<ReturnType<typeof openSpendingDb>>) {
+  for (const t of ['holdings', 'mf_transactions', 'mf_folios', 'india_demat_accounts', 'cas_imports', 'india_identities']) {
+    await c.query(`DELETE FROM ${t} WHERE user_id = ANY($1::text[])`, [[SPEND_USER.A, SPEND_USER.B]]);
+  }
+}
+
+(shouldRunSpendingDb ? describe : describe.skip)('CAS import (Postgres)', () => {
+  afterAll(async () => {
+    const c = await openSpendingDb();
+    await clean(c);
+    await c.query(`DELETE FROM gmail_connections WHERE user_id = ANY($1::text[])`, [[SPEND_USER.A, SPEND_USER.B]]);
+    await c.query(`DELETE FROM portfolios WHERE user_id = ANY($1::text[])`, [[SPEND_USER.A, SPEND_USER.B]]);
+    await closeSpendingDb();
+  });
+
+  it('imports accounts, merges a share held twice, keeps older statements as history, and waits on Kite matches', async () => {
+    const c = await openSpendingDb();
+    await clean(c);
+    const db = asDb(c);
+    await saveIdentity(db, USER, { pan: PAN, holds: 'both' });
+
+    const nov = cas('2026-11-30', [
+      demat('00000001', [['INE000000011', 'AAA', '10'], ['INE000000029', 'BBB', '5']]),
+      demat('00000002', [['INE000000011', 'AAA', '4']]),
+      { kind: 'mf_folios', depository: 'CDSL', dpId: null, clientId: null, brokerName: null, jointHolders: 0, equities: [], bonds: [],
+        mutualFunds: [{ isin: 'INF000000013', name: 'Example Fund', amfi: '100001', folio: '123/45', units: '50', nav: '20', value: '1000', cost: '900' }] },
+    ]);
+    const r1 = await applyParsedCas(db, USER, await newImport(c), nov, '2026-12-21');
+    expect(r1).toMatchObject({ status: 'imported', accounts: 3 });
+
+    const h = await c.query(`SELECT symbol, shares::float AS shares, broker_account_id, currency FROM holdings WHERE user_id = $1 AND broker_source = 'cas' ORDER BY symbol`, [USER]);
+    expect(h.rows).toEqual([
+      { symbol: 'AAA.NS', shares: 14, broker_account_id: 'multiple', currency: 'INR' },
+      { symbol: 'BBB.NS', shares: 5, broker_account_id: '1200000000000001', currency: 'INR' },
+      { symbol: 'MF:100001', shares: 50, broker_account_id: 'mf-folios', currency: 'INR' },
+    ]);
+
+    // An older statement arriving later is history only.
+    const oct = cas('2026-10-31', [demat('00000001', [['INE000000011', 'AAA', '1']])]);
+    expect((await applyParsedCas(db, USER, await newImport(c), oct, '2026-12-21')).status).toBe('history');
+    const aaa = await c.query(`SELECT shares::float AS s FROM holdings WHERE user_id = $1 AND symbol = 'AAA.NS'`, [USER]);
+    expect(aaa.rows[0]).toEqual({ s: 14 });
+
+    // A new demat whose shares the Kite connection already holds waits for the user.
+    await c.query(
+      `INSERT INTO holdings (user_id, symbol, shares, average_price, currency, broker_source, isin)
+       VALUES ($1, 'KKK', 3, 10, 'INR', 'kite', 'INE000000037')`,
+      [USER],
+    );
+    await applyParsedCas(db, USER, await newImport(c), cas('2026-12-15', [demat('00000003', [['INE000000037', 'KKK', '3']])]), '2026-12-21');
+    const acct = await c.query(`SELECT id, covered_by, suggested FROM india_demat_accounts WHERE user_id = $1 AND client_id = '00000003'`, [USER]);
+    expect(acct.rows[0]).toMatchObject({ covered_by: 'pending', suggested: 'kite' });
+    expect((await c.query(`SELECT 1 FROM holdings WHERE user_id = $1 AND symbol = 'KKK.NS'`, [USER])).rows).toHaveLength(0);
+
+    // User says CAS should import it after all.
+    await c.query(`UPDATE india_demat_accounts SET covered_by = 'cas' WHERE id = $1`, [acct.rows[0].id]);
+    await rebuildCasHoldings(db, USER);
+    expect((await c.query(`SELECT 1 FROM holdings WHERE user_id = $1 AND symbol = 'KKK.NS'`, [USER])).rows).toHaveLength(1);
+
+    // Another user sees none of it.
+    expect((await casStatus(db, SPEND_USER.B)).accounts).toEqual([]);
+    const status = await casStatus(db, USER, Date.parse('2026-12-21T00:00:00Z'));
+    expect(status.identity).toMatchObject({ panLast4: '234F', holds: 'both' });
+    expect(JSON.stringify(status)).not.toContain(PAN);
+    expect(status.accounts.map((a) => a.coveredBy).sort()).toEqual(['cas', 'cas', 'cas', 'cas']);
+  });
+
+  it('stores CAMS folios and transactions once, and prices them from AMFI NAVs', async () => {
+    const c = await openSpendingDb();
+    await clean(c);
+    const db = asDb(c);
+    await saveIdentity(db, USER, { pan: PAN });
+    const st = cas('2026-11-30', [], [folio('9/1', 'INF000000021', '10', '100')]);
+    await applyParsedCas(db, USER, await newImport(c), st, '2026-12-21');
+    const again = await applyParsedCas(db, USER, await newImport(c), st, '2026-12-21');
+    expect(again.transactions).toBe(0);
+    await applyNavs(db, new Map([['INF000000021', { amfiCode: '100001', isin: 'INF000000021', nav: 110, date: '2026-12-19' }]]));
+    const h = await c.query(`SELECT current_price::float AS p, current_value::float AS v FROM holdings WHERE user_id = $1 AND broker_source = 'cas'`, [USER]);
+    expect(h.rows[0]).toEqual({ p: 110, v: 1100 });
+  });
+
+  it('runs a queued upload with the stored password and clears the PDF', async () => {
+    const c = await openSpendingDb();
+    await clean(c);
+    const db = asDb(c);
+    await saveIdentity(db, USER, { pan: PAN });
+    await setCamsPassword(db, USER, 'Abcdef12#');
+    const ins = await c.query<{ id: string }>(
+      `INSERT INTO cas_imports (user_id, source, status, pdf, file_hash) VALUES ($1, 'upload', 'queued', $2, 'h1') RETURNING id::text`,
+      [USER, Buffer.from('%PDF-1.7 synthetic')],
+    );
+    const parser: CasParser = async ({ passwords }) =>
+      passwords.includes('Abcdef12#')
+        ? { ...cas('2026-11-30', [], [folio('9/2', 'INF000000039', '1', '10')]), passwordIndex: passwords.indexOf('Abcdef12#') }
+        : { ok: false, error: 'wrong_password' };
+    expect(await processUploadJob(db, parser, ins.rows[0]!.id)).toBe('imported');
+    const row = await c.query(`SELECT status, pdf, password_used FROM cas_imports WHERE id = $1::uuid`, [ins.rows[0]!.id]);
+    expect(row.rows[0]).toEqual({ status: 'imported', pdf: null, password_used: 'cams' });
+    // Running it again does nothing.
+    expect(await processUploadJob(db, parser, ins.rows[0]!.id)).toBe('skipped');
+  });
+
+  it('imports this user’s CDSL emails and silently skips another investor’s in the same inbox', async () => {
+    const c = await openSpendingDb();
+    await clean(c);
+    await c.query(`DELETE FROM gmail_connections WHERE user_id = $1`, [USER]);
+    const db = asDb(c);
+    await saveIdentity(db, USER, { pan: PAN });
+    await c.query(
+      `INSERT INTO gmail_connections (id, user_id, email_address, access_token, refresh_token, token_expiry, banks, sync_status)
+       VALUES ('gc_cas_a', $1, 'someone@example.test', 'x', 'y', now() + interval '1 hour', ARRAY['rbc'], 'active')`,
+      [USER],
+    );
+    const pdf = (tag: string) => Buffer.from(`%PDF-1.7 ${tag}`).toString('base64url');
+    const msg = (id: string, from: string, tag: string): GmailMessage => ({
+      id,
+      internalDate: String(Date.parse('2026-12-10T00:00:00Z')),
+      payload: {
+        mimeType: 'multipart/mixed',
+        headers: [{ name: 'From', value: from }],
+        parts: [{ mimeType: 'application/pdf', filename: 'cas.pdf', body: { attachmentId: `att${tag}` } } as never],
+      },
+    });
+    const msgs = [msg('m1', 'CDSL <eCAS@cdslstatement.com>', 'mine'), msg('m2', 'CDSL <eCAS@cdslstatement.com>', 'huf')];
+    const api: GmailApi = {
+      getProfile: async () => ({ emailAddress: 'someone@example.test' }),
+      listMessages: async () => ({ ids: msgs.map((m) => m.id), nextPageToken: null }),
+      getMessage: async (id) => msgs.find((m) => m.id === id)!,
+      getAttachment: async (_id, aid) => ({ data: pdf(aid.slice(3)) }),
+    };
+    // Only "mine" opens with this user's PAN.
+    const parser: CasParser = async ({ pdf: bytes }) =>
+      bytes.toString('latin1').includes('mine') ? cas('2026-11-30', [], [folio('7/1', 'INF000000047', '2', '10')]) : { ok: false, error: 'wrong_password' };
+    const conn = (await loadConnection(db, USER))!;
+    const r = await syncCasGmail(db, conn, { api, parser, now: () => Date.parse('2026-12-21T00:00:00Z') });
+    expect(r).toMatchObject({ looked: 2, imported: 1, notMine: 1, failed: 0, backfillDone: true });
+    // A second run looks at nothing new.
+    expect((await syncCasGmail(db, conn, { api, parser })).looked).toBe(0);
+    const status = await casStatus(db, USER);
+    expect(status.imports).toHaveLength(1);
+    expect(status.otherInvestorStatements).toBe(1);
+    await c.query(`DELETE FROM gmail_connections WHERE user_id = $1`, [USER]);
+  });
+
+  it('a different PAN wipes the previous investor’s CAS data', async () => {
+    const c = await openSpendingDb();
+    const db = asDb(c);
+    expect((await c.query(`SELECT 1 FROM holdings WHERE user_id = $1 AND broker_source = 'cas'`, [USER])).rows.length).toBeGreaterThan(0);
+    const r = await saveIdentity(db, USER, { pan: 'ZZZZZ9999Z' });
+    expect(r.panChanged).toBe(true);
+    expect((await c.query(`SELECT 1 FROM holdings WHERE user_id = $1 AND broker_source = 'cas'`, [USER])).rows).toHaveLength(0);
+    expect((await loadIdentity(db, USER))?.camsPassword).toBeNull();
+  });
+});
