@@ -20,6 +20,15 @@ Classification (`--classify`) **always** reads the latest snapshot per source; i
 | `nasdaq` | Stock list (Nasdaq stock screener) | `https://api.nasdaq.com/api/screener/stocks?tableonly=true&limit=25&offset=0&download=true` (JSON normalized to CSV on fetch) | OK |
 | `nasdaq_etf` | ETF list (Nasdaq ETF screener) | `https://api.nasdaq.com/api/screener/etf?tableonly=true&limit=25&offset=0&download=true` (JSON normalized to CSV). Feeds asset-type rule 5. | OK |
 
+### US fallback: SEC EDGAR
+
+`api.nasdaq.com` does not answer from AWS (every run timed out in Dec 2026). When the `nasdaq` or `nasdaq_etf` download fails, `fetch-sources` builds those two snapshots from SEC EDGAR instead (`src/sectors/sec-edgar.ts`):
+
+- `https://www.sec.gov/files/company_tickers.json` (ticker → CIK) and `company_tickers_mf.json` (fund/ETF tickers → `nasdaq_etf`).
+- `https://data.sec.gov/submissions/CIK##########.json` per held US symbol for its SIC code, turned into a Nasdaq-style label (`sicToSectorLabel`) so `sector_map` applies unchanged. `sector_symbol_map` (migration 014) corrects cases where SIC and GICS differ.
+- Only US symbols already in `securities` are looked up, so a US security added mid-month is classified at the next monthly run.
+- S3 metadata `us-origin: sec_edgar` marks these snapshots. SEC asks for a User-Agent with a contact address: `SEC_EDGAR_USER_AGENT` (default `CapitalPulse privacy@capitalpulse.app`).
+
 If an ETF list (`tmx_etp` / `nasdaq_etf`) is missing, **rule 5 is skipped** for that provider (documented in the classify PR).
 
 Unmapped sector labels (e.g. NSE `Services` / `Diversified` / `Consumer Services` / `Textiles`, Nasdaq `Miscellaneous` / empty) stay **`Unclassified`** and are logged for Ankur to map — they are never guessed.

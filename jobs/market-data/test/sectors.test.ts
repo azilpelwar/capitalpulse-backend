@@ -20,6 +20,14 @@ import {
 } from '../src/sectors/parsers/index.js';
 import { ensureSectorSnapshots, missingSnapshotSources } from '../src/sectors/ensure-snapshots.js';
 import { runSectorClassify } from '../src/sectors/sector-classify.js';
+import {
+  SEC_FUND_TICKERS_URL,
+  SEC_TICKERS_URL,
+  US_ORIGIN_META_KEY,
+  buildEdgarSnapshots,
+  secSubmissionsUrl,
+  sicToSectorLabel,
+} from '../src/sectors/sec-edgar.js';
 import type { SectorS3 } from '../src/sectors/s3.js';
 import {
   DOWNLOAD_TIMEOUT_MS,
@@ -1135,5 +1143,96 @@ describe('sector mapping corrections', () => {
     const d = decideAssetType(security({ id: 6, market: 'CA', symbol: 'IGBT' }), indexes, labelMap);
     expect(d.assetType).toBe('FUND');
     expect(d.sector).toBeNull();
+  });
+});
+
+describe('SEC EDGAR fallback for US sectors', () => {
+  it('maps SIC codes to sector labels sector_map knows', () => {
+    expect(sicToSectorLabel(3571)).toBe('Technology'); // AAPL
+    expect(sicToSectorLabel(3674)).toBe('Technology'); // NVDA
+    expect(sicToSectorLabel(7372)).toBe('Technology'); // MSFT
+    expect(sicToSectorLabel(5961)).toBe('Consumer Discretionary'); // AMZN
+    expect(sicToSectorLabel(3711)).toBe('Consumer Discretionary'); // TSLA
+    expect(sicToSectorLabel(2834)).toBe('Health Care');
+    expect(sicToSectorLabel(6022)).toBe('Finance');
+    expect(sicToSectorLabel(6798)).toBe('Real Estate');
+    expect(sicToSectorLabel(1311)).toBe('Energy');
+    expect(sicToSectorLabel(4911)).toBe('Utilities');
+    expect(sicToSectorLabel(4813)).toBe('Telecommunications');
+    expect(sicToSectorLabel(5411)).toBe('Consumer Staples');
+    expect(sicToSectorLabel(9995)).toBeNull();
+    expect(sicToSectorLabel(Number.NaN)).toBeNull();
+  });
+
+  const secResponses: Record<string, string> = {
+    [SEC_TICKERS_URL]: JSON.stringify({
+      0: { cik_str: 320193, ticker: 'AAPL', title: 'Apple Inc.' },
+      1: { cik_str: 1018724, ticker: 'AMZN', title: 'AMAZON COM INC' },
+    }),
+    [SEC_FUND_TICKERS_URL]: JSON.stringify({
+      fields: ['cik', 'seriesId', 'classId', 'symbol'],
+      data: [[36405, 'S000002839', 'C000092055', 'VOO']],
+    }),
+    [secSubmissionsUrl(320193)]: JSON.stringify({ sic: '3571', sicDescription: 'Electronic Computers' }),
+    [secSubmissionsUrl(1018724)]: JSON.stringify({ sic: '5961', sicDescription: 'Retail-Catalog & Mail-Order Houses' }),
+  };
+  const fakeSec = async (url: string): Promise<string> => {
+    const body = secResponses[url];
+    if (!body) throw new Error(`unexpected ${url}`);
+    return body;
+  };
+
+  it('builds Nasdaq-format stock and fund snapshots for held symbols', async () => {
+    const built = await buildEdgarSnapshots({
+      symbols: ['AAPL', 'AMZN', 'VOO', 'NOPE'],
+      fetchSec: fakeSec,
+      sleep: async () => undefined,
+    });
+    const stocks = parseNasdaqSectorCsv(built.stocksCsv);
+    expect(stocks.map((r) => [r.symbol, r.rawLabel])).toEqual([
+      ['AAPL', 'Technology'],
+      ['AMZN', 'Consumer Discretionary'],
+    ]);
+    expect(parseNasdaqSectorCsv(built.fundsCsv, 'nasdaq_etf').map((r) => r.symbol)).toEqual(['VOO']);
+    expect(built.notFound).toEqual(['NOPE']);
+  });
+
+  it('fetch-sources writes nasdaq snapshots from EDGAR when Nasdaq fails', async () => {
+    const objects = new Map<string, { body: Buffer; lastModified: Date; metadata?: Record<string, string> }>();
+    const s3 = mockS3(objects);
+    const pool = mockPool({
+      query: vi.fn(async (sql: string) => {
+        const text = String(sql);
+        if (text.includes('INSERT INTO job_runs')) return { rows: [{ id: '1' }], rowCount: 1 };
+        if (text.includes('FROM securities')) {
+          return { rows: [{ symbol: 'AAPL' }, { symbol: 'VOO' }], rowCount: 2 };
+        }
+        return { rows: [], rowCount: 0 };
+      }) as Queryable['query'],
+    });
+    const { results } = await runFetchSources(
+      pool,
+      { dryRun: false },
+      {
+        s3,
+        env: { SECTOR_SNAPSHOT_BUCKET: 'test-bucket' },
+        now: new Date('2026-12-21T00:00:00Z'),
+        fetchText: async () => {
+          throw new Error('timeout');
+        },
+        fetchBytes: async () => {
+          throw new Error('timeout');
+        },
+        fetchSec: fakeSec,
+        sleep: async () => undefined,
+      },
+    );
+    const nasdaq = results.find((r) => r.source === 'nasdaq');
+    expect(nasdaq?.ok).toBe(true);
+    expect(results.find((r) => r.source === 'nasdaq_etf')?.ok).toBe(true);
+    const stored = objects.get('sector-sources/nasdaq/2026-12.csv');
+    expect(stored?.metadata?.[US_ORIGIN_META_KEY]).toBe('sec_edgar');
+    expect(parseNasdaqSectorCsv(stored!.body.toString('utf8'))[0]?.rawLabel).toBe('Technology');
+    expect(results.find((r) => r.source === 'nse')?.ok).toBe(false);
   });
 });
