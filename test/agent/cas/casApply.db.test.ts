@@ -116,9 +116,34 @@ async function clean(c: Awaited<ReturnType<typeof openSpendingDb>>) {
     await applyParsedCas(db, USER, await newImport(c), st, '2026-12-21');
     const again = await applyParsedCas(db, USER, await newImport(c), st, '2026-12-21');
     expect(again.transactions).toBe(0);
-    await applyNavs(db, new Map([['INF000000021', { amfiCode: '100001', isin: 'INF000000021', nav: 110, date: '2026-12-19' }]]));
-    const h = await c.query(`SELECT current_price::float AS p, current_value::float AS v FROM holdings WHERE user_id = $1 AND broker_source = 'cas'`, [USER]);
-    expect(h.rows[0]).toEqual({ p: 110, v: 1100 });
+    await applyNavs(db, new Map([['INF000000021', {
+      amfiCode: '100001', isin: 'INF000000021', nav: 110, date: '2026-12-19',
+      name: 'Example Flexi Cap Fund - Direct Growth', amc: 'Example Mutual Fund',
+    }]]));
+    const h = await c.query(`SELECT current_price::float AS p, current_value::float AS v, company_name FROM holdings WHERE user_id = $1 AND broker_source = 'cas'`, [USER]);
+    expect(h.rows[0]).toEqual({ p: 110, v: 1100, company_name: 'Example Flexi Cap Fund - Direct Growth' });
+    const f = await c.query(`SELECT amc FROM mf_folios WHERE user_id = $1`, [USER]);
+    expect(f.rows[0]).toEqual({ amc: 'Example Mutual Fund' });
+  });
+
+  it('links CAS shares to their securities row on every rebuild', async () => {
+    const c = await openSpendingDb();
+    await clean(c);
+    const db = asDb(c);
+    await saveIdentity(db, USER, { pan: PAN, holds: 'demat' });
+    const sec = await c.query(
+      `INSERT INTO securities (market, symbol, exchange, isin, currency, name)
+       VALUES ('IN', 'CASLINKT', 'NSE', 'INE000000094', 'INR', 'Link Test Ltd')
+       ON CONFLICT (market, symbol) DO UPDATE SET isin = EXCLUDED.isin RETURNING id`,
+    );
+    try {
+      await applyParsedCas(db, USER, await newImport(c), cas('2026-11-30', [demat('00000009', [['INE000000094', 'CASLINKT', '2']])]), '2026-12-21');
+      const h = await c.query(`SELECT security_id FROM holdings WHERE user_id = $1 AND symbol = 'CASLINKT.NS'`, [USER]);
+      expect(h.rows[0]).toEqual({ security_id: sec.rows[0].id });
+    } finally {
+      await c.query(`DELETE FROM holdings WHERE security_id = $1`, [sec.rows[0].id]);
+      await c.query(`DELETE FROM securities WHERE id = $1`, [sec.rows[0].id]);
+    }
   });
 
   it('runs a queued upload with the stored password and clears the PDF', async () => {

@@ -9,7 +9,16 @@ import type { SpendingDb } from '../spending/db.js';
 
 export const AMFI_NAV_URL = 'https://www.amfiindia.com/spages/NAVAll.txt';
 
-export type NavEntry = { amfiCode: string; isin: string; nav: number; date: string };
+export type NavEntry = {
+  amfiCode: string;
+  isin: string;
+  nav: number;
+  date: string;
+  /** AMFI scheme name, e.g. "HDFC Flexi Cap Fund - Growth Option - Direct Plan". */
+  name?: string | undefined;
+  /** Fund house heading the scheme is listed under, e.g. "HDFC Mutual Fund". */
+  amc?: string | undefined;
+};
 
 const MONTHS: Record<string, string> = {
   jan: '01', feb: '02', mar: '03', apr: '04', may: '05', jun: '06',
@@ -34,15 +43,23 @@ const ISIN_RE = /^IN[A-Z0-9]{9}[0-9]$/;
  */
 export function parseNavFile(text: string): Map<string, NavEntry> {
   const out = new Map<string, NavEntry>();
+  let amc: string | undefined;
   for (const line of text.split(/\r?\n/)) {
     const cols = line.split(';');
+    // Fund house headings ("HDFC Mutual Fund") precede that house's schemes.
+    if (cols.length === 1) {
+      const heading = line.trim();
+      if (/mutual fund$/i.test(heading)) amc = heading.slice(0, 200);
+      continue;
+    }
     if (cols.length < 6 || !/^\d+$/.test(cols[0].trim())) continue;
     const nav = Number(cols[4].trim());
     const date = parseAmfiDate(cols[5]);
     if (!Number.isFinite(nav) || nav <= 0 || !date) continue;
     for (const raw of [cols[1], cols[2]]) {
       const isin = raw.trim().toUpperCase();
-      if (ISIN_RE.test(isin)) out.set(isin, { amfiCode: cols[0].trim(), isin, nav, date });
+      const name = cols[3].trim().slice(0, 255) || undefined;
+      if (ISIN_RE.test(isin)) out.set(isin, { amfiCode: cols[0].trim(), isin, nav, date, name, amc });
     }
   }
   return out;
@@ -69,24 +86,29 @@ export async function applyNavs(db: SpendingDb, navs: Map<string, NavEntry>): Pr
   const isins = entries.map((e) => e.isin);
   const values = entries.map((e) => e.nav);
   const dates = entries.map((e) => e.date);
+  const names = entries.map((e) => e.name ?? null);
+  const amcs = entries.map((e) => e.amc ?? null);
   const folios = await db.query(
     `UPDATE mf_folios f
-        SET nav = n.nav, nav_date = n.d::date, value = round(f.units * n.nav, 2), updated_at = now()
-       FROM unnest($1::text[], $2::numeric[], $3::text[]) AS n(isin, nav, d)
+        SET nav = n.nav, nav_date = n.d::date, value = round(f.units * n.nav, 2),
+            amc = COALESCE(n.amc, f.amc), updated_at = now()
+       FROM unnest($1::text[], $2::numeric[], $3::text[], $4::text[]) AS n(isin, nav, d, amc)
       WHERE f.isin = n.isin AND (f.nav_date IS NULL OR f.nav_date <= n.d::date)
       RETURNING 1`,
-    [isins, values, dates],
+    [isins, values, dates, amcs],
   );
   const holdings = await db.query(
     `UPDATE holdings h
         SET current_price = n.nav,
             current_value = round(h.shares * n.nav, 2),
             pnl = round(h.shares * n.nav, 2) - COALESCE(h.total_invested, 0),
+            -- AMFI's scheme name replaces the statement's (which carries an RTA code).
+            company_name = COALESCE(n.name, h.company_name),
             updated_at = now()
-       FROM unnest($1::text[], $2::numeric[]) AS n(isin, nav)
+       FROM unnest($1::text[], $2::numeric[], $3::text[]) AS n(isin, nav, name)
       WHERE h.broker_source = 'cas' AND h.product = 'MF' AND h.isin = n.isin
       RETURNING 1`,
-    [isins, values],
+    [isins, values, names],
   );
   return { holdings: holdings.rows.length, folios: folios.rows.length };
 }

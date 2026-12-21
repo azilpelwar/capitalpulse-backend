@@ -32,6 +32,27 @@ const shouldRun = process.env.CI === 'true' || process.env.RUN_DB_SMOKE === '1';
         );
     });
 
+    test('mutual funds show their fund house logo; CAS shares show the securities name', async () => {
+        await db.query(`UPDATE mf_amcs SET logo_url = 'https://logos.example.com/logos/amc-hdfc-1.png' WHERE id = 'hdfc'`);
+        await db.query(
+            `INSERT INTO holdings (user_id, symbol, company_name, shares, average_price, currency, broker_source, product, isin, security_id)
+             VALUES ($1, 'MF:130503', 'HDFC Flexi Cap Fund - Direct Growth', 5, 10, 'INR', 'cas', 'MF', 'INF179K01UT0', NULL),
+                    ($1, 'MF:999999', 'Unknown House Fund', 5, 10, 'INR', 'cas', 'MF', 'INF000000000', NULL),
+                    ($1, 'ZLOGOTEST.NS', 'AFTER SUB DIVISION', 1, 10, 'INR', 'cas', 'EQ', NULL, $2)`,
+            [userId, securityId]
+        );
+        try {
+            const rows = await holdingsModel.getUserHoldings(userId);
+            const by = Object.fromEntries(rows.map((r) => [r.symbol, r]));
+            expect(by['MF:130503'].logo_url).toBe('https://logos.example.com/logos/amc-hdfc-1.png');
+            expect(by['MF:999999'].logo_url).toBeNull();
+            expect(by['ZLOGOTEST.NS'].display_name).toBe('Logo Test');
+            expect(by['ZLOGOTEST.TO'].display_name).toBeNull();
+        } finally {
+            await db.query(`UPDATE mf_amcs SET logo_url = NULL WHERE id = 'hdfc'`);
+        }
+    });
+
     afterAll(async () => {
         await db.query(`DELETE FROM users WHERE user_id = $1`, [userId]);
         await db.query(`DELETE FROM securities WHERE id = $1`, [securityId]);

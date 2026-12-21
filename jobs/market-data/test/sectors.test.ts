@@ -1137,3 +1137,19 @@ describe('sector mapping corrections', () => {
     expect(d.sector).toBeNull();
   });
 });
+
+describe('officialIndiaName', () => {
+  it('uses the NSE company name by ISIN, then symbol, for Indian securities only', async () => {
+    const { officialIndiaName } = await import('../src/sectors/sector-classify.js');
+    const row = { symbol: 'FEDERALBNK', isin: 'INE171A01029', name: 'Federal Bank Ltd.', rawLabel: 'Financial Services' };
+    const indexes = {
+      stockBySource: new Map([['nse' as const, new Map([['FEDERALBNK', row]])]]),
+      etfSymbols: new Map(),
+      byIsin: new Map([['INE171A01029', { source: 'nse' as const, row }]]),
+    };
+    expect(officialIndiaName({ market: 'IN', symbol: 'X', isin: 'ine171a01029' }, indexes)).toBe('Federal Bank Ltd.');
+    expect(officialIndiaName({ market: 'IN', symbol: 'federalbnk', isin: null }, indexes)).toBe('Federal Bank Ltd.');
+    expect(officialIndiaName({ market: 'US', symbol: 'FEDERALBNK', isin: null }, indexes)).toBeNull();
+    expect(officialIndiaName({ market: 'IN', symbol: 'NOPE', isin: null }, indexes)).toBeNull();
+  });
+});

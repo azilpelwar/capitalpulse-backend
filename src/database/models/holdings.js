@@ -116,11 +116,25 @@ async function getUserHoldings(userId) {
             h.*,
             pa.account_name,
             pi.institution_name,
-            sec.logo_url
+            COALESCE(sec.logo_url, amc.logo_url) AS logo_url,
+            -- CAS names shares by their depository description ("AFTER SUB
+            -- DIVISION ..."); the securities row carries NSE's company name.
+            CASE WHEN h.broker_source = 'cas' AND h.product = 'EQ' AND sec.name IS NOT NULL
+                 THEN sec.name END AS display_name
         FROM holdings h
         LEFT JOIN plaid_accounts pa ON h.plaid_account_id = pa.id
         LEFT JOIN plaid_items pi ON pa.plaid_item_id = pi.id
         LEFT JOIN securities sec ON sec.id = h.security_id
+        -- Mutual funds show their fund house's logo (migration 018).
+        LEFT JOIN LATERAL (
+            SELECT a.logo_url
+            FROM mf_amcs a
+            WHERE h.product = 'MF'
+              AND a.logo_url IS NOT NULL
+              AND h.company_name ~* a.name_pattern
+            ORDER BY a.sort_order, a.id
+            LIMIT 1
+        ) amc ON true
         WHERE h.user_id = $1 AND h.shares > 0
         ORDER BY 
             h.user_id, 
