@@ -1,5 +1,5 @@
 -- =============================================================================
--- Migration 024: daily NAV history of the mutual funds users hold.
+-- Migration 026: daily NAV history of the mutual funds users hold.
 --
 --   mf_nav_history   one row per fund (ISIN) per NAV date. Written by the
 --                    daily AMFI NAV job (src/agent/cas/nav.ts), which until now

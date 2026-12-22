@@ -454,7 +454,7 @@ type SparklinesResponse = {
 - **Fund points** (`mf_` keys) are the fund's NAV per unit on each NAV date,
   in the holding's currency, from `mf_nav_history`. The daily AMFI NAV job
   writes one row per held fund per NAV date, **starting with the first run
-  after migration 024**: nothing older is backfilled, so a fund's series has
+  after migration 026**: nothing older is backfilled, so a fund's series has
   one point after the first run and fills in over the following weeks (about
   21 points after 30 days). A client that needs two points to draw a line
   shows none until the second business day. A fund bought later starts on the
@@ -464,7 +464,7 @@ type SparklinesResponse = {
   `unavailable` is reserved and is not sent today.
 - **`unavailable[key] = "no_prices"`**: the holding has a key, but nothing was
   stored for it in the window (for a fund: the NAV job has not run since
-  migration 024, or AMFI does not list its ISIN).
+  migration 026, or AMFI does not list its ISIN).
 - One query for the whole response, whatever the number of holdings.
 
 **Which holdings cannot have a line**, and why:
@@ -1453,7 +1453,7 @@ and changes no existing table:
 It is listed in the apply-order table of `src/database/migrations/README.md`,
 which CI uses.
 
-`src/database/migrations/024_mf_nav_history.sql` (review fixes). One new
+`src/database/migrations/026_mf_nav_history.sql` (review fixes). One new
 table, `mf_nav_history (isin, nav_date, nav)`: the NAV of each held mutual
 fund on each day the AMFI NAV job ran. Market data, no user column. Safe to
 run twice. **Apply it before deploying this code:** `GET /portfolio/sparklines`
@@ -1498,7 +1498,7 @@ resource limit (350 of 500 after this change).
 ## Owner steps to deploy
 
 0. Review fixes: apply migrations `023_holding_account_type_cost.sql` and
-   `024_mf_nav_history.sql` **before**
+   `026_mf_nav_history.sql` **before**
    deploying (see [Migration](#migration)), then check `GET /portfolio`,
    `GET /portfolio/sparklines` and, signed out, `GET /public/institutions`.
    One new Lambda function (`publicInstitutions`) and one new route on
