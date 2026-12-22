@@ -40,6 +40,7 @@ import type { APIGatewayProxyEvent, APIGatewayProxyResult } from 'aws-lambda';
 import { z } from 'zod';
 import { getAgentPool } from '../db.js';
 import { DEFAULT_CHAT_MODEL_ID } from '../loop/cost.js';
+import { checkFeatureCap, recordAiUsage, STATEMENTS_FEATURE } from '../usage/aiUsage.js';
 import type { SpendingPool } from '../spending/db.js';
 import { corsHeaders, errorBody, INTERNAL_MESSAGE, json } from '../spending/http.js';
 import {
@@ -194,7 +195,28 @@ export class StatementTooLongError extends Error {
   override name = 'StatementTooLongError';
 }
 
-function bedrockModel(): StatementModel {
+/** Told what each model call used, so its cost can be recorded for the user. */
+type UsageSink = (used: { modelId: string; inputTokens: number; outputTokens: number }) => Promise<void>;
+
+/** Records statement-reading model calls against one user (src/agent/usage/aiUsage.ts). */
+export function statementUsageSink(db: SpendingPool, userId: string): UsageSink {
+  return async (used) => {
+    await recordAiUsage(db, { userId, feature: STATEMENTS_FEATURE, ...used });
+  };
+}
+
+/**
+ * Asked before each PDF of an import is read: has this user reached the
+ * statement-reading limit? A refused file waits (readPdfFile) until resetAt.
+ */
+export function statementReadGate(db: SpendingPool, now: () => Date = () => new Date()): ReadGate {
+  return async (userId) => {
+    const decision = await checkFeatureCap(db, userId, STATEMENTS_FEATURE, now());
+    return decision.ok ? { ok: true } : { ok: false, resetAt: decision.resetAt };
+  };
+}
+
+function bedrockModel(onUsage?: UsageSink): StatementModel {
   const client = new BedrockRuntimeClient({ region: process.env.REGION || process.env.AWS_REGION || 'us-east-1' });
   const modelId = process.env.STATEMENT_MODEL_ID?.trim() || DEFAULT_CHAT_MODEL_ID;
   return async (pdf, kinds) => {
@@ -226,6 +248,12 @@ function bedrockModel(): StatementModel {
         inferenceConfig: { maxTokens: 16_000, temperature: 0 },
       }),
     );
+    // Recorded first: a cut-off answer was still paid for.
+    await onUsage?.({
+      modelId,
+      inputTokens: response.usage?.inputTokens ?? 0,
+      outputTokens: response.usage?.outputTokens ?? 0,
+    });
     // A cut-off answer would silently drop the last transactions.
     if (response.stopReason === 'max_tokens') throw new StatementTooLongError();
     for (const block of response.output?.message?.content ?? []) {
@@ -235,7 +263,7 @@ function bedrockModel(): StatementModel {
   };
 }
 
-function bedrockMappingModel(): MappingModel {
+function bedrockMappingModel(onUsage?: UsageSink): MappingModel {
   const client = new BedrockRuntimeClient({ region: process.env.REGION || process.env.AWS_REGION || 'us-east-1' });
   const modelId = process.env.STATEMENT_MODEL_ID?.trim() || DEFAULT_CHAT_MODEL_ID;
   return async (prompt) => {
@@ -259,6 +287,11 @@ function bedrockMappingModel(): MappingModel {
         inferenceConfig: { maxTokens: 500, temperature: 0 },
       }),
     );
+    await onUsage?.({
+      modelId,
+      inputTokens: response.usage?.inputTokens ?? 0,
+      outputTokens: response.usage?.outputTokens ?? 0,
+    });
     for (const block of response.output?.message?.content ?? []) {
       if ('toolUse' in block && block.toolUse?.name === MAPPING_TOOL_NAME) return block.toolUse.input;
     }
@@ -315,6 +348,8 @@ function pdfReader(model: StatementModel) {
     }
   };
 }
+
+const LIMIT_MESSAGE = 'You have reached the statement reading limit for now. Try again later.';
 
 const ERROR_MESSAGES: Record<string, string> = {
   NO_TRANSACTIONS: 'No transactions were found in this PDF.',
@@ -550,7 +585,9 @@ export async function handleStatements(
       if (!parsed.success) {
         return json(CORS, 400, errorBody(event, 'INVALID_INPUT', 'Send header names and column shapes only'));
       }
-      const raw = await (deps.mappingModel ?? bedrockMappingModel())(mappingPrompt(parsed.data));
+      const limit = await checkFeatureCap(db, userId, STATEMENTS_FEATURE);
+      if (!limit.ok) return json(CORS, 429, errorBody(event, 'USAGE_LIMIT', LIMIT_MESSAGE));
+      const raw = await (deps.mappingModel ?? bedrockMappingModel(statementUsageSink(db, userId)))(mappingPrompt(parsed.data));
       const mapping = parseModelMapping(raw, parsed.data.headers.length);
       if (!mapping) return json(CORS, 422, errorBody(event, 'NO_MAPPING', 'Could not work out the columns. Pick them yourself.'));
       return json(CORS, 200, { mapping });
@@ -570,6 +607,8 @@ export async function handleStatements(
       if (pdfLooksEncrypted(pdf)) {
         return json(CORS, 422, errorBody(event, 'PDF_PASSWORD', 'This PDF is password-protected. Open it, save or print an unlocked copy, and upload that.'));
       }
+      const limit = await checkFeatureCap(db, userId, STATEMENTS_FEATURE);
+      if (!limit.ok) return json(CORS, 429, errorBody(event, 'USAGE_LIMIT', LIMIT_MESSAGE));
       await db.query(`DELETE FROM statement_jobs WHERE created_at < now() - interval '7 days'`);
       const created = await db.query(
         `INSERT INTO statement_jobs (user_id, file_name, pdf) VALUES ($1, $2, $3) RETURNING id::text AS id`,
@@ -630,11 +669,17 @@ export async function handleStatements(
   }
 }
 
-/**
- * Asked before each PDF of an import is read. None by default: every file is
- * read. A usage limit plugs in here.
- */
-const statementReadGate: ReadGate | undefined = undefined;
+/** Who owns a queued row, so the model call can be recorded against them. */
+async function ownerOf(db: SpendingPool, table: 'statement_jobs' | 'statement_import_files', id: string): Promise<string | null> {
+  if (!isUuid(id)) return null;
+  const r = await db.query(`SELECT user_id FROM ${table} WHERE id = $1::uuid`, [id]);
+  return (r.rows[0] as { user_id: string } | undefined)?.user_id ?? null;
+}
+
+/** The Bedrock reader, recording what it uses when the owner is known. */
+function recordingModel(db: SpendingPool, userId: string | null): StatementModel {
+  return bedrockModel(userId ? statementUsageSink(db, userId) : undefined);
+}
 
 type AsyncJobEvent = {
   statementJobId?: unknown;
@@ -645,12 +690,15 @@ type AsyncJobEvent = {
 export const handler = async (event: APIGatewayProxyEvent | AsyncJobEvent) => {
   const jobId = (event as AsyncJobEvent).statementJobId;
   if (typeof jobId === 'string') {
-    await processStatementJob(getAgentPool(), jobId);
+    const db = getAgentPool();
+    await processStatementJob(db, jobId, recordingModel(db, await ownerOf(db, 'statement_jobs', jobId)));
     return { ok: true };
   }
   const async = event as AsyncJobEvent;
   if (typeof async.statementFileId === 'string') {
-    await readPdfFile(getAgentPool(), async.statementFileId, pdfReader(bedrockModel()), statementReadGate);
+    const db = getAgentPool();
+    const owner = await ownerOf(db, 'statement_import_files', async.statementFileId);
+    await readPdfFile(db, async.statementFileId, pdfReader(recordingModel(db, owner)), statementReadGate(db));
     return { ok: true };
   }
   if (async.importJob && isUuid(async.importJob.id) && typeof async.importJob.userId === 'string') {

@@ -43,6 +43,7 @@ You can change the kind on the review screen, or later under **Imported statemen
 - Only the last 4 digits of an account number are kept.
 - Scanned or unusual PDFs may not read fully. CapitalPulse compares the total with the balances printed on the statement and tells you if it couldn't check them.
 - One file that can't be read doesn't stop the others.
+- Reading PDF files has a daily and a monthly limit per person. A file past the limit is not lost: it waits, shows when it will be read, and is read once the limit resets. This limit is separate from the Ask AI limit, so importing statements never uses up Ask AI. CSV files are not held back by it once their columns are known.
 
 ## Will it double count?
 
