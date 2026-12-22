@@ -244,6 +244,8 @@ describe('account type helpers', () => {
     expect(parseSparklineDays('')).toBe(30);
     expect(parseSparklineDays('7')).toBe(7);
     expect(parseSparklineDays('90')).toBe(90);
-    for (const bad of ['6', '91', '-30', '30.0', '3e1', 'thirty', ' 30']) expect(parseSparklineDays(bad)).toBeNull();
+    expect(parseSparklineDays('365')).toBe(365);
+    expect(parseSparklineDays('731')).toBe(731);
+    for (const bad of ['6', '732', '-30', '30.0', '3e1', 'thirty', ' 30']) expect(parseSparklineDays(bad)).toBeNull();
   });
 });

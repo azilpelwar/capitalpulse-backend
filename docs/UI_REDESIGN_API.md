@@ -400,16 +400,16 @@ has no fund-list lookup and its `accountType` is the stored value only.
 
 ### `priceKey` and `GET /portfolio/sparklines`
 
-The 30-day price line of each holding.
+The price line of each holding. The web asks for one year (`days=365`).
 
 ```
-GET /portfolio/sparklines?days=30
+GET /portfolio/sparklines?days=365
 Authorization: Bearer <Clerk session token>
 ```
 
 | Query | Value | Default |
 | --- | --- | --- |
-| `days` | whole number, 7 to 90: the last N calendar days (so about 21 closes for 30) | `30` |
+| `days` | whole number, 7 to 731: the last N calendar days. Up to 90 the points are daily closes (about 21 for 30); beyond 90 they are the last close of each calendar week (about 53 for 365), so the response stays small | `30` |
 
 `400` when `days` is anything else. `401` without a user. The body is the
 object below, not the `{ success, data }` envelope of the other `/portfolio`
@@ -418,6 +418,8 @@ routes:
 ```ts
 type SparklinesResponse = {
   days: number;
+  /** `day`: one point per trading day. `week`: the last close of each week (windows over 90 days). */
+  interval: 'day' | 'week';
   /** One entry per distinct security or fund the user holds, keyed by priceKey. */
   series: { [priceKey: string]: { currency: string; points: { date: string; close: number }[] } };
   /** Securities the user holds that have no close in the window. */
@@ -428,6 +430,7 @@ type SparklinesResponse = {
 ```json
 {
   "days": 30,
+  "interval": "day",
   "series": {
     "sec_812": {
       "currency": "CAD",
@@ -466,6 +469,10 @@ type SparklinesResponse = {
   stored for it in the window (for a fund: the NAV job has not run since
   migration 026, or AMFI does not list its ISIN).
 - One query for the whole response, whatever the number of holdings.
+- **Short history.** A series starts at the first stored close inside the
+  window, so a security listed or first priced three months ago has three
+  months of points in a one-year request, never padding. `date` on the first
+  point says where it starts. Stock history is kept for about 24 months.
 
 **Which holdings cannot have a line**, and why:
 
