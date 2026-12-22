@@ -27,7 +27,8 @@ const shouldRun = process.env.CI === 'true' || process.env.RUN_DB_SMOKE === '1';
         // Overrides win: typed EQUITY/Energy by the job, corrected by hand.
         ZCLSOVR: ['Utilities', 'stock'],
         // No securities row: the statement's own kind is all there is.
-        'MF:ZCLS1': [null, 'mutual_fund'],
+        // A statement mutual fund is a fund whatever the scheme.
+        'MF:ZCLS1': ['ETF / Fund', 'mutual_fund'],
         ZCLSBOND: [null, 'bond'],
         'ZCLSCASEQ.NS': [null, 'stock'],
         // An order product from a broker says nothing about the asset.
@@ -100,7 +101,7 @@ const shouldRun = process.env.CI === 'true' || process.env.RUN_DB_SMOKE === '1';
         expect(one.sector).toBe('ETF / Fund');
         expect(one.assetType).toBe('etf');
         const unlinked = _internals.transformHoldingToAPI(await holdingsModel.getHoldingBySymbol(userId, 'MF:ZCLS1'));
-        expect(unlinked.sector).toBeNull();
+        expect(unlinked.sector).toBe('ETF / Fund');
         expect(unlinked.assetType).toBe('mutual_fund');
     });
 
