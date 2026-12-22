@@ -29,13 +29,16 @@ const shouldRun = process.env.CI === 'true' || process.env.RUN_DB_SMOKE === '1';
         // No securities row: the statement's own kind is all there is.
         // A statement mutual fund is a fund whatever the scheme.
         'MF:ZCLS1': ['ETF / Fund', 'mutual_fund'],
-        ZCLSBOND: [null, 'bond'],
+        ZCLSBOND: ['Bonds', 'bond'],
         'ZCLSCASEQ.NS': [null, 'stock'],
         // An order product from a broker says nothing about the asset.
         'ZCLSKITE.NS': [null, null],
         ZCLSMANUAL: [null, null],
         // A bond the statement names, linked to a security typed OTHER.
-        ZCLSLINKEDBOND: [null, 'bond'],
+        ZCLSLINKEDBOND: ['Bonds', 'bond'],
+        // A government security (sovereign gold bond, G-Sec) the statement
+        // typed as an equity, linked to a security typed OTHER.
+        ZCLSGSEC: ['Bonds', 'bond'],
     };
 
     beforeAll(async () => {
@@ -71,6 +74,11 @@ const shouldRun = process.env.CI === 'true' || process.env.RUN_DB_SMOKE === '1';
                     ($1, 'ZCLSKITE.NS',    5, 10, 12, 'INR', 'kite',   'CNC',  NULL, 50, 60),
                     ($1, 'ZCLSMANUAL',     5, 10, 12, 'USD', 'manual', NULL,   NULL, 50, 60),
                     ($1, 'ZCLSLINKEDBOND', 5, 10, 12, 'INR', 'cas',    'BOND', $2,   50, 60)`,
+            [userId, ids.ZCLSOTHER]
+        );
+        await db.query(
+            `INSERT INTO holdings (user_id, symbol, shares, average_price, current_price, currency, broker_source, product, security_id, isin, total_invested, current_value)
+             VALUES ($1, 'ZCLSGSEC', 5, 10, 12, 'INR', 'cas', 'EQ', $2, 'IN0020230168', 50, 60)`,
             [userId, ids.ZCLSOTHER]
         );
     });

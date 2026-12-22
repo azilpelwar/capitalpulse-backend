@@ -90,12 +90,18 @@ describe('transformHoldingToAPI: accountName', () => {
 
 describe('holding-classification SQL builders', () => {
   it('builds the sector from effective_sector on the given alias', () => {
-    expect(classification.holdingSectorSql('h')).toBe(
-      "CASE WHEN h.security_id IS NULL AND h.product = 'MF' THEN 'ETF / Fund' ELSE effective_sector(h.security_id) END",
-    );
+    const sql = classification.holdingSectorSql('h');
+    expect(sql).toContain('effective_sector(h.security_id)');
+    expect(sql).toContain("WHEN h.security_id IS NULL AND h.product = 'MF' THEN 'ETF / Fund'");
+    expect(sql).toContain("h.product = 'BOND' OR h.isin ~ '^IN[0-9]'");
+    expect(sql).toContain("THEN 'Bonds'");
     expect(classification.holdingSectorOrNullSql('x')).toBe(
-      "NULLIF(CASE WHEN x.security_id IS NULL AND x.product = 'MF' THEN 'ETF / Fund' ELSE effective_sector(x.security_id) END, 'Unclassified')",
+      `NULLIF(${classification.holdingSectorSql('x')}, 'Unclassified')`,
     );
+  });
+
+  it('treats government ISINs as bonds', () => {
+    expect(classification.holdingAssetTypeSql('h', 's')).toContain("WHEN h.isin ~ '^IN[0-9]' THEN 'bond'");
   });
 
   it('only returns the documented asset type keys', () => {
