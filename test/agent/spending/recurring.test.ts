@@ -170,6 +170,82 @@ describe('detectRecurring', () => {
   });
 });
 
+describe('detectRecurring: visits are not subscriptions', () => {
+  const dining = { category: 'dining' } as const;
+
+  it('two visits about a year apart are not a yearly series, whatever they cost', () => {
+    // Different bills a year apart.
+    expect(detectRecurring(dataOf([
+      row('2025-11-14', 86.4, 'Example Bistro', dining),
+      row('2026-11-20', 112.75, 'Example Bistro', dining),
+    ]), TODAY)).toEqual([]);
+    // The same bill, but not on the date a renewal would land on.
+    expect(detectRecurring(dataOf([
+      row('2025-11-01', 64, 'Example Bistro', dining),
+      row('2026-11-19', 64, 'Example Bistro', dining),
+    ]), TODAY)).toEqual([]);
+  });
+
+  it('a place visited now and then is not recurring because two bills match a year apart', () => {
+    const visits = [
+      row('2025-10-04', 58.2, 'Example Bistro', dining),
+      row('2025-12-12', 72.5, 'Example Bistro', dining),
+      row('2026-02-21', 41.9, 'Example Bistro', dining),
+      row('2026-05-09', 96.3, 'Example Bistro', dining),
+      row('2026-08-15', 63.75, 'Example Bistro', dining),
+      row('2026-12-10', 72.5, 'Example Bistro', dining),
+    ];
+    expect(detectRecurring(dataOf(visits), TODAY)).toEqual([]);
+    expect(buildInsights(dataOf(visits), NOW, TZ).recurring).toEqual([]);
+  });
+
+  it('visits that happen to be about three months apart, or about a month apart, are not a bill', () => {
+    const quarterlyish = [
+      row('2026-03-07', 48.1, 'Example Noodle Bar', dining),
+      row('2026-06-13', 77.4, 'Example Noodle Bar', dining),
+      row('2026-09-05', 52.9, 'Example Noodle Bar', dining),
+    ];
+    const monthlyish = [
+      row('2026-09-12', 31.2, 'Example Taqueria', dining),
+      row('2026-10-17', 54.6, 'Example Taqueria', dining),
+      row('2026-11-12', 44.3, 'Example Taqueria', dining),
+    ];
+    // Four in a row on a loose rhythm: still visits (the gaps wander).
+    const loose = [
+      row('2026-08-08', 35, 'Example Diner', dining),
+      row('2026-09-12', 61.5, 'Example Diner', dining),
+      row('2026-10-08', 42.25, 'Example Diner', dining),
+      row('2026-11-12', 88, 'Example Diner', dining),
+    ];
+    expect(detectRecurring(dataOf([...quarterlyish, ...monthlyish, ...loose]), TODAY)).toEqual([]);
+  });
+
+  it('a few same-priced visits a quarter apart do not outweigh many irregular ones', () => {
+    const rows = [
+      ...every(91, '2026-11-02', 3, 25, 'Example Cafe', dining),
+      row('2026-05-20', 12.4, 'Example Cafe', dining),
+      row('2026-07-03', 31.8, 'Example Cafe', dining),
+      row('2026-09-18', 9.75, 'Example Cafe', dining),
+      row('2026-10-25', 18.2, 'Example Cafe', dining),
+    ];
+    expect(detectRecurring(dataOf(rows), TODAY)).toEqual([]);
+  });
+
+  it('still finds the real ones: a yearly renewal beside one other purchase, three yearly charges with a price change, a quarterly bill that moves', () => {
+    const out = detectRecurring(dataOf([
+      ...every(365, '2026-06-10', 2, 120, 'Example Domain Host'),
+      row('2026-03-02', 18, 'Example Domain Host'),
+      ...every(365, '2026-10-01', 3, (i) => (i === 2 ? 109 : 99), 'Example Antivirus'),
+      ...every(91, '2026-11-02', 5, (i) => [140, 162, 131, 155, 149][i] as number, 'Example Water Utility', { category: 'bills' }),
+    ], '2024-09-01'), TODAY);
+    const byMerchant = new Map(out.map((s) => [s.merchantKey, s]));
+    expect(byMerchant.get('EXAMPLE DOMAIN HOST')).toMatchObject({ cadence: 'yearly', amountType: 'fixed', chargeCount: 2, typicalAmount: 120 });
+    expect(byMerchant.get('EXAMPLE ANTIVIRUS')).toMatchObject({ cadence: 'yearly', amountType: 'fixed', chargeCount: 3, typicalAmount: 109 });
+    expect(byMerchant.get('EXAMPLE WATER UTILITY')).toMatchObject({ cadence: 'quarterly', amountType: 'variable', chargeCount: 5 });
+    expect(out).toHaveLength(3);
+  });
+});
+
 describe('buildInsights flags', () => {
   it('price increase: old, new, since, yearly impact; id survives later calls', () => {
     const rows = every(30, '2026-12-05', 6, (i) => (i >= 4 ? 17.99 : 14.99), 'Example Stream');

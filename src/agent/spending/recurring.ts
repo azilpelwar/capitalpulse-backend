@@ -59,6 +59,14 @@ const SPECS: readonly CadenceSpec[] = [
   { cadence: 'yearly', min: 350, max: 380, nominal: 365, perYear: 1, minCharges: 2, grace: 21 },
 ];
 
+/** Two charges alone make a series only this close to the cadence's length. */
+const PAIR_DRIFT_DAYS = 10;
+/** A monthly bill that moves must still come within this of 30 days. */
+const VARIABLE_GAP_DRIFT_DAYS = 4;
+/** A bill that moves stays within this band around its median. */
+const VARIABLE_MIN_RATIO = 0.4;
+const VARIABLE_MAX_RATIO = 2.5;
+
 function specOf(cadence: Cadence): CadenceSpec {
   return SPECS.find((s) => s.cadence === cadence) as CadenceSpec;
 }
@@ -268,7 +276,55 @@ function amountType(charges: readonly Charge[], cadence: Cadence): 'fixed' | 'va
   // A weekly habit with a different amount each time is shopping, not a bill.
   if (cadence === 'weekly') return null;
   const mid = median(amounts);
-  return amounts.every((a) => a >= mid * 0.25 && a <= mid * 4) ? 'variable' : null;
+  return amounts.every((a) => a >= mid * VARIABLE_MIN_RATIO && a <= mid * VARIABLE_MAX_RATIO) ? 'variable' : null;
+}
+
+/**
+ * A rhythm in the dates is not enough: somebody who eats at the same place
+ * now and then produces gaps that fit a cadence by chance, most easily a long
+ * one (two visits about a year apart "fit" yearly). A series must also look
+ * like a charge somebody else schedules. All rules are arithmetic on the
+ * merchant's own charges; no merchant or category is named.
+ *
+ *  - A pair of charges (only a yearly series can be that short) must be the
+ *    same price and land on the same date a year on, within PAIR_DRIFT_DAYS.
+ *  - A bill that moves (variable) needs one charge more than a fixed price
+ *    does, and every gap close to the cadence's own length: bills come on a
+ *    schedule, visits do not.
+ *  - A quarterly or yearly series must not be outnumbered by the merchant's
+ *    other charges: a few same-priced visits among many irregular ones are
+ *    visits. (Weekly and monthly series keep the many same-priced charges in
+ *    a row they already need, so a subscription inside a shop still counts.)
+ */
+function plausible(series: RawSeries, merchantCharges: readonly Charge[]): boolean {
+  const spec = specOf(series.cadence);
+  const charges = series.charges;
+  const gaps: number[] = [];
+  for (let i = 1; i < charges.length; i += 1) gaps.push(gap((charges[i - 1] as Charge).date, (charges[i] as Charge).date));
+  const longCadence = spec.perYear <= 4;
+
+  if (charges.length === 2) {
+    const [a, b] = charges as [Charge, Charge];
+    if (!samePrice(a.amount, b.amount)) return false;
+    if (Math.abs((gaps[0] as number) - spec.nominal) > PAIR_DRIFT_DAYS) return false;
+  }
+
+  if (series.amountType === 'variable') {
+    if (charges.length < spec.minCharges + 1) return false;
+    const tolerance = longCadence ? PAIR_DRIFT_DAYS : VARIABLE_GAP_DRIFT_DAYS;
+    // A gap of two cycles is a skipped bill (fitCadence allows a few).
+    const regular = gaps.every(
+      (g) => Math.abs(g - spec.nominal) <= tolerance || Math.abs(g - 2 * spec.nominal) <= 2 * tolerance,
+    );
+    if (!regular) return false;
+  }
+
+  if (longCadence) {
+    const inSeries = new Set(charges.map((c) => c.id));
+    const others = merchantCharges.filter((c) => !inSeries.has(c.id)).length;
+    if (others >= charges.length) return false;
+  }
+  return true;
 }
 
 type RawSeries = { cadence: Cadence; amountType: 'fixed' | 'variable'; charges: Charge[] };
@@ -282,7 +338,10 @@ export function detectMerchantSeries(all: readonly Charge[]): RawSeries[] {
   const whole = fitCadence(charges.map((c) => c.date));
   if (whole) {
     const type = amountType(charges, whole);
-    if (type) return [{ cadence: whole, amountType: type, charges }];
+    if (type) {
+      const series: RawSeries = { cadence: whole, amountType: type, charges };
+      if (plausible(series, charges)) return [series];
+    }
   }
 
   // 2. Mixed merchant: look for same-price groups that keep a rhythm.
@@ -334,7 +393,7 @@ export function detectMerchantSeries(all: readonly Charge[]): RawSeries[] {
       seed.charges.push(next);
     }
   }
-  return seeds;
+  return seeds.filter((seed) => plausible(seed, charges));
 }
 
 function nextDate(date: string, cadence: Cadence): string {
