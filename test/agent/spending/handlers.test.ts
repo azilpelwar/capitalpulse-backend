@@ -99,6 +99,18 @@ describe('handlers without a DB', () => {
     expect(opts.statusCode).toBe(404);
   });
 
+  it('widget token list reports whether display links are switched on', async () => {
+    const empty: SpendingDb = { query: async () => ({ rows: [] }) };
+    for (const [env, enabled] of [[{}, false], [{ SPENDING_WIDGET_ENABLED: 'false' }, false], [ON, true]] as const) {
+      const res = await handleWidgetTokens(
+        event({ method: 'GET', path: '/spending/widget-tokens', userId: SPEND_USER.A }),
+        { db: empty, env },
+      );
+      expect(res.statusCode).toBe(200);
+      expect(JSON.parse(res.body)).toEqual({ enabled, tokens: [] });
+    }
+  });
+
   it('widget: missing or malformed token is 401 with a generic message', async () => {
     for (const headers of [{}, { 'X-Widget-Token': 'nope' }, { 'x-widget-token': '' }]) {
       const res = await handleSpendingWidget(event({ method: 'GET', path: '/spending/widget', headers }), {
