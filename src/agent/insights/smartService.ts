@@ -29,7 +29,12 @@ import {
 export const DEFAULT_MIN_HOURS_BETWEEN_RUNS = 20;
 /** Fewer facts than this and there is nothing to connect: the rules are enough. */
 export const MIN_ITEMS_FOR_AI = 2;
-export const INSIGHTS_MAX_OUTPUT_TOKENS = 1200;
+/**
+ * Room for the answer (six short insights are a few hundred tokens) and for a
+ * model that thinks before it answers, where thinking counts toward the limit.
+ * Too low a limit cuts the JSON off and the whole answer is dropped.
+ */
+export const INSIGHTS_MAX_OUTPUT_TOKENS = 4096;
 /** API Gateway gives up at 29 s; stop before that so the page gets an answer. */
 export const INSIGHTS_TIMEOUT_MS = 24_000;
 

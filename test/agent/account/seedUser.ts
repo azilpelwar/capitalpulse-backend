@@ -27,6 +27,7 @@ export const KNOWN_USER_TABLES = [
   'gmail_review_rules',
   'holding_sector_choices',
   'holding_snapshots',
+  'ai_insight_runs',
   'holdings',
   'india_demat_accounts',
   'india_identities',
@@ -233,6 +234,10 @@ export async function seedFullUser(c: Client, userId: string, tag: string, secur
   await q(`INSERT INTO user_memories (user_id, text) VALUES ($1, 'Prefers amounts in CAD')`, [userId]);
 
   await q(`INSERT INTO holding_sector_choices (user_id, holding_key, sector) VALUES ($1, 'INE000X01011', 'Industrials')`, [userId]);
+  await q(
+    `INSERT INTO ai_insight_runs (user_id, page, facts_hash, result, model_id, input_tokens, output_tokens, cost_usd) VALUES ($1, 'overview', 'hash', '{"insights":[]}'::jsonb, 'model', 100, 20, 0.001)`,
+    [userId],
+  );
   await q(`INSERT INTO insight_preferences (user_id, kind, key) VALUES ($1, 'muted', 'renewal_due'), ($1, 'dismissed', 'fx_fee:CAD:2026-12')`, [userId]);
   await q(
     `INSERT INTO recurring_cancel_plans (user_id, series_id, merchant_key, currency, cadence, amount) VALUES ($1, 'rec_0123456789abcdef', 'EXAMPLE STREAM', 'CAD', 'monthly', 14.99)`,

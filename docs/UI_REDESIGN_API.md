@@ -1436,7 +1436,7 @@ type AccountExport = {
   transactions: { investment: ExportRow[]; mutualFund: ExportRow[]; spending: ExportRow[] };
   categories: { merchantOverrides: ExportRow[]; custom: ExportRow[]; keywordRules: ExportRow[] };
   memories: ExportRow[];
-  chat: { conversations: ExportRow[]; messages: ExportRow[]; pendingActions: ExportRow[] };
+  chat: { conversations: ExportRow[]; messages: ExportRow[]; pendingActions: ExportRow[]; insightRuns: ExportRow[] };
   settings: { insightPreferences: ExportRow[]; recurringCancelPlans: ExportRow[]; statementMappings: ExportRow[]; emailReviewRules: ExportRow[]; emailParseTemplates: ExportRow[] };
   history: { portfolioSnapshots: ExportRow[]; holdingSnapshots: ExportRow[] };
   imports: { statements: ExportRow[]; positions: ExportRow[]; mutualFundFolios: ExportRow[]; statementJobs: ExportRow[]; emailAlerts: ExportRow[]; captureEvents: ExportRow[] };
@@ -1509,7 +1509,7 @@ Example (shortened):
     "keywordRules": [{ "id": 9, "user_id": "user_2abcEXAMPLE", "keyword": "EXAMPLE PET*", "category": "c_pets", "priority": 0, "created_at": "2026-12-02T09:05:00.000Z" }]
   },
   "memories": [{ "id": "0d1c…", "text": "Prefers amounts in CAD", "created_at": "2026-11-02T10:00:00.000Z" }],
-  "chat": { "conversations": [], "messages": [], "pendingActions": [] },
+  "chat": { "conversations": [], "messages": [], "pendingActions": [], "insightRuns": [] },
   "settings": { "insightPreferences": [{ "kind": "muted", "key": "renewal_due", "created_at": "2026-12-01T09:00:00.000Z" }], "recurringCancelPlans": [], "statementMappings": [], "emailReviewRules": [],
     "emailParseTemplates": [{ "id": 4, "user_id": "user_2abcEXAMPLE", "sender": "alerts@bank.example.test", "subject_key": "you spent $# at a store", "template": { "amount": { "context": "purchase of", "nth": 0, "index": 0 }, "date": null, "card": null, "merchant": { "context": "at", "nth": 0, "index": 0 }, "direction": "debit", "accountType": "credit_card", "kind": "purchase" }, "created_at": "2026-12-03T09:00:00.000Z", "updated_at": "2026-12-03T09:00:00.000Z" }] },
   "history": { "portfolioSnapshots": [], "holdingSnapshots": [] },

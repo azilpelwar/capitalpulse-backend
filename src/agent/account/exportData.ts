@@ -65,6 +65,7 @@ const SECTIONS: Record<string, readonly [string, string?]> = {
   conversations: ['chat', 'conversations'],
   messages: ['chat', 'messages'],
   pending_actions: ['chat', 'pendingActions'],
+  ai_insight_runs: ['chat', 'insightRuns'],
   insight_preferences: ['settings', 'insightPreferences'],
   holding_sector_choices: ['settings', 'sectorChoices'],
   recurring_cancel_plans: ['settings', 'recurringCancelPlans'],
@@ -113,7 +114,7 @@ export interface AccountExport {
   transactions: { investment: ExportRow[]; mutualFund: ExportRow[]; spending: ExportRow[]; matchDecisions: ExportRow[] };
   categories: { merchantOverrides: ExportRow[]; custom: ExportRow[]; keywordRules: ExportRow[]; payeeRules: ExportRow[] };
   memories: ExportRow[];
-  chat: { conversations: ExportRow[]; messages: ExportRow[]; pendingActions: ExportRow[] };
+  chat: { conversations: ExportRow[]; messages: ExportRow[]; pendingActions: ExportRow[]; insightRuns: ExportRow[] };
   settings: {
     insightPreferences: ExportRow[];
     recurringCancelPlans: ExportRow[];
@@ -153,7 +154,7 @@ function emptyExport(generatedAt: string): AccountExport {
     transactions: { investment: [], mutualFund: [], spending: [], matchDecisions: [] },
     categories: { merchantOverrides: [], custom: [], keywordRules: [], payeeRules: [] },
     memories: [],
-    chat: { conversations: [], messages: [], pendingActions: [] },
+    chat: { conversations: [], messages: [], pendingActions: [], insightRuns: [] },
     settings: { insightPreferences: [], recurringCancelPlans: [], statementMappings: [], emailReviewRules: [], emailParseTemplates: [] },
     history: { portfolioSnapshots: [], holdingSnapshots: [] },
     imports: { statements: [], positions: [], mutualFundFolios: [], statementJobs: [], emailAlerts: [], captureEvents: [] },
