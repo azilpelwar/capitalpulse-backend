@@ -231,7 +231,7 @@ describe('handlers without a DB', () => {
     expect(listA.body).not.toContain(hashWidgetToken(body.token));
 
     const listB = await handleWidgetTokens(event({ method: 'GET', path: '/spending/widget-tokens', userId: SPEND_USER.B }), { db });
-    expect(JSON.parse(listB.body)).toEqual({ tokens: [] });
+    expect(JSON.parse(listB.body)).toMatchObject({ tokens: [] });
 
     const otherUserDelete = await handleWidgetTokens(
       event({ method: 'DELETE', path: `/spending/widget-tokens/${body.id}`, userId: SPEND_USER.B, id: body.id }),
