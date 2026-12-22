@@ -95,6 +95,17 @@ describe('holding-classification SQL builders', () => {
     expect(sql).toContain("WHEN h.security_id IS NULL AND h.product = 'MF' THEN 'ETF / Fund'");
     expect(sql).toContain("h.product = 'BOND' OR h.isin ~ '^IN[0-9]'");
     expect(sql).toContain("THEN 'Bonds'");
+    expect(sql).toContain(classification.holdingSectorChoiceSql('h'));
+    // A list's sector comes first, then the user's pick, then Bonds.
+    expect(sql.indexOf('effective_sector')).toBeLessThan(sql.indexOf('holding_sector_choices'));
+    expect(sql.indexOf('holding_sector_choices')).toBeLessThan(sql.indexOf("'Bonds'"));
+  });
+
+  it('keys a sector pick by ISIN, else symbol', () => {
+    expect(classification.holdingChoiceKey({ isin: ' ine1 ', symbol: 'X.NS' })).toBe('INE1');
+    expect(classification.holdingChoiceKey({ isin: '', symbol: 'abc.ns' })).toBe('ABC.NS');
+    expect(classification.holdingChoiceKey({ isin: null, symbol: 'ZZ' })).toBe('ZZ');
+    expect(classification.STANDARD_SECTORS).toHaveLength(11);
     expect(classification.holdingSectorOrNullSql('x')).toBe(
       `NULLIF(${classification.holdingSectorSql('x')}, 'Unclassified')`,
     );

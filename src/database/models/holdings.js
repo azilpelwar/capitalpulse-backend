@@ -5,7 +5,9 @@
 const db = require('../connection');
 const {
     holdingSectorOrNullSql,
+    holdingSectorChoiceSql,
     holdingAssetTypeSql,
+    holdingChoiceKey,
 } = require('../../shared/holding-classification');
 
 // ============================================================================
@@ -95,6 +97,7 @@ async function getHoldingBySymbol(userId, symbol) {
     const query = `
         SELECT h.*,
             ${holdingSectorOrNullSql('h')} AS sector,
+            ${holdingSectorChoiceSql('h')} AS sector_choice,
             ${holdingAssetTypeSql('h', 'sec')} AS asset_type
         FROM holdings h
         LEFT JOIN securities sec ON sec.id = h.security_id
@@ -128,6 +131,7 @@ async function getUserHoldings(userId) {
             -- Sector and asset type, classified exactly as the chat tools do
             -- (src/shared/holding-classification.js). NULL = unknown.
             ${holdingSectorOrNullSql('h')} AS sector,
+            ${holdingSectorChoiceSql('h')} AS sector_choice,
             ${holdingAssetTypeSql('h', 'sec')} AS asset_type,
             -- Statements name Indian shares by their depository description
             -- ("AFTER SUB DIVISION ..."); the securities row carries the
@@ -373,7 +377,32 @@ async function updateCurrentPrices(userId, priceUpdates) {
 // EXPORTS
 // ============================================================================
 
+/**
+ * Save (or clear, with sector null) the sector the user picked for a holding.
+ * Kept by ISIN, else symbol, so a statement re-import keeps it.
+ * @param {string} userId - User ID
+ * @param {Object} holding - holdings row (isin, symbol)
+ * @param {string|null} sector - one of STANDARD_SECTORS, or null to clear
+ */
+async function setHoldingSectorChoice(userId, holding, sector) {
+    const key = holdingChoiceKey(holding);
+    if (sector == null) {
+        await db.query(
+            'DELETE FROM holding_sector_choices WHERE user_id = $1 AND holding_key = $2',
+            [userId, key]
+        );
+        return;
+    }
+    await db.query(
+        `INSERT INTO holding_sector_choices (user_id, holding_key, sector)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (user_id, holding_key) DO UPDATE SET sector = EXCLUDED.sector, updated_at = now()`,
+        [userId, key, sector]
+    );
+}
+
 module.exports = {
+    setHoldingSectorChoice,
     createHolding,
     getHoldingById,
     getHoldingBySymbol,

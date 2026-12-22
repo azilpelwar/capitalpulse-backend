@@ -39,6 +39,8 @@ const shouldRun = process.env.CI === 'true' || process.env.RUN_DB_SMOKE === '1';
         // A government security (sovereign gold bond, G-Sec) the statement
         // typed as an equity, linked to a security typed OTHER.
         ZCLSGSEC: ['Bonds', 'bond'],
+        // No sector source covers it; the user picked one (by ISIN).
+        'ZCLSPICK.NS': ['Industrials', 'stock'],
     };
 
     beforeAll(async () => {
@@ -78,8 +80,15 @@ const shouldRun = process.env.CI === 'true' || process.env.RUN_DB_SMOKE === '1';
         );
         await db.query(
             `INSERT INTO holdings (user_id, symbol, shares, average_price, current_price, currency, broker_source, product, security_id, isin, total_invested, current_value)
-             VALUES ($1, 'ZCLSGSEC', 5, 10, 12, 'INR', 'cas', 'EQ', $2, 'IN0020230168', 50, 60)`,
+             VALUES ($1, 'ZCLSGSEC', 5, 10, 12, 'INR', 'cas', 'EQ', $2, 'IN0020230168', 50, 60),
+                    ($1, 'ZCLSPICK.NS', 5, 10, 12, 'INR', 'cas', 'EQ', NULL, 'INE999Z01019', 50, 60)`,
             [userId, ids.ZCLSOTHER]
+        );
+        // A pick never replaces a sector a list gave: ZCLSEQ stays Financials.
+        await db.query(
+            `INSERT INTO holding_sector_choices (user_id, holding_key, sector)
+             VALUES ($1, 'INE999Z01019', 'Industrials'), ($1, 'ZCLSEQ', 'Energy')`,
+            [userId]
         );
     });
 
@@ -111,6 +120,16 @@ const shouldRun = process.env.CI === 'true' || process.env.RUN_DB_SMOKE === '1';
         const unlinked = _internals.transformHoldingToAPI(await holdingsModel.getHoldingBySymbol(userId, 'MF:ZCLS1'));
         expect(unlinked.sector).toBe('ETF / Fund');
         expect(unlinked.assetType).toBe('mutual_fund');
+    });
+
+    test('PUT sector saves, changes and clears the pick, and rejects unknown sectors', async () => {
+        const set = await _internals.updateHolding(userId, 'ZCLSNONE', { sector: 'Health Care' });
+        expect([set.sector, set.sectorChoice]).toEqual(['Health Care', 'Health Care']);
+        const changed = await _internals.updateHolding(userId, 'ZCLSNONE', { sector: 'Utilities' });
+        expect([changed.sector, changed.sectorChoice]).toEqual(['Utilities', 'Utilities']);
+        const cleared = await _internals.updateHolding(userId, 'ZCLSNONE', { sector: null });
+        expect([cleared.sector, cleared.sectorChoice]).toEqual([null, null]);
+        await expect(_internals.updateHolding(userId, 'ZCLSNONE', { sector: 'Crypto' })).rejects.toThrow('Invalid sector');
     });
 
     test('sector matches the chat get_holdings tool for every holding (null = its "Unclassified")', async () => {
