@@ -21,6 +21,7 @@
 import type { SpendingDb, SpendingPool } from '../spending/db.js';
 import { withTransaction } from '../spending/db.js';
 import { decryptToken, encryptToken } from '../tokenCrypto.js';
+import { mergeAccountTypes } from '../tools/shared/classification.js';
 
 export const QUESTRADE_LOGIN = 'https://login.questrade.com/oauth2/token';
 const API_SERVER_RE = /^https:\/\/api\d{1,3}\.iq\.questrade\.com\/?$/;
@@ -299,13 +300,15 @@ async function replaceHoldings(
       [userId],
     );
     for (const h of holdings) {
-      const invested = Math.round(h.shares * h.averagePrice * 100) / 100;
+      // No cost from the broker: unknown (average_price 0, invested and pnl NULL), not "invested 0".
+      const costKnown = h.averagePrice > 0;
+      const invested = costKnown ? Math.round(h.shares * h.averagePrice * 100) / 100 : null;
       const value = Math.round(h.shares * (h.currentPrice ?? h.averagePrice) * 100) / 100;
       await db.query(
         `INSERT INTO holdings
            (user_id, portfolio_id, symbol, company_name, shares, average_price, current_price, currency,
-            broker_source, account_name, institution_name, total_invested, current_value, pnl)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'questrade', $9, 'Questrade', $10, $11, $12)`,
+            broker_source, account_name, institution_name, total_invested, current_value, pnl, account_type)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'questrade', $9, 'Questrade', $10, $11, $12, $13)`,
         [
           userId,
           portfolioId,
@@ -318,7 +321,10 @@ async function replaceHoldings(
           `Questrade ${h.accounts.join(', ')}`.slice(0, 255),
           invested,
           value,
-          Math.round((value - invested) * 100) / 100,
+          invested != null ? Math.round((value - invested) * 100) / 100 : null,
+          // The broker's own account type (TFSA, RRSP, Margin ...) as a key;
+          // 'mixed' when the position adds up accounts of different types.
+          mergeAccountTypes(h.accounts),
         ],
       );
     }

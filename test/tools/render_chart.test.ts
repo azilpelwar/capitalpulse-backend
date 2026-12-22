@@ -235,15 +235,16 @@ const ALLOCATION_SECTOR_EXPECTED = {
     expectNoOtherUser(result, 'B', { scope: 'all' });
   });
 
-  it("allocation by account_type keeps Manual label [Lead]", async () => {
+  it("allocation by account_type: 'manual' is hand-typed only, unknown is 'Other accounts' [Lead]", async () => {
     const result = await render({
       kind: 'allocation',
       groupBy: 'account_type',
     });
     const chart = ChartPayloadSchema.parse(result.chart);
     expect(chart.series.CAD!.map((p) => p.x)).toEqual(
-      expect.arrayContaining(['Manual']),
+      expect.arrayContaining(['manual', 'Other accounts']),
     );
+    expect(chart.series.CAD!.map((p) => p.x)).not.toContain('Manual');
   });
 
   it('holdings_bar exact series + dual-listed TSHOP labels [B2/Lead]', async () => {

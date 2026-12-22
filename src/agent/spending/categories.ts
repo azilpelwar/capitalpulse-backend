@@ -311,6 +311,15 @@ export const CATEGORY_RULES: ReadonlyArray<{ category: SpendingCategory; words: 
   },
 ];
 
+/** Common card-processor prefixes: "SQ *", "TST* ", "PAYPAL *", "SP * ". */
+export const PROCESSOR_PREFIX = /^\s*(SQ|TST|SP|PAYPAL|PP|IC|ZTL|DD)\s*\*\s*/iu;
+
+/** Upper-case words made of letters only: any alphabet, accents dropped. */
+export function letterWords(text: string): string[] {
+  const plain = text.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').normalize('NFC').toUpperCase();
+  return plain.replace(/[^\p{L}\p{M}]+/gu, ' ').split(' ').filter(Boolean);
+}
+
 /**
  * Normalized merchant key used for overrides and rules: upper case, letters
  * only (any alphabet, accents dropped), store numbers and processor prefixes
@@ -319,11 +328,7 @@ export const CATEGORY_RULES: ReadonlyArray<{ category: SpendingCategory; words: 
  */
 export function normalizeMerchantKey(merchant: string | null | undefined): string {
   if (typeof merchant !== 'string') return '';
-  let s = merchant.slice(0, 300).normalize('NFKD').replace(/[\u0300-\u036f]/g, '').normalize('NFC').toUpperCase();
-  // Common card-processor prefixes: "SQ *", "TST* ", "PAYPAL *", "SP * ".
-  s = s.replace(/^\s*(SQ|TST|SP|PAYPAL|PP|IC|ZTL|DD)\s*\*\s*/u, '');
-  s = s.replace(/[^\p{L}\p{M}]+/gu, ' ');
-  const all = s.split(' ').filter((t) => t.length > 0);
+  const all = letterWords(merchant.slice(0, 300).replace(PROCESSOR_PREFIX, ''));
   // Drop single letters left over from store codes ("#12A"), unless that
   // would leave nothing (e.g. "A&W").
   const longer = all.filter((t) => t.length > 1);

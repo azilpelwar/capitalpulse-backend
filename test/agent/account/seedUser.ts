@@ -8,7 +8,7 @@ import { encryptToken } from '../../../src/agent/tokenCrypto';
 
 export const SECRET_MARK = 'SECRETMARK';
 
-/** Every table that holds per-user rows as of migration 021. */
+/** Every table that holds per-user rows as of migration 022. */
 export const KNOWN_USER_TABLES = [
   'bank_accounts',
   'bank_transactions',
@@ -25,6 +25,7 @@ export const KNOWN_USER_TABLES = [
   'gmail_oauth_states',
   'gmail_parse_templates',
   'gmail_review_rules',
+  'holding_sector_choices',
   'holding_snapshots',
   'holdings',
   'india_demat_accounts',
@@ -231,6 +232,7 @@ export async function seedFullUser(c: Client, userId: string, tag: string, secur
   );
   await q(`INSERT INTO user_memories (user_id, text) VALUES ($1, 'Prefers amounts in CAD')`, [userId]);
 
+  await q(`INSERT INTO holding_sector_choices (user_id, holding_key, sector) VALUES ($1, 'INE000X01011', 'Industrials')`, [userId]);
   await q(`INSERT INTO insight_preferences (user_id, kind, key) VALUES ($1, 'muted', 'renewal_due'), ($1, 'dismissed', 'fx_fee:CAD:2026-12')`, [userId]);
   await q(
     `INSERT INTO recurring_cancel_plans (user_id, series_id, merchant_key, currency, cadence, amount) VALUES ($1, 'rec_0123456789abcdef', 'EXAMPLE STREAM', 'CAD', 'monthly', 14.99)`,

@@ -171,6 +171,18 @@ X-User-ID: user_abc123
 }
 ```
 
+Set the sector of a holding no sector source covers (one of the 11 standard
+sectors; `null` clears it). It is saved by ISIN, else symbol, so a statement
+re-import keeps it, and a sector from an exchange list always wins over it.
+The response carries `sector` and `sectorChoice`.
+
+```bash
+PUT /portfolio/AVONMORE.NS
+Content-Type: application/json
+
+{ "sector": "Financials" }
+```
+
 ### 5. Delete Holding
 
 ```bash

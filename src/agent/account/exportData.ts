@@ -66,6 +66,7 @@ const SECTIONS: Record<string, readonly [string, string?]> = {
   messages: ['chat', 'messages'],
   pending_actions: ['chat', 'pendingActions'],
   insight_preferences: ['settings', 'insightPreferences'],
+  holding_sector_choices: ['settings', 'sectorChoices'],
   recurring_cancel_plans: ['settings', 'recurringCancelPlans'],
   statement_mappings: ['settings', 'statementMappings'],
   gmail_review_rules: ['settings', 'emailReviewRules'],

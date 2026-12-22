@@ -6,7 +6,7 @@ import { DisplayCurrencySchema } from '../contract.js';
 import { TOOL_LABELS } from './labels.js';
 import type { ToolContext, ToolDefinition } from './registry.js';
 import { toolResult } from './result.js';
-import { holdingSectorSql } from './shared/classification.js';
+import { holdingCostKnownSql, holdingSectorSql } from './shared/classification.js';
 import { resolveDisplayCurrency } from './shared/currency.js';
 import { convertAmountSql } from './shared/fx.js';
 import { todayUtc } from './shared/dates.js';
@@ -104,6 +104,10 @@ async function handleGetHoldings(
       'COALESCE(sp.price_date, $3::date)',
     );
 
+    // Unknown cost is stored as average_price 0 (the writers set it; it is
+    // never guessed here from cost equal to price).
+    const costKnown = holdingCostKnownSql('h');
+
     const params: unknown[] = [ctx.userId, currency, fxAnchor];
     const filters: string[] = ['h.user_id = $1', 'h.shares > 0'];
 
@@ -164,17 +168,16 @@ async function handleGetHoldings(
                 ELSE h.shares * h.current_price END AS value_native,
            CASE WHEN h.current_price IS NULL THEN NULL
                 ELSE ${valueConverted} END AS value_converted,
-           h.shares * h.average_price AS cost_basis_native,
-           ${costConverted} AS cost_basis_converted,
+           CASE WHEN ${costKnown} THEN h.shares * h.average_price END AS cost_basis_native,
+           CASE WHEN ${costKnown} THEN ${costConverted} END AS cost_basis_converted,
            CASE
              WHEN h.current_price IS NULL THEN NULL
-             WHEN h.average_price IS NULL OR h.average_price = h.current_price THEN NULL
+             WHEN NOT ${costKnown} THEN NULL
              ELSE (${valueConverted}) - (${costConverted})
            END AS gain_converted,
            CASE
              WHEN h.current_price IS NULL THEN NULL
-             WHEN h.average_price IS NULL OR h.average_price = h.current_price THEN NULL
-             WHEN h.average_price = 0 THEN NULL
+             WHEN NOT ${costKnown} THEN NULL
              ELSE (
                ((${valueConverted}) - (${costConverted}))
                / NULLIF(${costConverted}, 0)
@@ -185,7 +188,7 @@ async function handleGetHoldings(
                 ELSE NULL END AS day_change_converted,
            ${holdingSectorSql('h')} AS sector,
            sp.price_date AS as_of,
-           (h.average_price IS NULL OR h.average_price = h.current_price) AS cost_unavailable,
+           (NOT ${costKnown}) AS cost_unavailable,
            (h.current_price IS NULL) AS missing_price
          FROM holdings h
          LEFT JOIN securities s ON s.id = h.security_id
