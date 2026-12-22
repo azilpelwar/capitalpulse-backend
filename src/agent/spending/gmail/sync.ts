@@ -18,7 +18,7 @@
  * Nothing here logs tokens, email bodies or amounts.
  */
 import { resolveCategory } from '../categories.js';
-import { loadMerchantOverrides, newAccountId, newTransactionId, toIsoOrNull, type SpendingDb } from '../db.js';
+import { loadCategoryContext, newAccountId, type CategoryContext, newTransactionId, toIsoOrNull, type SpendingDb } from '../db.js';
 import { reconcileUser } from '../reconcile.js';
 import { decryptToken, encryptToken } from '../../tokenCrypto.js';
 import {
@@ -40,7 +40,8 @@ import {
 } from './banks.js';
 import { extractEmail } from './mime.js';
 import { loadClientConfig } from './oauth.js';
-import { PARSE_REVISION, parseAlert, subjectKey, type ParsedAlert } from './parsers.js';
+import { applyTemplate, parseGeneric, TEMPLATE_KINDS, type FieldPick, type ParseTemplate } from './generic.js';
+import { PARSE_REVISION, parseAlert, subjectKey, type ParsedAlert, type ParseResult } from './parsers.js';
 
 export const BACKFILL_DAYS = 730;
 export const INCREMENTAL_OVERLAP_MS = 2 * 86_400_000;
@@ -230,10 +231,10 @@ async function insertGmailTransaction(
   accountId: string,
   messageId: string,
   alert: ParsedAlert,
-  overrides: ReadonlyMap<string, string>,
+  categories: CategoryContext,
 ): Promise<string | null> {
   const spend = alert.kind === 'purchase' || alert.kind === 'refund';
-  const decision = spend ? resolveCategory({ merchant: alert.merchant, overrides }) : { category: 'other', source: null };
+  const decision = spend ? resolveCategory({ merchant: alert.merchant, ...categories }) : { category: 'other', source: null };
   const result = await db.query(
     `INSERT INTO bank_transactions
        (id, bank_account_id, user_id, transaction_date, description, amount,
@@ -281,6 +282,78 @@ export async function loadReviewRules(db: SpendingDb, userId: string): Promise<S
       (r) => `${String(r.sender).toLowerCase()}\n${String(r.subject_key)}`,
     ),
   );
+}
+
+/** Saved field mappings, by `sender\nsubjectKey` (same key as review rules). */
+export type TemplateMap = ReadonlyMap<string, ParseTemplate>;
+
+function toPick(v: unknown): FieldPick | null {
+  if (!v || typeof v !== 'object') return null;
+  const o = v as Record<string, unknown>;
+  if (typeof o.context !== 'string' || typeof o.nth !== 'number' || typeof o.index !== 'number') return null;
+  return { context: o.context.slice(0, 100), nth: o.nth, index: o.index };
+}
+
+/** Stored JSON -> template, or null when it is not one we wrote. */
+export function toTemplate(v: unknown): ParseTemplate | null {
+  if (!v || typeof v !== 'object') return null;
+  const o = v as Record<string, unknown>;
+  const amount = toPick(o.amount);
+  const direction = o.direction === 'debit' || o.direction === 'credit' ? o.direction : null;
+  const accountType =
+    o.accountType === 'credit_card' || o.accountType === 'checking' || o.accountType === 'savings' ? o.accountType : null;
+  if (!amount || !direction || !accountType) return null;
+  const kind = TEMPLATE_KINDS[direction].find((k) => k === o.kind);
+  if (!kind) return null;
+  return { amount, date: toPick(o.date), card: toPick(o.card), merchant: toPick(o.merchant), direction, accountType, kind };
+}
+
+export async function loadParseTemplates(db: SpendingDb, userId: string): Promise<Map<string, ParseTemplate>> {
+  const result = await db.query(
+    `SELECT sender, subject_key, template FROM gmail_parse_templates WHERE user_id = $1`,
+    [userId],
+  );
+  const out = new Map<string, ParseTemplate>();
+  for (const r of result.rows as Array<{ sender: string; subject_key: string; template: unknown }>) {
+    const t = toTemplate(r.template);
+    if (t) out.set(`${String(r.sender).toLowerCase()}\n${String(r.subject_key)}`, t);
+  }
+  return out;
+}
+
+/**
+ * After the bank's own parser: the user's saved mapping for this sender and
+ * subject pattern, then the strict generic read. Ignore phrases and rules have
+ * already had their say (they only apply to unmatched mail).
+ */
+export function readWithFallbacks(
+  first: ParseResult,
+  input: { subject: string; text: string; receivedAt: number | null },
+  sender: string,
+  defaultCurrency: string,
+  templates: TemplateMap,
+): ParseResult {
+  if (first.status !== 'unmatched') return first;
+  const template = templates.get(reviewRuleKey(sender, input.subject));
+  if (template) {
+    const alert = applyTemplate(template, input, defaultCurrency);
+    if (alert) return { status: 'parsed', parser: 'user_map', alert };
+  }
+  return parseGeneric(input, defaultCurrency);
+}
+
+/** A stand-in bank for a sender the user added by hand (no institutions row). */
+function senderBank(sender: string): BankCatalogEntry {
+  const domain = sender.split('@')[1] ?? 'email';
+  return {
+    id: `x-${domain}`.slice(0, 40),
+    name: domain.slice(0, 100),
+    country: '',
+    currency: 'CAD',
+    senders: [sender],
+    parserKey: null,
+    parser: false,
+  };
 }
 
 /**
@@ -335,9 +408,10 @@ export async function processMessage(
   api: GmailApi,
   conn: Pick<GmailConnectionRow, 'userId' | 'banks' | 'extraSenders'>,
   messageId: string,
-  overrides: ReadonlyMap<string, string>,
+  categories: CategoryContext,
   catalog: BankCatalog,
   rules: ReviewRules = new Set(),
+  templates: TemplateMap = new Map(),
 ): Promise<{ outcome: MessageOutcome; receivedAt: number | null }> {
   const email = extractEmail(await api.getMessage(messageId));
   const sel: SenderSelection = { banks: conn.banks, extraSenders: conn.extraSenders };
@@ -356,11 +430,20 @@ export async function processMessage(
   if (result.status === 'unmatched' && rules.has(reviewRuleKey(sender, email.subject))) {
     result = { status: 'ignored', parser: 'user_rule' };
   }
+  if (allowed) {
+    result = readWithFallbacks(
+      result,
+      { subject: email.subject, text: email.text, receivedAt: email.receivedAt },
+      sender,
+      bank?.currency ?? 'CAD',
+      templates,
+    );
+  }
 
   let transactionId: string | null = null;
-  if (result.status === 'parsed' && bank) {
-    const accountId = await gmailAccountId(db, conn.userId, bank, result.alert);
-    transactionId = await insertGmailTransaction(db, conn.userId, accountId, messageId, result.alert, overrides);
+  if (result.status === 'parsed' && allowed) {
+    const accountId = await gmailAccountId(db, conn.userId, bank ?? senderBank(sender), result.alert);
+    transactionId = await insertGmailTransaction(db, conn.userId, accountId, messageId, result.alert, categories);
   }
 
   await db.query(
@@ -390,6 +473,49 @@ export async function processMessage(
   return { outcome: result.status, receivedAt: email.receivedAt };
 }
 
+export type DriftRow = {
+  bankId: string | null;
+  sender: string;
+  parsedRecent: number;
+  unmatchedRecent: number;
+  parsedBefore: number;
+  lastParsedAt: string | null;
+};
+
+export const DRIFT_DAYS = 14;
+
+/**
+ * Pure: senders whose emails used to be read and lately mostly aren't. A bank
+ * changing its alert layout shows up here instead of going missing silently.
+ */
+export function findDrift(rows: readonly DriftRow[]): DriftRow[] {
+  return rows.filter((r) => r.parsedBefore > 0 && r.unmatchedRecent >= 2 && r.unmatchedRecent > r.parsedRecent);
+}
+
+export async function loadDrift(db: SpendingDb, userId: string): Promise<DriftRow[]> {
+  const result = await db.query(
+    `SELECT bank_id, sender,
+            COUNT(*) FILTER (WHERE status = 'parsed' AND received_at >= now() - interval '${DRIFT_DAYS} days')::int AS parsed_recent,
+            COUNT(*) FILTER (WHERE status = 'unmatched' AND received_at >= now() - interval '${DRIFT_DAYS} days')::int AS unmatched_recent,
+            COUNT(*) FILTER (WHERE status = 'parsed' AND received_at < now() - interval '${DRIFT_DAYS} days')::int AS parsed_before,
+            MAX(received_at) FILTER (WHERE status = 'parsed') AS last_parsed
+       FROM gmail_messages
+      WHERE user_id = $1 AND received_at >= now() - interval '180 days'
+      GROUP BY bank_id, sender`,
+    [userId],
+  );
+  return findDrift(
+    (result.rows as Array<Record<string, unknown>>).map((r) => ({
+      bankId: r.bank_id == null ? null : String(r.bank_id),
+      sender: String(r.sender),
+      parsedRecent: Number(r.parsed_recent ?? 0),
+      unmatchedRecent: Number(r.unmatched_recent ?? 0),
+      parsedBefore: Number(r.parsed_before ?? 0),
+      lastParsedAt: toIsoOrNull(r.last_parsed),
+    })),
+  );
+}
+
 const REPARSE_BATCH = 200;
 
 /**
@@ -401,18 +527,29 @@ export async function reparseReview(
   db: SpendingDb,
   api: GmailApi,
   conn: Pick<GmailConnectionRow, 'userId' | 'banks' | 'extraSenders'>,
-  overrides: ReadonlyMap<string, string>,
+  categories: CategoryContext,
   catalog: BankCatalog,
   rules: ReviewRules,
   timing: { now: () => number; sleep: (ms: number) => Promise<void>; pace: number; deadline: number },
+  templates: TemplateMap = new Map(),
+  /** Only these review emails (a group just mapped); default: every stale one. */
+  onlyIds?: readonly string[],
 ): Promise<number> {
-  const stale = await db.query(
-    `SELECT message_id FROM gmail_messages
-      WHERE user_id = $1 AND status = 'unmatched' AND parse_revision < $2
-      ORDER BY received_at DESC NULLS LAST
-      LIMIT ${REPARSE_BATCH}`,
-    [conn.userId, PARSE_REVISION],
-  );
+  const stale = onlyIds
+    ? await db.query(
+        `SELECT message_id FROM gmail_messages
+          WHERE user_id = $1 AND status = 'unmatched' AND message_id = ANY($2::text[])
+          ORDER BY received_at DESC NULLS LAST
+          LIMIT ${REPARSE_BATCH}`,
+        [conn.userId, [...onlyIds]],
+      )
+    : await db.query(
+        `SELECT message_id FROM gmail_messages
+          WHERE user_id = $1 AND status = 'unmatched' AND parse_revision < $2
+          ORDER BY received_at DESC NULLS LAST
+          LIMIT ${REPARSE_BATCH}`,
+        [conn.userId, PARSE_REVISION],
+      );
   let done = 0;
   let lastFetch = 0;
   for (const row of stale.rows as Array<{ message_id: string }>) {
@@ -422,7 +559,7 @@ export async function reparseReview(
     lastFetch = timing.now();
     const id = String(row.message_id);
     try {
-      await processMessage(db, api, conn, id, overrides, catalog, rules);
+      await processMessage(db, api, conn, id, categories, catalog, rules, templates);
     } catch (error) {
       if (!(error instanceof GoogleApiError && error.status === 404)) throw error;
       await db.query(
@@ -477,8 +614,9 @@ export async function syncConnection(
     throw error;
   }
 
-  const overrides = await loadMerchantOverrides(db, conn.userId);
+  const categories = await loadCategoryContext(db, conn.userId);
   const rules = await loadReviewRules(db, conn.userId);
+  const templates = await loadParseTemplates(db, conn.userId);
   await applyReviewRules(db, conn.userId, catalog, rules);
   let lastFetch = 0;
   let watermark = conn.syncWatermark;
@@ -490,7 +628,7 @@ export async function syncConnection(
       const wait = lastFetch + pace - now();
       if (wait > 0) await sleep(wait);
       lastFetch = now();
-      const { outcome, receivedAt } = await processMessage(db, api, conn, id, overrides, catalog, rules);
+      const { outcome, receivedAt } = await processMessage(db, api, conn, id, categories, catalog, rules, templates);
       out.fetched += 1;
       if (outcome === 'parsed') out.parsed += 1;
       if (outcome === 'unmatched') out.unmatched += 1;
@@ -512,12 +650,12 @@ export async function syncConnection(
   }
 
   // 1b. Re-read emails left in review by an older parser revision.
-  out.reparsed = await reparseReview(db, api, conn, overrides, catalog, rules, {
+  out.reparsed = await reparseReview(db, api, conn, categories, catalog, rules, {
     now,
     sleep,
     pace,
     deadline: deadline - 15_000,
-  });
+  }, templates);
 
   // 2. Backfill, resumable.
   let backfillToken = conn.backfillPageToken;
@@ -555,6 +693,17 @@ export async function syncConnection(
   const windowDays = backfillStatus === 'done' && conn.backfillStatus === 'done' ? 45 : BACKFILL_DAYS + 5;
   const fromDate = new Date(now() - windowDays * 86_400_000).toISOString().slice(0, 10);
   out.duplicatesFlagged = await reconcileUser(db, conn.userId, fromDate);
+
+  // Format drift: logged for CloudWatch (bank id and counts only, no sender or text).
+  const drift = await loadDrift(db, conn.userId);
+  for (const d of drift) {
+    console.warn('gmail parse drift', {
+      connectionId: conn.id,
+      bankId: d.bankId ?? 'user_sender',
+      unmatchedRecent: d.unmatchedRecent,
+      parsedRecent: d.parsedRecent,
+    });
+  }
 
   await db.query(
     `UPDATE gmail_connections

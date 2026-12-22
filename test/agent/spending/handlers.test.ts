@@ -286,7 +286,7 @@ describe('handlers without a DB', () => {
     expect(res.statusCode).toBe(200);
     const s = JSON.parse(res.body) as Record<string, unknown> & { today: { total: number }; daily: unknown[] };
     expect(Object.keys(s).sort()).toEqual(
-      ['byCard', 'byCategory', 'currency', 'daily', 'generatedAt', 'lastTransactionAt', 'moneyIn', 'month', 'otherCurrencies', 'recent', 'sources', 'timezone', 'today', 'week'].sort(),
+      ['byCard', 'byCategory', 'currency', 'customCategories', 'daily', 'generatedAt', 'lastTransactionAt', 'moneyIn', 'month', 'otherCurrencies', 'recent', 'sources', 'timezone', 'today', 'week'].sort(),
     );
     expect(s.today.total).toBe(20);
     expect(s.daily).toHaveLength(30);

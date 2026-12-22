@@ -8,7 +8,7 @@ applied on the live database).
 
 ## Upcoming (not in this list yet)
 
-- Later migrations continue after `021_`. `019_` and `020_` are reserved by open PRs.
+- Later migrations continue after `021_`.
 
 Ankur fills the **Date applied to dev** column when a migration is applied to the
 dev database. CI uses this table as the sole ordered source of files to apply
@@ -38,7 +38,9 @@ Postgres container only — never against a real database).
 | 16 | `016_institution_logos.sql` | 016 | |
 | 17 | `017_disconnected_connections.sql` | 017 | |
 | 18 | `018_mf_amc_logos.sql` | 018 | |
-| 19 | `021_insights_account.sql` | 021 (019 and 020 are taken by open PRs 71 and 69; keep rows in number order when they merge) | |
+| 19 | `019_custom_categories.sql` | 019 | |
+| 20 | `020_gmail_parse_templates.sql` | 020 | |
+| 21 | `021_insights_account.sql` | 021 | |
 <!-- migration-apply-order:end -->
 
 pgvector 0.8.0 installed on the dev Postgres (PG 15, EC2) on 2026-10-28; created by the `postgres` superuser, so migration 005's `CREATE EXTENSION IF NOT EXISTS vector` is a no-op for `portfolio_user`.
