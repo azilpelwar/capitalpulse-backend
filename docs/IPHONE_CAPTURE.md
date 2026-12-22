@@ -51,10 +51,16 @@ unless `SPENDING_CAPTURE_ENABLED=true`.
 
 ## The shared "CapitalPulse" Shortcut
 
-Users don't build anything. They add one shared Shortcut from an iCloud link,
-paste their setup code when it asks, then point Wallet (and optionally
-Messages) automations at it. Apple doesn't let anyone share automations, so
-that last part stays on the user (about 6 taps each).
+Users don't build anything. They add one shared Shortcut from an iCloud link
+and paste their setup code when it asks.
+
+- **iOS 27 and later:** a shortcut carries its own automations, and they are
+  shared with it. The Wallet trigger is built into CapitalPulse; it arrives
+  switched off, and the user turns it on with one switch (and picks cards if
+  asked).
+- **iOS 26 and older:** automations can't be shared, so the user makes a
+  Wallet automation that runs the CapitalPulse shortcut (about 6 taps). The
+  app shows these steps under "No switch?".
 
 `kind:"auto"` is what the shared Shortcut sends for every trigger:
 
@@ -69,42 +75,49 @@ The link reaches the app through `CAPTURE_SHORTCUT_URL` (only
 `https://www.icloud.com/shortcuts/…` is passed on). Unset, the app shows
 the build-it-yourself steps instead.
 
-### Building it (owner, once)
+### Building it (owner, once, on an iPhone with iOS 27)
 
-Easiest on a Mac (Shortcuts app); import questions can't always be added on
-iPhone.
+Build it on the iPhone: the Wallet trigger lives there. Exact button names
+may differ slightly; the pieces are what matter.
 
-1. New shortcut named **CapitalPulse**. In its settings, allow it to receive
-   any input.
-2. **Text** action containing `PASTE-SETUP-CODE`.
-3. **Get Contents of URL**:
-   - URL: `<API base>/spending/capture` (the prod API, same as the app's).
-   - Method `POST`; header `X-Capture-Token` = the **Text** variable.
-   - Request body **JSON**: `kind` = `auto`; `amount` = Shortcut Input ->
-     Amount; `merchant` = Shortcut Input -> Merchant; `card` = Shortcut Input
-     -> Card or Pass; `text` = Shortcut Input.
-   - If the editor doesn't offer Amount / Merchant / Card or Pass on Shortcut
-     Input, build those three fields inside a Wallet automation (where they
-     show), copy the action, and paste it into the shortcut.
-4. Shortcut details -> **Setup** -> add an import question on the Text
-   action: "Paste your CapitalPulse setup code".
-5. Share -> **Copy iCloud Link**. Set `CAPTURE_SHORTCUT_URL` to it and deploy.
+1. **Shortcuts** -> **+** -> name it **CapitalPulse**.
+2. Add the automation at the top of the editor: **Add Automation** (or the
+   trigger button) -> **Wallet**. Select all cards, all categories, **Run
+   Immediately**, **Notify When Run** off.
+3. Add a **Text** action containing `PASTE-SETUP-CODE`.
+4. Add **Get Contents of URL**:
+   - URL: `https://aqlg9ms5n1.execute-api.us-east-1.amazonaws.com/dev/spending/capture`
+   - Tap the arrow to show more. Method **POST**.
+   - Headers -> **Add new header**: key `X-Capture-Token`, value = tap the
+     field, pick the **Text** variable from the bar above the keyboard.
+   - Request Body **JSON**, add **Text** fields:
+     `kind` = `auto`;
+     `amount` = Shortcut Input, then tap it and choose **Amount**;
+     `merchant` = Shortcut Input -> **Merchant**;
+     `card` = Shortcut Input -> **Card or Pass**;
+     `text` = Shortcut Input.
+5. Import question: tap the shortcut name at the top -> **Details** (ⓘ) ->
+   **Setup** -> **Add Import Question** -> pick the Text action. Question:
+   `Paste your CapitalPulse setup code`. If the iPhone won't add it, open the
+   same shortcut on the Mac (it syncs through iCloud) and add it there.
+6. Make sure the Text action still says `PASTE-SETUP-CODE` (it is shared
+   as-is), then **Share** -> **Copy iCloud Link**.
+7. Set `CAPTURE_SHORTCUT_URL` to that link and deploy.
 
 ### Checking it once (owner)
 
-1. In the app, Settings -> iPhone, get a code and add the Shortcut from the link.
-2. Run it by hand: the app should flip to Connected (status `connected`).
+1. In the app, Settings -> iPhone, get a code, tap **Add shortcut**, paste
+   the code.
+2. Open CapitalPulse in Shortcuts and turn its automation on. Note whether it
+   asked for cards again (cards are per phone).
+3. Run it by hand: the app should flip to Connected (status `connected`).
    On first run iOS asks to allow the connection: **Always Allow**.
-3. Make the Wallet automation, choose the CapitalPulse shortcut, and tap to
-   pay for something small. It should show on Spending with a Phone label.
-   If nothing arrives, or a text shows under "Texts we couldn't read", the
-   automation didn't hand the purchase details to the shortcut. Fallback:
-   the app's "Build it by hand" steps (the automation posts the fields
-   itself), and tell us what showed so the shared Shortcut can be fixed.
+4. Tap to pay for something small. It should show on Spending with a Phone
+   label. If nothing arrives, check the automation is on and Run Immediately.
 
 ## Owner steps
 
 1. Apply migration 011 (also needed for Gmail).
-2. Build and share the Shortcut (above), set `CAPTURE_SHORTCUT_URL`.
+2. Build and share the Shortcut on an iOS 27 iPhone (above), set `CAPTURE_SHORTCUT_URL`.
 3. Set `SPENDING_CAPTURE_ENABLED=true` and deploy.
 4. In the web app: Settings -> iPhone, follow the steps shown there.
