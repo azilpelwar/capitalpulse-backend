@@ -341,7 +341,7 @@ describe('spending charts', () => {
       title: 'Dining by month',
       params: { months: 3, category: 'dining' },
       asOf: '2026-12-22',
-      footnotes: ['2026-12 is month to date.'],
+      footnotes: ['December 2026 is month to date.'],
     });
     expect(result.chart.series.CAD).toEqual([
       { x: '2026-10', y: 90 },

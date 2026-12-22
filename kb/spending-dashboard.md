@@ -52,4 +52,6 @@ Select **Ask AI** and ask, for example, "Why is Dining up?" or "Show my spending
 
 ## Why chat can show a different total
 
-The assistant's transaction search lists every matching bank transaction, including card payments and transfers that the Spending page leaves out. For spending totals, trust the Spending page.
+When you ask the assistant how much you spent, in total or on a category or merchant, it uses the same figures as the Spending page, so the two agree.
+
+A total can differ in two cases. If you ask it to search or list transactions, it lists every matching bank transaction, including card payments and transfers that the Spending page leaves out. And "this month" follows the time zone of the device you ask from, so around midnight on the last day of a month two devices can disagree for a few hours.

@@ -63,6 +63,13 @@ function periodWords(p: SpendingPeriod): string {
   return p.preset === 'custom' ? `${p.period.from} to ${p.period.to}` : PERIOD_WORDS[p.preset];
 }
 
+/** '2026-12' -> 'December 2026'. */
+function monthName(month: string): string {
+  const [y, m] = month.split('-').map(Number);
+  if (!y || !m) return month;
+  return new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString('en-CA', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+}
+
 function fail(error: ChatSpendingError): SpendingChartResult {
   return {
     ok: false,
@@ -156,7 +163,7 @@ export async function buildSpendingChart(
       if (!loaded.ok) return fail(loaded);
       const { monthly: m, filter } = loaded;
       const points = m.months.map((month, i) => ({ x: month, y: m.totals[i] ?? 0 }));
-      const footnotes = [`${m.months[m.months.length - 1]} is month to date.`];
+      const footnotes = [`${monthName(m.months[m.months.length - 1] ?? '')} is month to date.`];
       if (points.every((point) => point.y === 0)) footnotes.unshift('No card spending found for these months.');
       return {
         ok: true,
