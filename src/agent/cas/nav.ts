@@ -159,7 +159,7 @@ export async function applyNavs(db: SpendingDb, navs: Map<string, NavEntry>): Pr
       RETURNING 1`,
     [isins, values, names],
   );
-  // One row per fund per NAV date, so a 30-day line can be drawn (mf_nav_history).
+  // One row per fund per NAV date, so a price line can be drawn (mf_nav_history).
   // A rerun on the same day, or a corrected NAV, replaces that day's row.
   // Prices above are already applied: a failure here costs a point on the line, not the price.
   try {

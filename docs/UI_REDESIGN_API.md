@@ -400,16 +400,16 @@ has no fund-list lookup and its `accountType` is the stored value only.
 
 ### `priceKey` and `GET /portfolio/sparklines`
 
-The 30-day price line of each holding.
+The price line of each holding. The web asks for one year (`days=365`).
 
 ```
-GET /portfolio/sparklines?days=30
+GET /portfolio/sparklines?days=365
 Authorization: Bearer <Clerk session token>
 ```
 
 | Query | Value | Default |
 | --- | --- | --- |
-| `days` | whole number, 7 to 90: the last N calendar days (so about 21 closes for 30) | `30` |
+| `days` | whole number, 7 to 731: the last N calendar days. Up to 90 the points are daily closes (about 21 for 30); beyond 90 they are the last close of each calendar week (about 53 for 365), so the response stays small | `30` |
 
 `400` when `days` is anything else. `401` without a user. The body is the
 object below, not the `{ success, data }` envelope of the other `/portfolio`
@@ -418,6 +418,8 @@ routes:
 ```ts
 type SparklinesResponse = {
   days: number;
+  /** `day`: one point per trading day. `week`: the last close of each week (windows over 90 days). */
+  interval: 'day' | 'week';
   /** One entry per distinct security or fund the user holds, keyed by priceKey. */
   series: { [priceKey: string]: { currency: string; points: { date: string; close: number }[] } };
   /** Securities the user holds that have no close in the window. */
@@ -428,6 +430,7 @@ type SparklinesResponse = {
 ```json
 {
   "days": 30,
+  "interval": "day",
   "series": {
     "sec_812": {
       "currency": "CAD",
@@ -452,26 +455,35 @@ type SparklinesResponse = {
   trading days have a point. The window ends today (UTC); the newest point is
   the last close the nightly job stored, usually the previous trading day.
 - **Fund points** (`mf_` keys) are the fund's NAV per unit on each NAV date,
-  in the holding's currency, from `mf_nav_history`. The daily AMFI NAV job
-  writes one row per held fund per NAV date, **starting with the first run
-  after migration 026**: nothing older is backfilled, so a fund's series has
-  one point after the first run and fills in over the following weeks (about
-  21 points after 30 days). A client that needs two points to draw a line
-  shows none until the second business day. A fund bought later starts on the
-  day after it is first imported.
+  in the holding's currency, from `mf_nav_history`. Two writers, both in the
+  nightly fund price job (`casJob: nav`):
+  - the daily AMFI NAV file adds one row per held fund per NAV date, from the
+    first run after migration 026;
+  - the **history backfill** (`src/agent/cas/navBackfill.ts`, migration 029)
+    fills the year before that from AMFI's public per-date NAV history
+    download: every weekday of the last 90 days and one day a week before
+    that. It only adds missing rows (`ON CONFLICT DO NOTHING`), never changes a
+    stored NAV, continues where it stopped, and picks up a fund bought later
+    on the next nightly run with no manual step. `{ "casJob": "navBackfill" }`
+    runs it alone. Until migration 029 is applied it skips itself.
+  A fund younger than a year starts at its first NAV.
 - **`priceKey: null`** means nothing records a price history for the holding,
   so it has no line and no entry in either map. The `no_security` value of
   `unavailable` is reserved and is not sent today.
 - **`unavailable[key] = "no_prices"`**: the holding has a key, but nothing was
   stored for it in the window (for a fund: the NAV job has not run since
-  migration 026, or AMFI does not list its ISIN).
+  migration 026 and 029, or AMFI does not list its ISIN).
 - One query for the whole response, whatever the number of holdings.
+- **Short history.** A series starts at the first stored close inside the
+  window, so a security listed or first priced three months ago has three
+  months of points in a one-year request, never padding. `date` on the first
+  point says where it starts. Stock history is kept for about 24 months.
 
 **Which holdings cannot have a line**, and why:
 
 | Holding | `priceKey` | Why |
 | --- | --- | --- |
-| Mutual funds from an India CAS statement (`MF:<code>`) | `mf_<ISIN>`; `null` without an ISIN | They have a line once the daily NAV job has recorded two or more NAVs (see "Fund points"); `no_prices` until the first. |
+| Mutual funds from an India CAS statement (`MF:<code>`) | `mf_<ISIN>`; `null` without an ISIN | They have a line after the first nightly run with migrations 026 and 029 applied: the backfill gives them up to a year (see "Fund points"); `no_prices` until then. |
 | Bonds from a CAS statement (`BOND:<isin>`) | `null` | Valued from the statement; no exchange price is fetched. |
 | Cash positions Plaid reports as a holding (`CUR:<currency>`) | `null` | Always 1 per unit. |
 | A holding in a currency other than USD, CAD or INR | `null` | No market is mapped for it. |

@@ -408,14 +408,16 @@ async function updateCurrentPrices(userId, priceUpdates) {
 }
 
 /**
- * Daily closes of every security the user holds, from `sinceDate` on, in one
- * query: one row per (security, trading day), plus one row with a NULL date
- * for a held security that has no close in the window.
+ * Closes of every security the user holds, from `sinceDate` on, in one query:
+ * one row per (security, trading day), or with `weekly` the last close of each
+ * calendar week (a long window stays small), plus one row with a NULL date for
+ * a held security that has no close in the window.
  * @param {string} userId - User ID
  * @param {string} sinceDate - First day (YYYY-MM-DD)
+ * @param {boolean} [weekly=false] - Keep only the last close of each week
  * @returns {Promise<Array>} rows: price_key, currency, price_date, close
  */
-async function getHoldingSparklines(userId, sinceDate) {
+async function getHoldingSparklines(userId, sinceDate, weekly = false) {
     // Securities come from the nightly market-data job (security_prices).
     // Mutual funds without a security are keyed by ISIN and come from the
     // daily NAV job (mf_nav_history). One statement for both.
@@ -431,20 +433,33 @@ async function getHoldingSparklines(userId, sinceDate) {
             WHERE h.user_id = $1 AND h.shares > 0 AND h.security_id IS NULL
               AND h.product = 'MF' AND NULLIF(h.isin, '') IS NOT NULL
             GROUP BY UPPER(h.isin)
+        ),
+        closes AS (
+            SELECT 'sec_' || held.security_id AS price_key, s.currency, p.price_date AS day, p.close
+            FROM held
+            JOIN securities s ON s.id = held.security_id
+            LEFT JOIN security_prices p
+                   ON p.security_id = held.security_id AND p.price_date >= $2::date
+            UNION ALL
+            SELECT 'mf_' || funds.isin AS price_key, funds.currency, n.nav_date AS day, n.nav AS close
+            FROM funds
+            LEFT JOIN mf_nav_history n
+                   ON n.isin = funds.isin AND n.nav_date >= $2::date
+        ),
+        ranked AS (
+            SELECT closes.*,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY price_key, date_trunc('week', day)
+                       ORDER BY day DESC
+                   ) AS week_rank
+            FROM closes
         )
-        SELECT 'sec_' || held.security_id AS price_key, s.currency, p.price_date::text AS price_date, p.close
-        FROM held
-        JOIN securities s ON s.id = held.security_id
-        LEFT JOIN security_prices p
-               ON p.security_id = held.security_id AND p.price_date >= $2::date
-        UNION ALL
-        SELECT 'mf_' || funds.isin AS price_key, funds.currency, n.nav_date::text AS price_date, n.nav AS close
-        FROM funds
-        LEFT JOIN mf_nav_history n
-               ON n.isin = funds.isin AND n.nav_date >= $2::date
-        ORDER BY price_key, price_date
+        SELECT price_key, currency, day::text AS price_date, close
+        FROM ranked
+        WHERE NOT $3::boolean OR week_rank = 1
+        ORDER BY price_key, day
     `;
-    return await db.queryRows(query, [userId, sinceDate]);
+    return await db.queryRows(query, [userId, sinceDate, Boolean(weekly)]);
 }
 
 // ============================================================================

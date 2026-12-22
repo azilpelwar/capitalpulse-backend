@@ -353,7 +353,10 @@ function calculatePortfolioSummary(holdings) {
 
 const SPARKLINE_DEFAULT_DAYS = 30;
 const SPARKLINE_MIN_DAYS = 7;
-const SPARKLINE_MAX_DAYS = 90;
+// Stock history is kept for about 24 months.
+const SPARKLINE_MAX_DAYS = 731;
+// Longer windows answer with one close per week, so a year stays about 53 points a security.
+const SPARKLINE_DAILY_MAX_DAYS = 90;
 
 /** `days` query parameter: 7 to 90, default 30; null when invalid. */
 function parseSparklineDays(raw) {
@@ -370,12 +373,14 @@ function isoDaysAgo(days, now = new Date()) {
 }
 
 /**
- * Daily closes of the last `days` calendar days for every security the user
- * holds, keyed by the `priceKey` of the GET /portfolio rows. One query.
- * @returns {Promise<{days: number, series: Object, unavailable: Object}>}
+ * Closes of the last `days` calendar days for every security the user holds,
+ * keyed by the `priceKey` of the GET /portfolio rows. One query. Daily up to
+ * 90 days, the last close of each week beyond that (`interval`).
+ * @returns {Promise<{days: number, interval: 'day'|'week', series: Object, unavailable: Object}>}
  */
 async function getSparklines(userId, days) {
-    const rows = await holdingsModel.getHoldingSparklines(userId, isoDaysAgo(days));
+    const weekly = days > SPARKLINE_DAILY_MAX_DAYS;
+    const rows = await holdingsModel.getHoldingSparklines(userId, isoDaysAgo(days), weekly);
     const series = {};
     const unavailable = {};
     for (const row of rows) {
@@ -390,7 +395,7 @@ async function getSparklines(userId, days) {
         }
         series[key].points.push({ date: String(row.price_date).slice(0, 10), close });
     }
-    return { days, series, unavailable };
+    return { days, interval: weekly ? 'week' : 'day', series, unavailable };
 }
 
 // ============================================================================

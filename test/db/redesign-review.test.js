@@ -227,8 +227,9 @@ const shouldRun = process.env.CI === 'true' || process.env.RUN_DB_SMOKE === '1';
         }
         expect(res.statusCode).toBe(200);
         const body = JSON.parse(res.body);
-        expect(Object.keys(body).sort()).toEqual(['days', 'series', 'unavailable']);
+        expect(Object.keys(body).sort()).toEqual(['days', 'interval', 'series', 'unavailable']);
         expect(body.days).toBe(30);
+        expect(body.interval).toBe('day');
 
         const key = `sec_${secPriced}`;
         expect(Object.keys(body.series)).toEqual([key]);
@@ -249,19 +250,39 @@ const shouldRun = process.env.CI === 'true' || process.env.RUN_DB_SMOKE === '1';
         }
     });
 
-    test('sparklines: days is 7 to 90, the route also answers on the {symbol} resource, and it is per user', async () => {
+    test('sparklines: days is 7 to 731, the route also answers on the {symbol} resource, and it is per user', async () => {
         const call = (days, user = userId) => portfolioApi.handler(event('GET', {
             path: '/dev/portfolio/sparklines', resource: '/portfolio/{symbol}', pathParameters: { symbol: 'sparklines' },
             queryStringParameters: days === undefined ? null : { days },
         }, user));
 
-        for (const bad of ['6', '91', '0', '-5', '30.5', 'abc', '1e2']) {
+        for (const bad of ['6', '732', '1000', '0', '-5', '30.5', 'abc', '1e2']) {
             expect((await call(bad)).statusCode).toBe(400);
         }
         const week = JSON.parse((await call('7')).body);
         expect(week.days).toBe(7);
         expect(week.series[`sec_${secPriced}`].points).toHaveLength(3);
-        expect(JSON.parse((await call('90')).body).days).toBe(90);
+        const ninety = JSON.parse((await call('90')).body);
+        expect(ninety.days).toBe(90);
+        expect(ninety.interval).toBe('day');
+
+        // A year: the last close of each calendar week, back to the oldest stored close in the window.
+        const year = JSON.parse((await call('365')).body);
+        expect(year.days).toBe(365);
+        expect(year.interval).toBe('week');
+        const mondayOf = (iso) => {
+            const d = new Date(`${iso}T00:00:00Z`);
+            d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
+            return d.toISOString().slice(0, 10);
+        };
+        const lastOfWeek = new Map();
+        for (const p of ninety.series[`sec_${secPriced}`].points) lastOfWeek.set(mondayOf(p.date), p);
+        const yearPoints = year.series[`sec_${secPriced}`].points;
+        expect(yearPoints[0].close).toBe(4);
+        expect(yearPoints.slice(1)).toEqual([...lastOfWeek.values()]);
+        expect(new Set(yearPoints.map(p => mondayOf(p.date))).size).toBe(yearPoints.length);
+        expect(yearPoints[yearPoints.length - 1].close).toBe(11.25);
+        expect(JSON.parse((await call('731')).body).interval).toBe('week');
 
         // Another user holds only the priced security: no trace of this user's other keys.
         const other = JSON.parse((await call(undefined, otherId)).body);
