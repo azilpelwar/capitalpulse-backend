@@ -4,8 +4,11 @@
  * accounts. All banks, merchants and amounts are invented.
  */
 import type { Client } from 'pg';
+import { handleMerchantCategory } from '../../../src/agent/handlers/spendingMerchantCategory';
+import { listLeftOut } from '../../../src/agent/spending/payees';
 import { reconcileUser } from '../../../src/agent/spending/reconcile';
 import { importStatementRows, reviewStatements, type StatementAccountInput, type StatementRow } from '../../../src/agent/spending/statements';
+import { httpEvent } from './httpEvent';
 import { asDb, cleanSpendingDb, closeSpendingDb, openSpendingDb, shouldRunSpendingDb, SPEND_USER } from './spendingDb';
 
 const describeDb = shouldRunSpendingDb ? describe : describe.skip;
@@ -149,7 +152,7 @@ describeDb('statement reconciliation', () => {
   });
 
   it('reports money moved with no other half, and months with no rows', async () => {
-    const r = await load(CHEQUING, [out('2026-01-05', 'E-TRANSFER SENT EXAMPLE PERSON', 700), out('2026-04-05', 'SAMPLE CAFE', 5)]);
+    const r = await load(CHEQUING, [out('2026-01-05', 'ONLINE BANKING TRANSFER - 9001', 700), out('2026-04-05', 'SAMPLE CAFE', 5)]);
     expect(await review(r.accountId)).toEqual({
       from: '2026-01-05',
       to: '2026-04-05',
@@ -158,6 +161,61 @@ describeDb('statement reconciliation', () => {
       unpaired: { count: 1, amount: 700 },
       emptyMonths: ['2026-02', '2026-03'],
     });
+  });
+
+  const mark = async (merchant: string, direction: 'debit' | 'credit', treatAs: 'count' | 'leave_out', userId: string = USER) => {
+    const res = await handleMerchantCategory(
+      httpEvent({ method: 'PUT', path: '/spending/merchant-category', userId, body: { merchant, direction, treatAs } }),
+      { pool: asDb(c) },
+    );
+    expect(res.statusCode).toBe(200);
+  };
+
+  it('counts e-transfers to other people under one name, and nets the ones that came back', async () => {
+    await load(CHEQUING, [
+      out('2026-01-02', 'E-TRANSFER SENT EXAMPLE LANDLORD K7Q2ZD', 900),
+      out('2026-02-02', 'E-TRANSFER SENT EXAMPLE LANDLORD B4M8XA', 900),
+      out('2026-02-05', 'INTERAC E-TRANSFER SENT SAMPLE CLEANER 88A1', 80),
+      back('2026-02-07', 'E-TRANSFER CANCELLED SAMPLE CLEANER 88A1', 80),
+      out('2026-02-09', 'E-TRANSFER SENT SPEND ALPHA 77B2', 300),
+      back('2026-02-10', 'E-TRANSFER RECEIVED SAMPLE FRIEND 66C3', 20),
+    ]);
+    expect(await spend()).toBe(1800);
+    expect(await income()).toBe(0);
+    const names = await c.query(`SELECT DISTINCT merchant_name FROM bank_transactions WHERE user_id = $1 AND amount = 900`, [USER]);
+    expect(names.rows).toEqual([{ merchant_name: 'E-transfer EXAMPLE LANDLORD' }]);
+  });
+
+  it('still pairs an e-transfer to an own account', async () => {
+    await load(CHEQUING, [out('2026-02-02', 'E-TRANSFER SENT RAINY DAY 12AB', 250)]);
+    expect(await spend()).toBe(250);
+    await load(SAVINGS, [back('2026-02-02', 'DEPOSIT', 250)]);
+    expect(await spend()).toBe(0);
+    expect(await income()).toBe(0);
+  });
+
+  it('remembers payees marked as not spending or not income, for later files too, and can undo it', async () => {
+    await load(CHEQUING, [
+      out('2026-01-02', 'E-TRANSFER SENT SAMPLE BROKER K7Q2ZD', 500),
+      back('2026-01-03', 'WIRE FROM OVERSEAS BANK 1234', 4000),
+      back('2026-01-15', 'EXAMPLE EMPLOYER PAYROLL', 1000),
+    ]);
+    await mark('E-transfer SAMPLE BROKER', 'debit', 'leave_out');
+    await mark('WIRE FROM OVERSEAS BANK 1234', 'credit', 'leave_out');
+    await mark('EXAMPLE EMPLOYER PAYROLL', 'credit', 'leave_out', SPEND_USER.B);
+    expect(await spend()).toBe(0);
+    expect(await income()).toBe(1000);
+    await load(CHEQUING, [out('2026-02-02', 'E-TRANSFER SENT SAMPLE BROKER Z9Z9', 500), back('2026-02-03', 'WIRE FROM OVERSEAS BANK 5678', 100)]);
+    expect(await spend()).toBe(0);
+    expect(await income()).toBe(1000);
+    expect(await listLeftOut(asDb(c), USER)).toEqual([
+      { payee: 'WIRE FROM OVERSEAS BANK 5678', direction: 'credit', currency: 'CAD', count: 2, total: 4100, lastDate: '2026-02-03' },
+      { payee: 'E-transfer SAMPLE BROKER', direction: 'debit', currency: 'CAD', count: 2, total: 1000, lastDate: '2026-02-02' },
+    ]);
+    await mark('E-transfer SAMPLE BROKER', 'debit', 'count');
+    await mark('WIRE FROM OVERSEAS BANK', 'credit', 'count');
+    expect(await spend()).toBe(1000);
+    expect(await income()).toBe(5100);
   });
 
   it('uses one account when two files name the same card differently', async () => {

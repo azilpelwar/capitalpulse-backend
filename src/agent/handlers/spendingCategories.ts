@@ -1,7 +1,8 @@
 /**
  * Custom spending categories and re-running automatic categories.
  *
- *   GET    /spending/categories             -> {builtIn: string[], custom: [{key, label}]}
+ *   GET    /spending/categories             -> {builtIn: string[], custom: [{key, label}], leftOut}
+ *                                              leftOut: payees whose money counts nowhere (spending/payees.ts)
  *   POST   /spending/categories {label}     -> 201 {key, label}
  *   DELETE /spending/categories/{key}       -> {deleted: true, moved}
  *   POST   /spending/recategorize           -> {updated}
@@ -20,6 +21,7 @@ import {
 } from '../spending/categories.js';
 import { loadCustomCategories, withTransaction, type SpendingDb, type SpendingPool } from '../spending/db.js';
 import { corsHeaders, errorBody, INTERNAL_MESSAGE, json, parseJsonBody } from '../spending/http.js';
+import { listLeftOut } from '../spending/payees.js';
 import { recategorizeUser, recategorizeUserRows } from '../spending/recategorize.js';
 import { getAuthorizerUserId } from './auth.js';
 
@@ -106,7 +108,7 @@ export async function handleSpendingCategories(
     }
     if (method === 'GET') {
       const custom = await loadCustomCategories(pool(), userId);
-      return json(CORS, 200, { builtIn: [...SPENDING_CATEGORIES], custom });
+      return json(CORS, 200, { builtIn: [...SPENDING_CATEGORIES], custom, leftOut: await listLeftOut(pool(), userId) });
     }
     if (method === 'POST') {
       const body = parseJsonBody(event);

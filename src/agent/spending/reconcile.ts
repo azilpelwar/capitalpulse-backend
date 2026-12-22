@@ -34,6 +34,8 @@
  */
 import { normalizeMerchantKey } from './categories.js';
 import type { SpendingDb } from './db.js';
+import { applyPayeeRules } from './payees.js';
+import { isPersonTransfer } from './personTransfer.js';
 import { statementSpendKind, type StatementAccountType } from './statementKind.js';
 
 export type SpendSource = 'plaid' | 'statement' | 'gmail' | 'shortcut';
@@ -272,7 +274,7 @@ function cardPaymentRank(debit: ReconcileRow, credit: ReconcileRow, rows: readon
   }
   if (credit.kind !== 'payment') return 0;
   if (named) return 3;
-  if (MOVEMENT_KINDS.has(debit.kind ?? '')) return 2;
+  if (MOVEMENT_KINDS.has(debit.kind ?? '') || isPersonTransfer(text)) return 2;
   return debit.kind === 'purchase' && PAYMENT_TEXT.test(text) && !PURCHASE_TEXT.test(text) ? 1 : 0;
 }
 
@@ -280,7 +282,7 @@ function cardPaymentRank(debit: ReconcileRow, credit: ReconcileRow, rows: readon
 function transferRank(debit: ReconcileRow, credit: ReconcileRow, gap: number): number {
   const a = debit.description ?? '';
   const b = credit.description ?? '';
-  const moves = MOVEMENT_KINDS.has(debit.kind ?? '');
+  const moves = MOVEMENT_KINDS.has(debit.kind ?? '') || isPersonTransfer(a);
   const bothTransfers = TRANSFER_TEXT.test(a) && TRANSFER_TEXT.test(b);
   if (sharesReference(a, b) && (moves || bothTransfers)) return 3;
   if (gap > PAIR_DAY_GAP) return 0;
@@ -336,6 +338,17 @@ export function findPairs(rows: readonly ReconcileRow[], firstName: string | nul
     out.push({ id: credit.id, kind: 'transfer', pairedWith: null });
   }
   return out;
+}
+
+async function loadFirstName(db: SpendingDb, userId: string): Promise<string | null> {
+  const r = await db.query(`SELECT first_name FROM users WHERE user_id = $1`, [userId]);
+  return (r.rows[0] as { first_name?: string | null } | undefined)?.first_name ?? null;
+}
+
+/** Apply the user's payee choices outside a full reconcile. */
+export async function applyPayeeRulesForUser(db: SpendingDb, userId: string): Promise<number> {
+  const firstName = await loadFirstName(db, userId);
+  return applyPayeeRules(db, userId, (text) => namesUser(text, firstName));
 }
 
 /**
@@ -434,8 +447,7 @@ export async function reconcileUser(db: SpendingDb, userId: string, fromDate: st
 
   // Pairs, over rows that are still live after the duplicate pass.
   const flagged = new Set([...dups.map((d) => d.id), ...superseded]);
-  const nameResult = await db.query(`SELECT first_name FROM users WHERE user_id = $1`, [userId]);
-  const firstName = (nameResult.rows[0] as { first_name?: string | null } | undefined)?.first_name ?? null;
+  const firstName = await loadFirstName(db, userId);
   const pairs = findPairs(
     rows.filter((r) => !flagged.has(r.id)),
     firstName,
@@ -448,5 +460,6 @@ export async function reconcileUser(db: SpendingDb, userId: string, fromDate: st
       [userId, p.id, p.kind, p.pairedWith],
     );
   }
+  await applyPayeeRules(db, userId, (text) => namesUser(text, firstName));
   return dups.length + superseded.length;
 }

@@ -40,9 +40,9 @@ Claude Doc "Gmail as a spending source: Google limits and build plan".
   `purchase` / `refund` (spend), `payment` (card side of a card payment),
   `transfer` (between your own accounts, or the bank side of a card payment),
   `income` (money in, shown as "Money in", never offsets spend) and `other`
-  (shown, not counted: a withdrawal with no merchant, money sent to a person).
+  (shown, not counted: a withdrawal with no merchant).
   Indian references: UPI P2M / POS / ECOM debits are purchases; a debit paying
-  a card (BillDesk, NBSM, "credit card") is a transfer; P2A / NEFT / IMPS
+  a card (BillDesk, NBSM, "credit card") is a transfer; NEFT / IMPS
   debits are `other`; every credit starts as `income`.
 - **Pairing** (reconcile.ts, after dedupe), in this order, each row used once:
   - Card payments: a card `payment` credit and a bank debit of the same amount

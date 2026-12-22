@@ -59,6 +59,7 @@ const SECTIONS: Record<string, readonly [string, string?]> = {
   merchant_categories: ['categories', 'merchantOverrides'],
   user_categories: ['categories', 'custom'],
   category_keyword_rules: ['categories', 'keywordRules'],
+  payee_rules: ['categories', 'payeeRules'],
   user_memories: ['memories'],
   conversations: ['chat', 'conversations'],
   messages: ['chat', 'messages'],
@@ -108,7 +109,7 @@ export interface AccountExport {
   holdings: ExportRow[];
   watchlist: ExportRow[];
   transactions: { investment: ExportRow[]; mutualFund: ExportRow[]; spending: ExportRow[] };
-  categories: { merchantOverrides: ExportRow[]; custom: ExportRow[]; keywordRules: ExportRow[] };
+  categories: { merchantOverrides: ExportRow[]; custom: ExportRow[]; keywordRules: ExportRow[]; payeeRules: ExportRow[] };
   memories: ExportRow[];
   chat: { conversations: ExportRow[]; messages: ExportRow[]; pendingActions: ExportRow[] };
   settings: {
@@ -148,7 +149,7 @@ function emptyExport(generatedAt: string): AccountExport {
     holdings: [],
     watchlist: [],
     transactions: { investment: [], mutualFund: [], spending: [] },
-    categories: { merchantOverrides: [], custom: [], keywordRules: [] },
+    categories: { merchantOverrides: [], custom: [], keywordRules: [], payeeRules: [] },
     memories: [],
     chat: { conversations: [], messages: [], pendingActions: [] },
     settings: { insightPreferences: [], recurringCancelPlans: [], statementMappings: [], emailReviewRules: [], emailParseTemplates: [] },
