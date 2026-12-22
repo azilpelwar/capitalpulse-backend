@@ -9,6 +9,20 @@
  *   GET  /spending/statements/mappings       -> {mappings:[{formatKey, bankName, mapping}]}
  *   PUT  /spending/statements/mappings {formatKey, bankName, mapping} -> {saved:true}
  *   POST /spending/statements/map-columns {headers, shapes} -> {mapping}  (masked shapes only, see csvMapping.ts)
+ *
+ *   Import batches (spending/imports.ts): many files, shown before saving, undoable.
+ *   GET    /spending/account-kinds              -> {kinds:[{kind, label, treatment, keywords}]}
+ *   GET    /spending/imports                    -> {imports:[...], coverage:[...]}
+ *   POST   /spending/imports                    -> 201 {id}
+ *   GET    /spending/imports/{id}               -> the import: files, accounts found, questions, preview / result
+ *   POST   /spending/imports/{id}/files         {fileName, format:'csv', accounts:[...]} | {fileName, format:'pdf', dataBase64, password?} -> 201 {fileId}
+ *   DELETE /spending/imports/{id}/files/{fileId} -> {removed:true}
+ *   PUT    /spending/imports/{id}/accounts      {partIds, kind?, bankName?, last4?, currency?, targetAccountId?, skipped?} -> {saved:true}
+ *   POST   /spending/imports/{id}/preview       -> 202 (the worker fills `preview`)
+ *   POST   /spending/imports/{id}/apply         -> 202 (the worker fills `result`)
+ *   POST   /spending/imports/{id}/undo          -> {undone:true}
+ *   PUT    /spending/accounts/{id}/kind         {kind} -> {saved:true}
+ *
  *   GET  /spending/matches                   -> {suggested, matched}  (spending/matches.ts)
  *   PUT  /spending/matches {a, b, decision}   -> {saved:true}  decision: 'same' | 'separate'
  *
@@ -35,8 +49,11 @@ import {
   reviewStatements,
   STATEMENT_SYSTEM_PROMPT,
   STATEMENT_TOOL_NAME,
-  STATEMENT_TOOL_SCHEMA,
+  legacyPdfStatement,
+  MAX_STATEMENT_ROWS,
+  statementToolSchema,
   validateRows,
+  type PdfStatement,
   type StatementAccountInput,
   type StatementModel,
 } from '../spending/statements.js';
@@ -51,9 +68,31 @@ import {
   type MappingModel,
 } from '../spending/csvMapping.js';
 import { decideMatch, listMatches } from '../spending/matches.js';
+import { loadAccountKinds, type AccountKind } from '../spending/accountKinds.js';
+import {
+  addCsvFile,
+  addPdfFile,
+  answerParts,
+  applyImport,
+  changeAccountKind,
+  coverage,
+  createImport,
+  getImport,
+  isUuid,
+  listImports,
+  previewImport,
+  readPdfFile,
+  removeFile,
+  resumePausedFiles,
+  startImportJob,
+  undoImport,
+  type DetectedAccount,
+  type ReadGate,
+} from '../spending/imports.js';
+import { lambdaPdfUnlocker, type PdfUnlocker } from '../spending/pdfUnlock.js';
 import { getAuthorizerUserId } from './auth.js';
 
-const CORS = corsHeaders('GET,POST,PUT,OPTIONS');
+const CORS = corsHeaders('GET,POST,PUT,DELETE,OPTIONS');
 /** Base64 of the PDF must fit Lambda's 6 MB request limit (Bedrock allows 4.5 MB). */
 export const MAX_PDF_BYTES = 4_200_000;
 const MAX_BODY_CHARS = 5_900_000;
@@ -62,6 +101,9 @@ export type StatementsDeps = {
   db?: SpendingPool;
   /** Start async processing of a job (default: async Lambda self-invoke). */
   startJob?: (jobId: string) => Promise<void>;
+  /** Start any async work of this function (default: async Lambda self-invoke). */
+  startWork?: (event: AsyncJobEvent) => Promise<void>;
+  unlockPdf?: PdfUnlocker;
   model?: StatementModel;
   mappingModel?: MappingModel;
 };
@@ -82,7 +124,7 @@ const AccountSchema = z.union([
   z
     .object({
       bankName: z.string().trim().min(1).max(100),
-      accountType: z.enum(['credit_card', 'checking', 'savings']),
+      accountType: z.string().min(1).max(40),
       last4: z.string().regex(/^\d{4}$/).nullable(),
       currency: z.string().regex(/^[A-Z]{3}$/),
     })
@@ -96,6 +138,42 @@ const MatchSchema = z
     decision: z.enum(['same', 'separate']),
   })
   .strict();
+
+const isoDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+
+const DetectedSchema = z
+  .object({
+    bankName: z.string().trim().max(100).nullable().optional(),
+    kind: z.string().max(40).nullable().optional(),
+    kindStated: z.boolean().optional(),
+    kindText: z.string().max(100).nullable().optional(),
+    last4: z.string().regex(/^\d{4}$/).nullable().optional(),
+    currency: z.string().regex(/^[A-Za-z]{3}$/).nullable().optional(),
+    periodFrom: isoDay.nullable().optional(),
+    periodTo: isoDay.nullable().optional(),
+    rows: z.array(z.unknown()).min(1).max(MAX_STATEMENT_ROWS),
+  })
+  .strict();
+
+const AnswerSchema = z
+  .object({
+    partIds: z.array(z.string().uuid()).min(1).max(200),
+    kind: z.string().min(1).max(40).optional(),
+    bankName: z.string().trim().min(1).max(100).optional(),
+    last4: z.string().regex(/^\d{4}$/).nullable().optional(),
+    currency: z.string().regex(/^[A-Za-z]{3}$/).optional(),
+    targetAccountId: z.string().min(1).max(50).nullable().optional(),
+    skipped: z.boolean().optional(),
+  })
+  .strict();
+
+async function selfInvoke(payload: AsyncJobEvent): Promise<void> {
+  const fn = process.env.AWS_LAMBDA_FUNCTION_NAME;
+  if (!fn) throw new Error('not on Lambda');
+  const { LambdaClient, InvokeCommand } = await import('@aws-sdk/client-lambda');
+  const client = new LambdaClient({});
+  await client.send(new InvokeCommand({ FunctionName: fn, InvocationType: 'Event', Payload: Buffer.from(JSON.stringify(payload)) }));
+}
 
 async function defaultStartJob(jobId: string): Promise<void> {
   const fn = process.env.AWS_LAMBDA_FUNCTION_NAME;
@@ -119,7 +197,7 @@ export class StatementTooLongError extends Error {
 function bedrockModel(): StatementModel {
   const client = new BedrockRuntimeClient({ region: process.env.REGION || process.env.AWS_REGION || 'us-east-1' });
   const modelId = process.env.STATEMENT_MODEL_ID?.trim() || DEFAULT_CHAT_MODEL_ID;
-  return async (pdf) => {
+  return async (pdf, kinds) => {
     const response = await client.send(
       new ConverseCommand({
         modelId,
@@ -129,7 +207,7 @@ function bedrockModel(): StatementModel {
             role: 'user',
             content: [
               { document: { format: 'pdf', name: 'statement', source: { bytes: pdf } } },
-              { text: 'Extract every transaction from this statement.' },
+              { text: 'Extract every account and every transaction from this statement.' },
             ],
           },
         ],
@@ -138,8 +216,8 @@ function bedrockModel(): StatementModel {
             {
               toolSpec: {
                 name: STATEMENT_TOOL_NAME,
-                description: 'Record the statement account details and every transaction.',
-                inputSchema: { json: STATEMENT_TOOL_SCHEMA } as unknown as ToolInputSchema,
+                description: 'Record each account on the statement and every transaction.',
+                inputSchema: { json: statementToolSchema(kinds) } as unknown as ToolInputSchema,
               },
             },
           ],
@@ -203,7 +281,9 @@ export async function processStatementJob(
   const row = claimed.rows[0] as { pdf: Buffer | null } | undefined;
   if (!row?.pdf) return;
   try {
-    const statement = parseModelStatement(await model(Buffer.from(row.pdf)));
+    const kinds = await loadAccountKinds(db);
+    const parsed = parseModelStatement(await model(Buffer.from(row.pdf), kinds), kinds);
+    const statement = parsed ? legacyPdfStatement(parsed) : null;
     if (!statement) {
       await db.query(
         `UPDATE statement_jobs SET status = 'error', error_code = 'NO_TRANSACTIONS', pdf = NULL, updated_at = now() WHERE id = $1::uuid`,
@@ -222,6 +302,18 @@ export async function processStatementJob(
       [jobId, error instanceof StatementTooLongError ? 'TOO_LONG' : 'READ_FAILED'],
     );
   }
+}
+
+/** Reads a PDF for an import file, turning a cut-off answer into its own error. */
+function pdfReader(model: StatementModel) {
+  return async (pdf: Buffer, kinds: readonly AccountKind[]): Promise<{ statement: PdfStatement | null; errorCode?: string }> => {
+    try {
+      return { statement: parseModelStatement(await model(pdf, kinds), kinds) };
+    } catch (error) {
+      if (error instanceof StatementTooLongError) return { statement: null, errorCode: 'TOO_LONG' };
+      throw error;
+    }
+  };
 }
 
 const ERROR_MESSAGES: Record<string, string> = {
@@ -265,6 +357,155 @@ export async function handleStatements(
           statement: reviews.get(String(r.id)) ?? null,
         })),
       });
+    }
+
+    const importId = event.pathParameters?.id ?? '';
+    const startWork = deps.startWork ?? selfInvoke;
+
+    if (route === 'GET /spending/account-kinds') {
+      const kinds = await loadAccountKinds(db);
+      return json(CORS, 200, { kinds: kinds.map(({ kind, label, treatment, keywords }) => ({ kind, label, treatment, keywords })) });
+    }
+
+    if (route === 'GET /spending/imports') {
+      return json(CORS, 200, { imports: await listImports(db, userId), coverage: await coverage(db, userId) });
+    }
+
+    if (route === 'POST /spending/imports') return json(CORS, 201, { id: await createImport(db, userId) });
+
+    if (route.startsWith('GET /spending/imports/') || route.startsWith('POST /spending/imports/') ||
+        route.startsWith('PUT /spending/imports/') || route.startsWith('DELETE /spending/imports/')) {
+      if (!isUuid(importId)) return json(CORS, 400, errorBody(event, 'INVALID_INPUT', 'Invalid import id'));
+    }
+
+    if (route === 'GET /spending/imports/{id}') {
+      // Files that waited for a usage limit are started again once the wait is over.
+      for (const fileId of await resumePausedFiles(db, userId, importId)) {
+        await startWork({ statementFileId: fileId }).catch(() => undefined);
+      }
+      const view = await getImport(db, userId, importId);
+      return view ? json(CORS, 200, view) : json(CORS, 404, errorBody(event, 'NOT_FOUND', 'Import not found'));
+    }
+
+    if (route === 'POST /spending/imports/{id}/files') {
+      const body = parseBody(event);
+      const fileName = typeof body?.fileName === 'string' ? body.fileName.slice(0, 200) : 'statement';
+      const refused = (code: string) =>
+        code === 'NOT_FOUND'
+          ? json(CORS, 404, errorBody(event, 'NOT_FOUND', 'Import not found'))
+          : code === 'TOO_MANY_FILES'
+            ? json(CORS, 409, errorBody(event, 'TOO_MANY_FILES', 'This import is full. Import these files, then start another.'))
+            : json(CORS, 409, errorBody(event, 'NOT_EDITABLE', 'This import is already saved. Start a new one.'));
+      if (body?.format === 'csv') {
+        const parsed = z.array(DetectedSchema).min(1).max(50).safeParse(body.accounts);
+        if (!parsed.success) return json(CORS, 400, errorBody(event, 'INVALID_INPUT', 'Send the accounts found in the file, each with its rows'));
+        const accounts: DetectedAccount[] = [];
+        for (const a of parsed.data) {
+          const rows = validateRows(a.rows);
+          if (!rows.ok) return json(CORS, 400, errorBody(event, 'INVALID_INPUT', rows.message));
+          accounts.push({
+            bankName: a.bankName || null,
+            kind: a.kind ?? null,
+            kindStated: a.kindStated === true,
+            kindText: a.kindText ?? null,
+            last4: a.last4 ?? null,
+            currency: a.currency ? a.currency.toUpperCase() : null,
+            periodFrom: a.periodFrom && a.periodTo ? a.periodFrom : null,
+            periodTo: a.periodFrom && a.periodTo ? a.periodTo : null,
+            balanceCheck: null,
+            balanceDifference: null,
+            rows: rows.rows,
+          });
+        }
+        const added = await addCsvFile(db, userId, importId, fileName, accounts);
+        return added.ok ? json(CORS, 201, { fileId: added.fileId }) : refused(added.code);
+      }
+      if (body?.format === 'pdf') {
+        let pdf = Buffer.from(typeof body.dataBase64 === 'string' ? body.dataBase64 : '', 'base64');
+        if (pdf.length === 0 || pdf.subarray(0, 5).toString('latin1') !== '%PDF-') {
+          return json(CORS, 400, errorBody(event, 'INVALID_INPUT', 'Upload a PDF file'));
+        }
+        if (pdf.length > MAX_PDF_BYTES) return json(CORS, 413, errorBody(event, 'PDF_TOO_LARGE', 'PDF must be 4 MB or smaller'));
+        if (pdfLooksEncrypted(pdf)) {
+          const password = typeof body.password === 'string' ? body.password.slice(0, 200) : '';
+          if (!password) return json(CORS, 422, errorBody(event, 'PDF_PASSWORD', 'This PDF is password-protected. Enter its password.'));
+          const unlocked = await (deps.unlockPdf ?? lambdaPdfUnlocker())(pdf, password);
+          if (!unlocked.ok) {
+            return unlocked.error === 'wrong_password'
+              ? json(CORS, 422, errorBody(event, 'PDF_PASSWORD_WRONG', 'That password did not open the PDF.'))
+              : json(CORS, 422, errorBody(event, 'PDF_UNLOCK_FAILED', 'This PDF could not be unlocked. Save an unlocked copy and upload that.'));
+          }
+          pdf = unlocked.pdf;
+        }
+        const added = await addPdfFile(db, userId, importId, fileName, pdf);
+        if (!added.ok) return refused(added.code);
+        try {
+          await startWork({ statementFileId: added.fileId });
+        } catch {
+          await db.query(
+            `UPDATE statement_import_files SET status = 'error', error_code = 'START_FAILED', pdf = NULL WHERE id = $1::uuid`,
+            [added.fileId],
+          );
+        }
+        return json(CORS, 201, { fileId: added.fileId });
+      }
+      return json(CORS, 400, errorBody(event, 'INVALID_INPUT', 'format must be csv or pdf'));
+    }
+
+    if (route === 'DELETE /spending/imports/{id}/files/{fileId}') {
+      const fileId = event.pathParameters?.fileId ?? '';
+      if (!isUuid(fileId)) return json(CORS, 400, errorBody(event, 'INVALID_INPUT', 'Invalid file id'));
+      const removed = await removeFile(db, userId, importId, fileId);
+      return removed ? json(CORS, 200, { removed: true }) : json(CORS, 404, errorBody(event, 'NOT_FOUND', 'File not found'));
+    }
+
+    if (route === 'PUT /spending/imports/{id}/accounts') {
+      const parsed = AnswerSchema.safeParse(parseBody(event));
+      if (!parsed.success) return json(CORS, 400, errorBody(event, 'INVALID_INPUT', 'Expected {partIds} and what to change'));
+      const { partIds, ...rest } = parsed.data;
+      const answer = Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== undefined));
+      const saved = await answerParts(db, userId, importId, partIds, answer);
+      if (saved === 'ok') return json(CORS, 200, { saved: true });
+      if (saved === 'NOT_FOUND') return json(CORS, 404, errorBody(event, 'NOT_FOUND', 'Import not found'));
+      if (saved === 'NOT_EDITABLE') return json(CORS, 409, errorBody(event, 'NOT_EDITABLE', 'This import is already saved.'));
+      return json(CORS, 400, errorBody(event, 'INVALID_INPUT', 'That kind of account or account is not known'));
+    }
+
+    if (route === 'POST /spending/imports/{id}/preview' || route === 'POST /spending/imports/{id}/apply') {
+      const action = route.endsWith('/apply') ? 'apply' : 'preview';
+      const started = await startImportJob(db, userId, importId, action);
+      if (started === 'NOT_FOUND') return json(CORS, 404, errorBody(event, 'NOT_FOUND', 'Import not found'));
+      if (started === 'NOT_EDITABLE') return json(CORS, 409, errorBody(event, 'NOT_EDITABLE', 'This import is already saved.'));
+      if (started === 'STILL_READING') return json(CORS, 409, errorBody(event, 'STILL_READING', 'Some files are still being read.'));
+      if (started === 'PAUSED_FILES') {
+        return json(CORS, 409, errorBody(event, 'PAUSED_FILES', 'Some files are waiting to be read. Remove them to import the rest now, or come back when they have been read.'));
+      }
+      try {
+        await startWork({ importJob: { id: importId, userId, action } });
+      } catch {
+        await db.query(
+          `UPDATE statement_imports SET status = 'draft', error_code = 'START_FAILED' WHERE id = $1::uuid AND user_id = $2`,
+          [importId, userId],
+        );
+        return json(CORS, 500, errorBody(event, 'INTERNAL', INTERNAL_MESSAGE));
+      }
+      return json(CORS, 202, { started: true });
+    }
+
+    if (route === 'POST /spending/imports/{id}/undo') {
+      const undone = await undoImport(db, userId, importId);
+      if (undone === 'NOT_FOUND') return json(CORS, 404, errorBody(event, 'NOT_FOUND', 'Import not found'));
+      if (undone === 'NOT_APPLIED') return json(CORS, 409, errorBody(event, 'NOT_APPLIED', 'Only a saved import can be undone.'));
+      return json(CORS, 200, { undone: true });
+    }
+
+    if (route === 'PUT /spending/accounts/{id}/kind') {
+      const kind = parseBody(event)?.kind;
+      if (typeof kind !== 'string' || !importId) return json(CORS, 400, errorBody(event, 'INVALID_INPUT', 'Expected {kind}'));
+      const changed = await changeAccountKind(db, userId, importId, kind);
+      if (changed === 'NOT_FOUND') return json(CORS, 404, errorBody(event, 'ACCOUNT_NOT_FOUND', 'Account not found'));
+      if (changed === 'INVALID') return json(CORS, 400, errorBody(event, 'INVALID_INPUT', 'That kind of account cannot hold imported transactions'));
+      return json(CORS, 200, { saved: true });
     }
 
     if (route === 'GET /spending/matches') return json(CORS, 200, await listMatches(db, userId));
@@ -389,12 +630,32 @@ export async function handleStatements(
   }
 }
 
-type AsyncJobEvent = { statementJobId?: unknown };
+/**
+ * Asked before each PDF of an import is read. None by default: every file is
+ * read. A usage limit plugs in here.
+ */
+const statementReadGate: ReadGate | undefined = undefined;
+
+type AsyncJobEvent = {
+  statementJobId?: unknown;
+  statementFileId?: unknown;
+  importJob?: { id: string; userId: string; action: 'preview' | 'apply' };
+};
 
 export const handler = async (event: APIGatewayProxyEvent | AsyncJobEvent) => {
   const jobId = (event as AsyncJobEvent).statementJobId;
   if (typeof jobId === 'string') {
     await processStatementJob(getAgentPool(), jobId);
+    return { ok: true };
+  }
+  const async = event as AsyncJobEvent;
+  if (typeof async.statementFileId === 'string') {
+    await readPdfFile(getAgentPool(), async.statementFileId, pdfReader(bedrockModel()), statementReadGate);
+    return { ok: true };
+  }
+  if (async.importJob && isUuid(async.importJob.id) && typeof async.importJob.userId === 'string') {
+    const { id, userId, action } = async.importJob;
+    await (action === 'apply' ? applyImport : previewImport)(getAgentPool(), userId, id);
     return { ok: true };
   }
   return handleStatements(event as APIGatewayProxyEvent);

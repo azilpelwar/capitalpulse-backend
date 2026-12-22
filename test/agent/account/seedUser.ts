@@ -43,6 +43,9 @@ export const KNOWN_USER_TABLES = [
   'portfolio_snapshots',
   'portfolios',
   'recurring_cancel_plans',
+  'statement_import_files',
+  'statement_import_parts',
+  'statement_imports',
   'statement_jobs',
   'statement_mappings',
   'user_categories',
@@ -186,6 +189,17 @@ export async function seedFullUser(c: Client, userId: string, tag: string, secur
   await q(
     `INSERT INTO statement_jobs (user_id, status, file_name, pdf, result) VALUES ($1, 'done', 'statement.pdf', $2, '{"rows":[]}')`,
     [userId, Buffer.from(mark('pdf-bytes'))],
+  );
+  const imp = await q(`INSERT INTO statement_imports (user_id, status) VALUES ($1, 'draft') RETURNING id`, [userId]);
+  const importId = String((imp.rows[0] as { id: string }).id);
+  const impFile = await q(
+    `INSERT INTO statement_import_files (import_id, user_id, file_name, format, status, pdf) VALUES ($1::uuid, $2, 'statement.pdf', 'pdf', 'read', $3) RETURNING id`,
+    [importId, userId, Buffer.from(mark('import-pdf-bytes'))],
+  );
+  await q(
+    `INSERT INTO statement_import_parts (import_id, file_id, user_id, bank_name, kind, period_from, period_to, row_count, rows)
+     VALUES ($1::uuid, $2::uuid, $3, 'Example Bank', 'checking', '2026-11-01', '2026-11-30', 1, '[]')`,
+    [importId, String((impFile.rows[0] as { id: string }).id), userId],
   );
   await q(
     `INSERT INTO statement_mappings (user_id, format_key, bank_name, mapping) VALUES ($1, 'fmt1', 'Example Bank', '{"date":0,"amount":2}')`,

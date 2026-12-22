@@ -109,6 +109,16 @@ Plaid Link (purpose 'spending')
 | `GET /spending/widget-tokens` | clerkAuthorizer | `{enabled, tokens:[{id,label,createdAt,lastUsedAt}]}` (no hashes); `enabled` is false while `GET /spending/widget` is switched off |
 | `DELETE /spending/widget-tokens/{id}` | clerkAuthorizer | `{revoked:true}`; another user's id → 404 |
 | `GET /spending/widget?tz=` | **`X-Widget-Token`** | `SpendingSummary` without income and card details (`moneyIn` absent, `byCard` empty, `cardLabel` blank); 404 unless `SPENDING_WIDGET_ENABLED=true` |
+| `GET /spending/account-kinds` | clerkAuthorizer | `{kinds:[{kind,label,treatment,keywords}]}` from `account_kinds` |
+| `POST /spending/imports` | clerkAuthorizer | 201 `{id}`: a new statement import (docs/GMAIL.md, "Import batches") |
+| `GET /spending/imports` | clerkAuthorizer | `{imports, coverage}`: every import, and per account the dates covered and the gaps |
+| `GET /spending/imports/{id}` | clerkAuthorizer | files, accounts found, open questions, `preview` / `result` |
+| `POST /spending/imports/{id}/files` | clerkAuthorizer | `{fileName, format:'csv', accounts}` or `{fileName, format:'pdf', dataBase64, password?}` → 201 `{fileId}`; 422 `PDF_PASSWORD` / `PDF_PASSWORD_WRONG` |
+| `DELETE /spending/imports/{id}/files/{fileId}` | clerkAuthorizer | `{removed:true}` while the import is not saved |
+| `PUT /spending/imports/{id}/accounts` | clerkAuthorizer | `{partIds, kind?, bankName?, last4?, currency?, targetAccountId?, skipped?}` → `{saved:true}` |
+| `POST /spending/imports/{id}/preview`, `/apply` | clerkAuthorizer | 202; the worker fills `preview` / `result` |
+| `POST /spending/imports/{id}/undo` | clerkAuthorizer | `{undone:true}`; 409 unless the import is saved |
+| `PUT /spending/accounts/{id}/kind` | clerkAuthorizer | `{kind}` → `{saved:true}`; recounts the account's statement rows |
 | `POST /plaid {action:'create_link_token', purpose:'spending'}` | clerkAuthorizer | `{link_token, expiration}` |
 | `POST /plaid {action:'exchange_token', public_token, purpose:'spending'}` | clerkAuthorizer | `{success, message, item_id, institution}`; runs an initial sync, never fails on it |
 | `POST /plaid {action:'sync_transactions'}` | clerkAuthorizer | `{added, modified, removed}` for the caller's items |

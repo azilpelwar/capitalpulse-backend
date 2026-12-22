@@ -77,6 +77,9 @@ const SECTIONS: Record<string, readonly [string, string?]> = {
   cas_positions: ['imports', 'positions'],
   mf_folios: ['imports', 'mutualFundFolios'],
   statement_jobs: ['imports', 'statementJobs'],
+  statement_imports: ['imports', 'statementImports'],
+  statement_import_files: ['imports', 'statementImportFiles'],
+  statement_import_parts: ['imports', 'statementImportParts'],
   gmail_messages: ['imports', 'emailAlerts'],
   capture_events: ['imports', 'captureEvents'],
 };
@@ -87,6 +90,7 @@ const OPTIONAL_SECTIONS: readonly string[] = [
   'imports.emailAlerts',
   'imports.captureEvents',
   'imports.statementJobs',
+  'imports.statementImportParts',
   'imports.positions',
   'chat.messages',
 ];
@@ -128,6 +132,10 @@ export interface AccountExport {
     positions: ExportRow[];
     mutualFundFolios: ExportRow[];
     statementJobs: ExportRow[];
+    /** Statement import batches, their files (never the file bytes) and the accounts found in them. */
+    statementImports: ExportRow[];
+    statementImportFiles: ExportRow[];
+    statementImportParts: ExportRow[];
     emailAlerts: ExportRow[];
     captureEvents: ExportRow[];
   };
@@ -156,7 +164,7 @@ function emptyExport(generatedAt: string): AccountExport {
     chat: { conversations: [], messages: [], pendingActions: [] },
     settings: { insightPreferences: [], recurringCancelPlans: [], statementMappings: [], emailReviewRules: [], emailParseTemplates: [] },
     history: { portfolioSnapshots: [], holdingSnapshots: [] },
-    imports: { statements: [], positions: [], mutualFundFolios: [], statementJobs: [], emailAlerts: [], captureEvents: [] },
+    imports: { statements: [], positions: [], mutualFundFolios: [], statementJobs: [], statementImports: [], statementImportFiles: [], statementImportParts: [], emailAlerts: [], captureEvents: [] },
     securities: [],
     other: {},
     omitted: [],

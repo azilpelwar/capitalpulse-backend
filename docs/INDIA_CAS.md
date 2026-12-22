@@ -82,6 +82,7 @@ The Connections card shows what to do. The cases it covers:
 | `PUT /cas/accounts/{id} {coveredBy: 'cas' \| 'kite'}` | confirm who covers a demat account |
 | `POST /cas/upload {fileName, dataBase64, password?}` | 202; processed asynchronously (PDF ≤ 4 MB) |
 | `POST /cas/sync` | 202; read new CAS emails now |
+| `POST /cas/imports/{id}/dismiss` | `{dismissed:true}`; clears a statement that did not import (`wrong_password`, `failed`, `not_cas`) from the list. The row stays (`dismissed_at`, migration 030) so the same email is not fetched again |
 
 Scheduled: `{casJob: 'sync'}` daily 01:30 UTC (all users with a PAN and an
 active Gmail connection), `{casJob: 'nav'}` 18:30 UTC Mon–Sat. The `nav` job also fills a year of missing NAV
