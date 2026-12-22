@@ -120,7 +120,8 @@ Claude Doc "Gmail as a spending source: Google limits and build plan".
   identical lines are skipped by id. Other lines are matched one to one with
   stored rows dated inside the new file's range: same amount and direction,
   within 3 days, similar wording. Rows of one file never match each other, so
-  real repeat purchases stay.
+  real repeat purchases stay. The second copy is stored as a duplicate, so the
+  user can see the match and undo it (`GET /spending/matches`).
 - **PDF balance check:** the read returns the printed opening and closing
   balance, and `statement.check` says whether the rows add up to them. A PDF
   with more transactions than one read can return fails with `TOO_LONG`

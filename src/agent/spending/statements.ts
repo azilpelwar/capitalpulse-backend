@@ -44,9 +44,9 @@ export function statementExternalId(accountId: string, row: StatementRow, occurr
   return `stmt_${createHash('sha256').update(key).digest('hex').slice(0, 40)}`;
 }
 
-export type KnownRow = StatementRow & { id: string; externalId: string };
+export type KnownRow = StatementRow & { id: string; externalId: string; /** Already matched to another file's row. */ copy?: boolean };
 
-const compact = (text: string) => text.toUpperCase().replace(/[^A-Z0-9]/g, '');
+const compact = (text: string) => text.toUpperCase().replace(/[^\p{L}\p{N}]/gu, '');
 
 /** Two wordings of one statement line ("EXAMPLE STORE" / "EXAMPLE STORE #12 TORONTO ON"). */
 function sameLine(a: string, b: string): boolean {
@@ -54,12 +54,13 @@ function sameLine(a: string, b: string): boolean {
   if (shared > 0 && share >= 0.5) return true;
   const [x, y] = [compact(a), compact(b)];
   const n = Math.min(x.length, y.length, 6);
-  return n >= 4 && x.slice(0, n) === y.slice(0, n);
+  // Two characters already say a lot in scripts without spaces.
+  return n >= (/^[A-Z0-9]*$/.test(x) ? 4 : 2) && x.slice(0, n) === y.slice(0, n);
 }
 
 /**
  * Pure: which incoming rows are already stored from another file of the same
- * account. Returns the incoming indexes to skip.
+ * account. Returns incoming index -> stored row id.
  *
  * Each file lists every line for the days it covers, so a stored row dated
  * inside the incoming file's range should be in the incoming file too. Rows
@@ -73,8 +74,8 @@ export function matchKnownRows(
   incoming: ReadonlyArray<StatementRow & { externalId: string }>,
   known: readonly KnownRow[],
   isSpend: (row: StatementRow) => boolean,
-): Set<number> {
-  const skip = new Set<number>();
+): Map<number, string> {
+  const skip = new Map<number, string>();
   if (incoming.length === 0 || known.length === 0) return skip;
   const days = incoming.map((r) => dayNumber(r.date));
   const from = days.reduce((a, b) => Math.min(a, b));
@@ -87,7 +88,7 @@ export function matchKnownRows(
   const free = new Map<string, KnownRow[]>();
   for (const k of known) {
     const d = dayNumber(k.date);
-    if (incomingIds.has(k.externalId) || d < from || d > to) continue;
+    if (k.copy || incomingIds.has(k.externalId) || d < from || d > to) continue;
     free.set(key(k), [...(free.get(key(k)) ?? []), k]);
   }
   const candidates: Array<{ index: number; id: string; gap: number; share: number }> = [];
@@ -105,7 +106,7 @@ export function matchKnownRows(
   const used = new Set<string>();
   for (const c of candidates) {
     if (skip.has(c.index) || used.has(c.id)) continue;
-    skip.add(c.index);
+    skip.set(c.index, c.id);
     used.add(c.id);
   }
   return skip;
@@ -190,7 +191,7 @@ async function resolveAccount(
 
 export type ImportResult = {
   imported: number;
-  /** Rows not stored again: the same line, or the same transaction from another file. */
+  /** Rows not counted again: the same line, or the same transaction from another file. */
   skipped: number;
   duplicatesFlagged: number;
   accountId: string;
@@ -283,7 +284,9 @@ export async function importStatementRows(
     // Two imports into one account at once must not both miss the other's rows.
     await db.query(`SELECT id FROM bank_accounts WHERE id = $1 AND user_id = $2 FOR UPDATE`, [acc.id, userId]);
     const stored = await db.query(
-      `SELECT id, external_id, transaction_date::text AS date, COALESCE(description, '') AS description, amount, transaction_type
+      `SELECT id, external_id, transaction_date::text AS date, COALESCE(description, '') AS description, amount, transaction_type,
+              EXISTS (SELECT 1 FROM bank_transactions o
+                       WHERE o.user_id = $1 AND o.id = bank_transactions.duplicate_of AND o.source = 'statement') AS copy
          FROM bank_transactions
         WHERE user_id = $1 AND bank_account_id = $2 AND source = 'statement' AND external_id IS NOT NULL
           AND transaction_date BETWEEN $3::date AND $4::date`,
@@ -296,6 +299,7 @@ export async function importStatementRows(
       description: String(r.description),
       amount: Number(r.amount),
       direction: r.transaction_type === 'credit' ? 'credit' : 'debit',
+      copy: r.copy === true,
     }));
     const bought = await db.query(
       `SELECT DISTINCT merchant_name FROM bank_transactions
@@ -312,7 +316,8 @@ export async function importStatementRows(
 
     let count = 0;
     for (const [index, row] of withIds.entries()) {
-      if (alreadyStored.has(index)) continue;
+      // The second copy is kept but not counted, so a wrong match can be undone.
+      const copyOf = alreadyStored.get(index) ?? null;
       const kind = kindOf(row);
       const spend = isSpend(row);
       const decision = spend ? resolveCategory({ merchant: row.description, ...categories }) : { category: 'other', source: null };
@@ -321,8 +326,8 @@ export async function importStatementRows(
       const r = await db.query(
         `INSERT INTO bank_transactions AS bt
            (id, bank_account_id, user_id, transaction_date, description, amount, transaction_type,
-            category, source, external_id, pending, merchant_name, category_source, spend_kind, is_duplicate)
-         VALUES ($1, $2, $3, $4::date, $5, $6, $7, $8, 'statement', $9, false, $10, $11, $12, false)
+            category, source, external_id, pending, merchant_name, category_source, spend_kind, is_duplicate, duplicate_of)
+         VALUES ($1, $2, $3, $4::date, $5, $6, $7, $8, 'statement', $9, false, $10, $11, $12, $13::text IS NOT NULL, $13)
          ON CONFLICT (user_id, source, external_id) WHERE external_id IS NOT NULL
          DO UPDATE SET spend_kind = EXCLUDED.spend_kind, category = EXCLUDED.category,
                        category_source = EXCLUDED.category_source, merchant_name = EXCLUDED.merchant_name,
@@ -344,9 +349,10 @@ export async function importStatementRows(
           spend ? row.description.slice(0, 200) : null,
           decision.source,
           kind,
+          copyOf,
         ],
       );
-      if ((r.rows[0] as { inserted: boolean } | undefined)?.inserted) count += 1;
+      if ((r.rows[0] as { inserted: boolean } | undefined)?.inserted && !copyOf) count += 1;
     }
     return count;
   });

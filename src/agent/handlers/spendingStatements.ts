@@ -9,6 +9,8 @@
  *   GET  /spending/statements/mappings       -> {mappings:[{formatKey, bankName, mapping}]}
  *   PUT  /spending/statements/mappings {formatKey, bankName, mapping} -> {saved:true}
  *   POST /spending/statements/map-columns {headers, shapes} -> {mapping}  (masked shapes only, see csvMapping.ts)
+ *   GET  /spending/matches                   -> {suggested, matched}  (spending/matches.ts)
+ *   PUT  /spending/matches {a, b, decision}   -> {saved:true}  decision: 'same' | 'separate'
  *
  * Reading a PDF takes longer than API Gateway's 29 s, so POST .../pdf stores
  * the file as a job and invokes this same Lambda asynchronously
@@ -48,6 +50,7 @@ import {
   SaveMappingSchema,
   type MappingModel,
 } from '../spending/csvMapping.js';
+import { decideMatch, listMatches } from '../spending/matches.js';
 import { getAuthorizerUserId } from './auth.js';
 
 const CORS = corsHeaders('GET,POST,PUT,OPTIONS');
@@ -85,6 +88,14 @@ const AccountSchema = z.union([
     })
     .strict(),
 ]);
+
+const MatchSchema = z
+  .object({
+    a: z.string().min(1).max(50),
+    b: z.string().min(1).max(50).nullable(),
+    decision: z.enum(['same', 'separate']),
+  })
+  .strict();
 
 async function defaultStartJob(jobId: string): Promise<void> {
   const fn = process.env.AWS_LAMBDA_FUNCTION_NAME;
@@ -254,6 +265,16 @@ export async function handleStatements(
           statement: reviews.get(String(r.id)) ?? null,
         })),
       });
+    }
+
+    if (route === 'GET /spending/matches') return json(CORS, 200, await listMatches(db, userId));
+
+    if (route === 'PUT /spending/matches') {
+      const parsed = MatchSchema.safeParse(parseBody(event));
+      if (!parsed.success) return json(CORS, 400, errorBody(event, 'INVALID_INPUT', 'Expected {a, b, decision}'));
+      const saved = await decideMatch(db, userId, parsed.data.a, parsed.data.b, parsed.data.decision);
+      if (!saved) return json(CORS, 404, errorBody(event, 'NOT_FOUND', 'That match no longer exists'));
+      return json(CORS, 200, { saved: true });
     }
 
     if (route === 'GET /spending/statements/mappings') {

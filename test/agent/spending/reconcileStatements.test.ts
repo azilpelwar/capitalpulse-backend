@@ -279,7 +279,7 @@ describe('statement files', () => {
       { ...line('2026-12-01', 'SAMPLE CAFE TORONTO'), externalId: 'n1' },
       { ...line('2026-12-01', 'SAMPLE CAFE TORONTO'), externalId: 'n2' },
     ];
-    expect([...matchKnownRows(incoming, [{ ...line('2026-12-01', 'SAMPLE CAFE'), id: 'k1', externalId: 'o1' }], () => true)]).toEqual([0]);
+    expect([...matchKnownRows(incoming, [{ ...line('2026-12-01', 'SAMPLE CAFE'), id: 'k1', externalId: 'o1' }], () => true)]).toEqual([[0, 'k1']]);
   });
 
   it('checks the rows against the printed balances', () => {

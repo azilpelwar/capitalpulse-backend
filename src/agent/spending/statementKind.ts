@@ -2,7 +2,9 @@
  * What a statement line is: spending, a refund, a card payment, income, or
  * money movement. Rules use general banking words only, never one bank's or
  * one card's wording. reconcile.ts later links both halves of card payments
- * and own-account transfers, which corrects lines these words can't settle.
+ * and own-account transfers by amount and date, which corrects lines these
+ * words can't settle (other languages, other banks), and the user can correct
+ * the rest once per payee (payees.ts).
  */
 import { normalizeMerchantKey } from './categories.js';
 import type { SpendKind } from './plaidSync.js';
@@ -25,7 +27,9 @@ const PAYMENT_WORDS = new Set([
 
 /** Money back into a bank account: a reversed or refunded debit, or a fee given back. */
 const MONEY_BACK =
-  /\b(REVERSAL|REVERSED|REFUND(ED)?|REBATE|CHARGEBACK|REMBOURSEMENT|RETURNED (ITEM|PAYMENT|PURCHASE)|AUTH\w*\b.*\bEXPIRED)\b/i;
+  /\b(REVERSAL|REVERSED|REFUND(ED)?|REBATE|CHARGEBACK|REMBOURSEMENT|RETURN(ED)?|AUTH\w*\b.*\bEXPIRED)\b/i;
+/** Card lines that move a debt or undo a payment: nothing was bought. */
+const CARD_NOT_BOUGHT = /\bBALANCE TRANSFER\b(?!.*\bFEE\b)|\b(RETURNED|REVERSED|DISHONOU?RED|NSF)\b.*\bPAYMENT\b(?!.*\bFEE\b)|\bPAYMENT\b.*\b(RETURNED|REVERSED|REVERSAL|DISHONOU?RED)\b(?!.*\bFEE\b)/i;
 /** A government refund is money in, not a returned purchase. */
 const TAX = /\b(TAX|GST|HST|IMPOT)\b/i;
 
@@ -42,7 +46,7 @@ export function statementSpendKind(
   if (row.amount === 0) return 'other';
   const text = row.description;
   if (accountType === 'credit_card') {
-    if (row.direction === 'debit') return 'purchase';
+    if (row.direction === 'debit') return CARD_NOT_BOUGHT.test(text) ? 'other' : 'purchase';
     if (!CARD_PAYMENT.test(text)) return 'refund';
     const key = normalizeMerchantKey(text);
     const namesMerchant = key.split(' ').some((w) => !PAYMENT_WORDS.has(w));

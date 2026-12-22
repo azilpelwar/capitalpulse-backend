@@ -60,6 +60,7 @@ const SECTIONS: Record<string, readonly [string, string?]> = {
   user_categories: ['categories', 'custom'],
   category_keyword_rules: ['categories', 'keywordRules'],
   payee_rules: ['categories', 'payeeRules'],
+  match_decisions: ['transactions', 'matchDecisions'],
   user_memories: ['memories'],
   conversations: ['chat', 'conversations'],
   messages: ['chat', 'messages'],
@@ -108,7 +109,7 @@ export interface AccountExport {
   portfolios: ExportRow[];
   holdings: ExportRow[];
   watchlist: ExportRow[];
-  transactions: { investment: ExportRow[]; mutualFund: ExportRow[]; spending: ExportRow[] };
+  transactions: { investment: ExportRow[]; mutualFund: ExportRow[]; spending: ExportRow[]; matchDecisions: ExportRow[] };
   categories: { merchantOverrides: ExportRow[]; custom: ExportRow[]; keywordRules: ExportRow[]; payeeRules: ExportRow[] };
   memories: ExportRow[];
   chat: { conversations: ExportRow[]; messages: ExportRow[]; pendingActions: ExportRow[] };
@@ -148,7 +149,7 @@ function emptyExport(generatedAt: string): AccountExport {
     portfolios: [],
     holdings: [],
     watchlist: [],
-    transactions: { investment: [], mutualFund: [], spending: [] },
+    transactions: { investment: [], mutualFund: [], spending: [], matchDecisions: [] },
     categories: { merchantOverrides: [], custom: [], keywordRules: [], payeeRules: [] },
     memories: [],
     chat: { conversations: [], messages: [], pendingActions: [] },

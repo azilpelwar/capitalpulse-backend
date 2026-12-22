@@ -209,8 +209,8 @@ describeDb('statement reconciliation', () => {
     expect(await spend()).toBe(0);
     expect(await income()).toBe(1000);
     expect(await listLeftOut(asDb(c), USER)).toEqual([
-      { payee: 'WIRE FROM OVERSEAS BANK 5678', direction: 'credit', currency: 'CAD', count: 2, total: 4100, lastDate: '2026-02-03' },
-      { payee: 'E-transfer SAMPLE BROKER', direction: 'debit', currency: 'CAD', count: 2, total: 1000, lastDate: '2026-02-02' },
+      { payee: 'WIRE FROM OVERSEAS BANK 5678', direction: 'credit', countAs: 'income', currency: 'CAD', count: 2, total: 4100, lastDate: '2026-02-03' },
+      { payee: 'E-transfer SAMPLE BROKER', direction: 'debit', countAs: 'spending', currency: 'CAD', count: 2, total: 1000, lastDate: '2026-02-02' },
     ]);
     await mark('E-transfer SAMPLE BROKER', 'debit', 'count');
     await mark('WIRE FROM OVERSEAS BANK', 'credit', 'count');

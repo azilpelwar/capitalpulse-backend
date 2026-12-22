@@ -50,11 +50,22 @@ Plaid Link (purpose 'spending')
   reference code ("E-transfer EXAMPLE PERSON"). One that was cancelled or
   returned is a `refund`. One naming the user, or matched to an own account, is
   not counted.
-- **Payee choices** (`payee_rules`, migration 024). The user can mark a payee
-  per direction: `leave_out` (own account elsewhere, own money brought in) or
-  `count`. Applied at the end of every reconcile (`spending/payees.ts`), so it
+- **Payee choices** (`payee_rules`, migrations 024 and 025). The user can mark a
+  payee per direction: `leave_out` (own account elsewhere, own money brought
+  in, a card payment), `count`, or `refund` for a deposit that gives back
+  spending. Payee `*` sets whether payments to people count at all.
+  Applied at the end of every reconcile (`spending/payees.ts`), so it
   covers past and later rows. Rows paired with their other half are not
   touched. `GET /spending/categories` lists what counts nowhere in `leftOut`.
+- **Matches** (`spending/reconcile.ts`, `spending/matches.ts`). A card payment or
+  own-account move is linked when the wording, a bank name or a reference
+  supports it. When only amount and dates agree, in any language, it is linked
+  if the amount is unlikely to repeat by chance (5+ significant digits, not a
+  .99 price) and fits one way; otherwise it is a suggestion.
+  `GET /spending/matches` returns `suggested` and `matched` (duplicates, dropped
+  alerts, card payments, transfers). `PUT /spending/matches {a, b, decision}`
+  saves `same` or `separate` in `match_decisions` (migration 025). `separate` undoes a
+  match for good; `same` teaches later rows with the same wording and account.
 - **Category.** User override (`merchant_categories`) → Plaid
   `personal_finance_category` → learned (the category Plaid gave the same
   merchant on another of the user's Plaid accounts, `category_source =

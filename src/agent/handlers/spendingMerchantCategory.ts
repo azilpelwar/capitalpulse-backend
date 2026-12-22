@@ -4,7 +4,8 @@
  * PUT /spending/merchant-category {merchant, direction, treatAs} -> {updated}
  *
  * The second form says whether money to (debit) or from (credit) a payee
- * counts: 'count' or 'leave_out' (payee_rules, see spending/payees.ts).
+ * counts: 'count', 'leave_out' or 'refund'; merchant '*' sets the default
+ * for payments to people (payee_rules, see spending/payees.ts).
  *
  * `category` is a built-in category or one of the caller's custom keys.
  * Saves a per-user override (merchant_categories) and re-labels that user's
@@ -35,7 +36,7 @@ const PayeeSchema = z
   .object({
     merchant: z.string().trim().min(1).max(200),
     direction: z.enum(['debit', 'credit']),
-    treatAs: z.enum(['count', 'leave_out']),
+    treatAs: z.enum(['count', 'leave_out', 'refund']),
   })
   .strict();
 

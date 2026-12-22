@@ -313,15 +313,16 @@ export const CATEGORY_RULES: ReadonlyArray<{ category: SpendingCategory; words: 
 
 /**
  * Normalized merchant key used for overrides and rules: upper case, letters
- * only, store numbers and processor prefixes removed, single spaces, max 100.
+ * only (any alphabet, accents dropped), store numbers and processor prefixes
+ * removed, single spaces, max 100.
  * "SQ *EXAMPLE GROCER #123 TORONTO" -> "EXAMPLE GROCER TORONTO".
  */
 export function normalizeMerchantKey(merchant: string | null | undefined): string {
   if (typeof merchant !== 'string') return '';
-  let s = merchant.slice(0, 300).toUpperCase();
+  let s = merchant.slice(0, 300).normalize('NFKD').replace(/[\u0300-\u036f]/g, '').normalize('NFC').toUpperCase();
   // Common card-processor prefixes: "SQ *", "TST* ", "PAYPAL *", "SP * ".
   s = s.replace(/^\s*(SQ|TST|SP|PAYPAL|PP|IC|ZTL|DD)\s*\*\s*/u, '');
-  s = s.replace(/[^A-Z]+/g, ' ');
+  s = s.replace(/[^\p{L}\p{M}]+/gu, ' ');
   const all = s.split(' ').filter((t) => t.length > 0);
   // Drop single letters left over from store codes ("#12A"), unless that
   // would leave nothing (e.g. "A&W").

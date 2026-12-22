@@ -1,8 +1,10 @@
 /**
  * Whether money to or from a payee counts.
  *
- * E-transfers to other people count as spending (Ankur, Dec 22). A user can
- * mark any payee: 'leave_out' (own account, own money) or 'count'. Runs at
+ * E-transfers to other people count as spending unless the user turns that
+ * off (payee '*'). Any payee can be marked: 'leave_out' (own account, own
+ * money, a card payment), 'count', or 'refund' (a deposit that gives back
+ * spending). This is also how wording our rules can't read gets corrected. Runs at
  * the end of every reconcile, so it covers Plaid, statements and alerts alike.
  * Rows paired with their other half are settled and never touched.
  */
@@ -12,7 +14,9 @@ import { isPersonTransfer, isReturnedTransfer, personTransferName } from './pers
 import type { SpendKind } from './plaidSync.js';
 
 export type Direction = 'debit' | 'credit';
-export type TreatAs = 'count' | 'leave_out';
+export type TreatAs = 'count' | 'leave_out' | 'refund';
+/** payee_key of the user's default for payments to people. */
+export const PEOPLE_DEFAULT = '*';
 /** `${direction}|${payee key}` -> choice */
 export type PayeeRules = ReadonlyMap<string, TreatAs>;
 
@@ -41,17 +45,19 @@ export type PayeeRow = {
   payee: string;
   /** The line names the account holder, so it is their own account. */
   toSelf: boolean;
+  isCard: boolean;
 };
 
 /** Pure: the kind an unpaired row should have. */
 export function payeeKind(row: PayeeRow, rules: PayeeRules): SpendKind {
   const rule = payeeRule(rules, row.direction, normalizeMerchantKey(row.payee));
   if (row.direction === 'debit') {
-    if (rule) return rule === 'count' ? 'purchase' : 'transfer';
-    return row.kind === 'other' && isPersonTransfer(row.description) && !row.toSelf ? 'purchase' : row.kind;
+    if (rule) return rule === 'leave_out' ? 'transfer' : 'purchase';
+    if (!isPersonTransfer(row.description) || row.toSelf || (row.kind !== 'other' && row.kind !== 'purchase')) return row.kind;
+    return rules.get(`debit|${PEOPLE_DEFAULT}`) === 'leave_out' ? 'other' : 'purchase';
   }
-  if (row.kind === 'refund') return row.kind;
-  if (rule) return rule === 'count' ? 'income' : 'transfer';
+  if (row.isCard) return rule ? (rule === 'leave_out' ? 'payment' : 'refund') : row.kind;
+  if (rule) return rule === 'count' ? 'income' : rule === 'refund' ? 'refund' : 'transfer';
   return row.kind === 'other' && isReturnedTransfer(row.description) ? 'refund' : row.kind;
 }
 
@@ -63,13 +69,13 @@ export async function applyPayeeRules(
 ): Promise<number> {
   const rules = await loadPayeeRules(db, userId);
   const result = await db.query(
-    `SELECT bt.id, bt.transaction_type, bt.spend_kind, bt.merchant_name, COALESCE(bt.description, '') AS description
+    `SELECT bt.id, bt.transaction_type, bt.spend_kind, bt.merchant_name, COALESCE(bt.description, '') AS description,
+            ba.account_type
        FROM bank_transactions bt
        JOIN bank_accounts ba ON ba.id = bt.bank_account_id AND ba.user_id = bt.user_id
       WHERE bt.user_id = $1 AND bt.source IN ('plaid', 'gmail', 'statement', 'shortcut')
         AND bt.paired_with IS NULL AND bt.amount <> 0
-        AND bt.spend_kind IN ('purchase', 'refund', 'income', 'transfer', 'other')
-        AND (bt.transaction_type = 'debit' OR ba.account_type IN ('checking', 'savings'))`,
+        AND bt.spend_kind IN ('purchase', 'refund', 'income', 'transfer', 'other', 'payment')`,
     [userId],
   );
   const changes: Array<{ id: string; kind: SpendKind; payee: string; description: string }> = [];
@@ -78,7 +84,7 @@ export async function applyPayeeRules(
     const payee = isPersonTransfer(description) ? personTransferName(description) : String(r.merchant_name ?? description);
     const current = r.spend_kind as SpendKind;
     const kind = payeeKind(
-      { direction: r.transaction_type === 'credit' ? 'credit' : 'debit', kind: current, description, payee, toSelf: namesUser(description) },
+      { direction: r.transaction_type === 'credit' ? 'credit' : 'debit', kind: current, description, payee, toSelf: namesUser(description), isCard: r.account_type === 'credit_card' },
       rules,
     );
     if (kind !== current || (r.merchant_name !== payee && isPersonTransfer(description))) {
@@ -114,7 +120,7 @@ export async function setPayeeRule(
   treatAs: TreatAs,
   apply: (db: SpendingDb) => Promise<number>,
 ): Promise<number | null> {
-  const key = normalizeMerchantKey(payee);
+  const key = payee === PEOPLE_DEFAULT ? PEOPLE_DEFAULT : normalizeMerchantKey(payee);
   if (!key) return null;
   return withTransaction(pool, async (db) => {
     await db.query(
@@ -130,6 +136,8 @@ export async function setPayeeRule(
 export type LeftOutPayee = {
   payee: string;
   direction: Direction;
+  /** What counting it makes it. */
+  countAs: 'spending' | 'income' | 'refund';
   currency: string;
   count: number;
   total: number;
@@ -138,17 +146,20 @@ export type LeftOutPayee = {
 
 export const LEFT_OUT_LIMIT = 100;
 
-/** Unpaired money movement that counts nowhere, grouped by payee, largest first. */
+/**
+ * Unpaired money movement that counts nowhere, grouped by payee, largest
+ * first. Card payments with no bank side are here too: a refund whose wording
+ * was read as a payment can be corrected.
+ */
 export async function listLeftOut(db: SpendingDb, userId: string): Promise<LeftOutPayee[]> {
   const result = await db.query(
-    `SELECT COALESCE(bt.merchant_name, bt.description, '') AS payee, bt.transaction_type, ba.currency, bt.amount,
+    `SELECT COALESCE(bt.merchant_name, bt.description, '') AS payee, bt.transaction_type, ba.currency, ba.account_type, bt.amount,
             bt.transaction_date::text AS date
        FROM bank_transactions bt
        JOIN bank_accounts ba ON ba.id = bt.bank_account_id AND ba.user_id = bt.user_id
       WHERE bt.user_id = $1 AND bt.source IN ('plaid', 'gmail', 'statement', 'shortcut')
         AND bt.is_duplicate IS NOT TRUE AND bt.paired_with IS NULL AND bt.amount <> 0
-        AND bt.spend_kind IN ('other', 'transfer')
-        AND (bt.transaction_type = 'debit' OR ba.account_type IN ('checking', 'savings'))
+        AND (bt.spend_kind IN ('other', 'transfer') OR (bt.spend_kind = 'payment' AND bt.transaction_type = 'credit'))
       ORDER BY bt.transaction_date DESC, bt.id`,
     [userId],
   );
@@ -159,8 +170,9 @@ export async function listLeftOut(db: SpendingDb, userId: string): Promise<LeftO
     if (!key) continue;
     const direction: Direction = r.transaction_type === 'credit' ? 'credit' : 'debit';
     const currency = String(r.currency).toUpperCase();
-    const id = `${direction}|${currency}|${key}`;
-    const g = groups.get(id) ?? { payee, direction, currency, count: 0, total: 0, lastDate: String(r.date), cents: 0 };
+    const countAs = direction === 'debit' ? 'spending' : r.account_type === 'credit_card' ? 'refund' : 'income';
+    const id = `${countAs}|${currency}|${key}`;
+    const g = groups.get(id) ?? { payee, direction, countAs, currency, count: 0, total: 0, lastDate: String(r.date), cents: 0 };
     g.count += 1;
     g.cents += Math.round(Number(r.amount) * 100);
     groups.set(id, g);

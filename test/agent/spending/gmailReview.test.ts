@@ -296,8 +296,8 @@ describe('pairing', () => {
 
   test('money in that names the user is a transfer on its own', () => {
     const credit = row({ id: 'c', direction: 'credit', kind: 'income', currency: 'INR', description: 'IMPS/P2A/1/EXAMPLESUR' });
-    expect(findPairs([credit], 'Example')).toEqual([{ id: 'c', kind: 'transfer', pairedWith: null }]);
-    expect(findPairs([credit], 'Other')).toEqual([]);
+    expect(findPairs([credit], { firstName: 'Example' })).toEqual([{ id: 'c', kind: 'transfer', pairedWith: null }]);
+    expect(findPairs([credit], { firstName: 'Other' })).toEqual([]);
     expect(namesUser('NEFT/X/EXAMPLE CO', 'ex')).toBe(false);
   });
 });
