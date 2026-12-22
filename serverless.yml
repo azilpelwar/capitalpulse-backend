@@ -85,7 +85,8 @@ provider:
                   - Ref: AWS::AccountId
                   - stateMachine
                   - capitalpulse-nightly-jobs
-        # spendingStatements invokes itself asynchronously to read a PDF.
+        # spendingStatements invokes itself asynchronously to read a PDF or run an
+        # import, and the Python casParser to open a password-protected PDF.
         - Effect: Allow
           Action:
             - lambda:InvokeFunction
@@ -441,8 +442,18 @@ functions:
             allowCredentials: false
     environment:
       FUNCTION_NAME: chat
-      CHAT_MODEL_ID: ${env:CHAT_MODEL_ID, 'us.anthropic.claude-sonnet-4-6'}
+      # Model ids and prices: src/agent/models.ts (docs/AI_MODELS.md). Empty =
+      # that file's default. Set one only to try a model without a code change.
+      CHAT_MODEL_ID: ${env:CHAT_MODEL_ID, ''}
+      SUMMARY_MODEL_ID: ${env:SUMMARY_MODEL_ID, ''}
+      ROUTER_LIGHT_MODEL_ID: ${env:ROUTER_LIGHT_MODEL_ID, ''}
+      MODEL_PRICES_JSON: ${env:MODEL_PRICES_JSON, ''}
       ROUTER_ENABLED: ${env:ROUTER_ENABLED, 'false'}
+      # Budget shared by Ask AI and AI insights, in USD (src/agent/loop/cost.ts).
+      # Per user per UTC day and calendar month, then all users per day.
+      AI_CAP_CHAT_DAILY_USD: ${env:AI_CAP_CHAT_DAILY_USD, '0.5'}
+      AI_CAP_CHAT_MONTHLY_USD: ${env:AI_CAP_CHAT_MONTHLY_USD, '5'}
+      AI_CAP_ALL_USERS_DAILY_USD: ${env:AI_CAP_ALL_USERS_DAILY_USD, '5'}
       # Read by the help tools only, to say when a documented feature is off
       # (src/agent/features.ts). Same sources as the functions that own them.
       GMAIL_OAUTH_ENABLED: ${env:GMAIL_OAUTH_ENABLED, 'false'}
@@ -1353,9 +1364,173 @@ functions:
               - Content-Type
               - Authorization
             allowCredentials: false
+      # Import batches (migration 030): many files, shown before saving, undoable.
+      - http:
+          path: /spending/account-kinds
+          method: get
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /spending/imports
+          method: get
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /spending/imports
+          method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /spending/imports/{id}
+          method: get
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /spending/imports/{id}/files
+          method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /spending/imports/{id}/files/{fileId}
+          method: delete
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /spending/imports/{id}/accounts
+          method: put
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /spending/imports/{id}/preview
+          method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /spending/imports/{id}/apply
+          method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /spending/imports/{id}/undo
+          method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /spending/accounts/{id}/kind
+          method: put
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
     environment:
       FUNCTION_NAME: spending-statements
+      # Empty = the chat model (src/agent/models.ts).
       STATEMENT_MODEL_ID: ${env:STATEMENT_MODEL_ID, ''}
+      CHAT_MODEL_ID: ${env:CHAT_MODEL_ID, ''}
+      MODEL_PRICES_JSON: ${env:MODEL_PRICES_JSON, ''}
+      # Opens password-protected statement PDFs (action 'unlock').
+      CAS_PARSER_FUNCTION: ${self:service}-${self:provider.stage}-casParser
+      # Per-user AI spend limit for statement reading, in USD (src/agent/usage/aiUsage.ts).
+      # Separate from the Ask AI budget. Change the value and redeploy; no code edit.
+      AI_CAP_STATEMENTS_DAILY_USD: ${env:AI_CAP_STATEMENTS_DAILY_USD, '12'}
+      AI_CAP_STATEMENTS_MONTHLY_USD: ${env:AI_CAP_STATEMENTS_MONTHLY_USD, '15'}
 
   # India CAS import (docs/INDIA_CAS.md). Every route 404s until
   # CAS_IMPORT_ENABLED is 'true' (after migration 015). Uploads and syncs run in
@@ -1436,6 +1611,20 @@ functions:
             allowCredentials: false
       - http:
           path: /cas/upload
+          method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /cas/imports/{id}/dismiss
           method: post
           authorizer:
             name: clerkAuthorizer
@@ -1602,6 +1791,44 @@ functions:
             allowCredentials: false
     environment:
       FUNCTION_NAME: insight-preferences
+
+  # AI-written insights for a page ("Worth a look", "What stands out"): the web
+  # app sends the facts it worked out, a model words and connects them, the
+  # server checks every value. Cost counts toward the user's AI budget.
+  # AI_INSIGHTS_MODE=off turns it off (pages keep their rule insights).
+  smartInsights:
+    handler: dist/handlers/smartInsights.handler
+    timeout: 29
+    memorySize: 512
+    events:
+      - http:
+          path: /insights/smart
+          method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+    environment:
+      FUNCTION_NAME: smart-insights
+      # Empty = the chat model (src/agent/models.ts).
+      INSIGHTS_MODEL_ID: ${env:INSIGHTS_MODEL_ID, ''}
+      CHAT_MODEL_ID: ${env:CHAT_MODEL_ID, ''}
+      MODEL_PRICES_JSON: ${env:MODEL_PRICES_JSON, ''}
+      # Same budget as Ask AI: keep these three equal to the chat function's.
+      AI_CAP_CHAT_DAILY_USD: ${env:AI_CAP_CHAT_DAILY_USD, '0.5'}
+      AI_CAP_CHAT_MONTHLY_USD: ${env:AI_CAP_CHAT_MONTHLY_USD, '5'}
+      AI_CAP_ALL_USERS_DAILY_USD: ${env:AI_CAP_ALL_USERS_DAILY_USD, '5'}
+      AI_INSIGHTS_MODE: ${env:AI_INSIGHTS_MODE, 'on'}
+      AI_INSIGHTS_MIN_HOURS: ${env:AI_INSIGHTS_MIN_HOURS, '2'}
+      AI_INSIGHTS_MAX_AGE_HOURS: ${env:AI_INSIGHTS_MAX_AGE_HOURS, '24'}
+      AI_INSIGHTS_MAX_RUNS_PER_DAY: ${env:AI_INSIGHTS_MAX_RUNS_PER_DAY, '3'}
 
   # Self-serve data export and account deletion. Deletion removes Plaid items
   # at Plaid, revokes Google tokens, deletes every row of the user and then

@@ -73,10 +73,15 @@ const SECTIONS: Record<string, readonly [string, string?]> = {
   gmail_parse_templates: ['settings', 'emailParseTemplates'],
   portfolio_snapshots: ['history', 'portfolioSnapshots'],
   holding_snapshots: ['history', 'holdingSnapshots'],
+  ai_usage: ['history', 'aiUsage'],
+  ai_insight_runs: ['history', 'aiInsightRuns'],
   cas_imports: ['imports', 'statements'],
   cas_positions: ['imports', 'positions'],
   mf_folios: ['imports', 'mutualFundFolios'],
   statement_jobs: ['imports', 'statementJobs'],
+  statement_imports: ['imports', 'statementImports'],
+  statement_import_files: ['imports', 'statementImportFiles'],
+  statement_import_parts: ['imports', 'statementImportParts'],
   gmail_messages: ['imports', 'emailAlerts'],
   capture_events: ['imports', 'captureEvents'],
 };
@@ -87,6 +92,7 @@ const OPTIONAL_SECTIONS: readonly string[] = [
   'imports.emailAlerts',
   'imports.captureEvents',
   'imports.statementJobs',
+  'imports.statementImportParts',
   'imports.positions',
   'chat.messages',
 ];
@@ -122,12 +128,16 @@ export interface AccountExport {
     /** Saved field mappings for bank alert emails: where each field sits, never email text or values. */
     emailParseTemplates: ExportRow[];
   };
-  history: { portfolioSnapshots: ExportRow[]; holdingSnapshots: ExportRow[] };
+  history: { portfolioSnapshots: ExportRow[]; holdingSnapshots: ExportRow[]; aiUsage: ExportRow[]; aiInsightRuns: ExportRow[] };
   imports: {
     statements: ExportRow[];
     positions: ExportRow[];
     mutualFundFolios: ExportRow[];
     statementJobs: ExportRow[];
+    /** Statement import batches, their files (never the file bytes) and the accounts found in them. */
+    statementImports: ExportRow[];
+    statementImportFiles: ExportRow[];
+    statementImportParts: ExportRow[];
     emailAlerts: ExportRow[];
     captureEvents: ExportRow[];
   };
@@ -155,8 +165,8 @@ function emptyExport(generatedAt: string): AccountExport {
     memories: [],
     chat: { conversations: [], messages: [], pendingActions: [] },
     settings: { insightPreferences: [], recurringCancelPlans: [], statementMappings: [], emailReviewRules: [], emailParseTemplates: [] },
-    history: { portfolioSnapshots: [], holdingSnapshots: [] },
-    imports: { statements: [], positions: [], mutualFundFolios: [], statementJobs: [], emailAlerts: [], captureEvents: [] },
+    history: { portfolioSnapshots: [], holdingSnapshots: [], aiUsage: [], aiInsightRuns: [] },
+    imports: { statements: [], positions: [], mutualFundFolios: [], statementJobs: [], statementImports: [], statementImportFiles: [], statementImportParts: [], emailAlerts: [], captureEvents: [] },
     securities: [],
     other: {},
     omitted: [],

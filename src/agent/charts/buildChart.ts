@@ -13,7 +13,9 @@ import {
   type ChartQuery,
   type ChartRange,
   type DisplayCurrency,
+  isSpendingChartKind,
 } from '../contract.js';
+import { buildSpendingChart } from './spendingCharts.js';
 import type { ToolDb } from '../tools/registry.js';
 import {
   holdingAccountTypeLabelSql,
@@ -57,6 +59,9 @@ export type ChartBuildContext = {
   userId: string;
   displayCurrency: DisplayCurrency;
   db: ToolDb;
+  /** Spending charts only: the user's IANA time zone and a test clock. */
+  timezone?: string | undefined;
+  now?: (() => Date) | undefined;
 };
 
 export type ChartBuildError = {
@@ -82,6 +87,9 @@ function chartTypeFor(kind: ChartKind): ChartPayload['type'] {
     case 'allocation':
       return 'pie';
     case 'holdings_bar':
+    case 'spending_by_category':
+    case 'spending_by_merchant':
+    case 'spending_trend':
       return 'bar';
     case 'net_worth':
     case 'holding_price':
@@ -106,6 +114,9 @@ function isTimeSeries(kind: ChartKind): boolean {
       return true;
     case 'allocation':
     case 'holdings_bar':
+    case 'spending_by_category':
+    case 'spending_by_merchant':
+    case 'spending_trend':
       return false;
     default: {
       const _exhaustive: never = kind;
@@ -1265,6 +1276,10 @@ export async function buildChart(
   input: ChartQuery,
   ctx: ChartBuildContext,
 ): Promise<ChartBuildResult> {
+  // Spending charts have their own loaders (and their own read-only transaction).
+  if (isSpendingChartKind(input.kind)) {
+    return buildSpendingChart(input.kind, input, ctx);
+  }
   return withReadOnlyTx(ctx.db, async (db) => {
     const kind = input.kind;
     const { range } = resolveRange(kind, input.range);
@@ -1296,6 +1311,11 @@ export async function buildChart(
         return buildHoldingsBarChart(db, ctx);
       case 'fx_rate':
         return buildFxRateChart(db, input, range!);
+      case 'spending_by_category':
+      case 'spending_by_merchant':
+      case 'spending_trend':
+        // Handled above; kept so the switch stays exhaustive.
+        return buildSpendingChart(kind, input, ctx);
       default: {
         const _exhaustive: never = kind;
         return {

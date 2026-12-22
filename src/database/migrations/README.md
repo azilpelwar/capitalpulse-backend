@@ -49,6 +49,9 @@ Postgres container only — never against a real database).
 | 27 | `027_gmail_bank_senders.sql` | 027 | |
 | 28 | `028_kb_article_metadata.sql` | 028 | |
 | 29 | `029_mf_nav_backfill.sql` | 029 | |
+| 30 | `030_statement_imports.sql` | 030 | |
+| 31 | `031_ai_usage.sql` | 031 | AI cost of features outside chat (statement reading limit). Safe to skip: nothing is recorded or refused until applied |
+| 32 | `032_ai_insights.sql` | 032 | AI-written insights: stored runs and their cost. Safe to skip: pages keep their rule insights until applied. |
 <!-- migration-apply-order:end -->
 
 pgvector 0.8.0 installed on the dev Postgres (PG 15, EC2) on 2026-10-28; created by the `postgres` superuser, so migration 005's `CREATE EXTENSION IF NOT EXISTS vector` is a no-op for `portfolio_user`.

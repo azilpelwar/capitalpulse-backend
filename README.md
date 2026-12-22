@@ -48,7 +48,7 @@ PostgreSQL 15 + pgvector on EC2 t4g.micro (TLS)
 | API | API Gateway REST + Lambda authorizer, Serverless Framework v3 |
 | Database | PostgreSQL 15 + `pgvector` on EC2 (self-hosted to keep cost low) |
 | Auth | Clerk (JWT authorizer, Svix-verified user-sync webhook) |
-| AI | Amazon Bedrock: Claude Sonnet 4.6, Claude Haiku 4.5, Bedrock embeddings |
+| AI | Amazon Bedrock: Claude Sonnet 5.6 (model list in `src/agent/models.ts`, `docs/AI_MODELS.md`), Bedrock embeddings |
 | Market data | Docker job on ECS Fargate: Alpha Vantage, Tiingo, Yahoo, NSE/BSE, Frankfurter |
 | Language | JavaScript for legacy handlers, TypeScript (strict) for the agent and the job |
 | Package manager | yarn (`yarn.lock`) |

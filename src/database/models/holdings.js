@@ -157,6 +157,8 @@ async function getUserHoldings(userId) {
             pa.account_name,
             pi.institution_name,
             COALESCE(sec.logo_url, amc.logo_url) AS logo_url,
+            -- Where the security is listed, for links to quote sites.
+            sec.exchange AS security_exchange,
             -- Sector and asset type, classified exactly as the chat tools do
             -- (src/shared/holding-classification.js). NULL = unknown.
             ${holdingSectorOrNullSql('h')} AS sector,

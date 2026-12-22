@@ -6,10 +6,14 @@ import {
   BedrockRuntimeClient,
   ConverseCommand,
   ConverseStreamCommand,
+  type ContentBlock,
   type ConverseStreamOutput,
   type Message,
   type Tool,
+  type ToolInputSchema,
 } from '@aws-sdk/client-bedrock-runtime';
+import { ROLE_DEFAULTS, converseOptions, modelTraits, type Effort } from '../models.js';
+import { isHaikuModel } from './router.js';
 import type { BedrockClient, ConverseInput, ModelEvent } from './types.js';
 
 let override: BedrockClient | null = null;
@@ -54,6 +58,21 @@ function mapStreamEvent(event: ConverseStreamOutput): ModelEvent | null {
       text: delta.delta.text,
     };
   }
+  if (delta?.delta && 'reasoningContent' in delta.delta && delta.delta.reasoningContent) {
+    const thought = delta.delta.reasoningContent;
+    const index = delta.contentBlockIndex ?? 0;
+    if ('redactedContent' in thought && thought.redactedContent) {
+      return { type: 'reasoning', index, redacted: thought.redactedContent };
+    }
+    if ('signature' in thought && typeof thought.signature === 'string') {
+      return { type: 'reasoning', index, signature: thought.signature };
+    }
+    return {
+      type: 'reasoning',
+      index,
+      text: 'text' in thought && typeof thought.text === 'string' ? thought.text : '',
+    };
+  }
   if (
     delta?.delta &&
     'toolUse' in delta.delta &&
@@ -94,7 +113,79 @@ function mapStreamEvent(event: ConverseStreamOutput): ModelEvent | null {
   return null;
 }
 
-function createRealClient(): BedrockClient {
+/** Chat effort: the small router model's own level, else the chat level. */
+function effortFor(modelId: string): Effort {
+  return isHaikuModel(modelId) ? ROLE_DEFAULTS.routerLight.effort : ROLE_DEFAULTS.chat.effort;
+}
+
+/**
+ * One tool, one call: ask the model to fill a tool's schema and return the
+ * input it gave, or null if it did not call the tool. Used for extraction
+ * (statement reading, CSV column mapping). Models that accept a forced tool
+ * choice get one; the others are told in the prompt and choose it themselves.
+ */
+export async function extractWithTool(args: {
+  modelId: string;
+  system: string;
+  content: ContentBlock[];
+  tool: { name: string; description: string; schema: unknown };
+  maxTokens: number;
+  effort: Effort;
+  client?: BedrockRuntimeClient;
+}): Promise<{
+  input: unknown;
+  stopReason: string | null;
+  inputTokens: number;
+  outputTokens: number;
+}> {
+  const forced = modelTraits(args.modelId).forcedToolChoice;
+  const response = await (args.client ?? sdkClient()).send(
+    new ConverseCommand({
+      modelId: args.modelId,
+      system: [
+        {
+          text: forced
+            ? args.system
+            : `${args.system}\n\nAnswer only by calling the ${args.tool.name} tool, exactly once.`,
+        },
+      ],
+      messages: [{ role: 'user', content: args.content }],
+      toolConfig: {
+        tools: [
+          {
+            toolSpec: {
+              name: args.tool.name,
+              description: args.tool.description,
+              inputSchema: { json: args.tool.schema } as unknown as ToolInputSchema,
+            },
+          },
+        ],
+        toolChoice: forced ? { tool: { name: args.tool.name } } : { auto: {} },
+      },
+      ...converseOptions({
+        modelId: args.modelId,
+        maxTokens: args.maxTokens,
+        temperature: 0,
+        effort: args.effort,
+      }),
+    }),
+  );
+  let input: unknown = null;
+  for (const block of response.output?.message?.content ?? []) {
+    if ('toolUse' in block && block.toolUse?.name === args.tool.name) {
+      input = block.toolUse.input ?? null;
+      break;
+    }
+  }
+  return {
+    input,
+    stopReason: response.stopReason ?? null,
+    inputTokens: response.usage?.inputTokens ?? 0,
+    outputTokens: response.usage?.outputTokens ?? 0,
+  };
+}
+
+export function createRealClient(): BedrockClient {
   return {
     async *converse(input: ConverseInput, signal: AbortSignal) {
       const command = new ConverseStreamCommand({
@@ -104,10 +195,12 @@ function createRealClient(): BedrockClient {
           role: message.role,
           content: message.content,
         })) as Message[],
-        inferenceConfig: {
-          temperature: input.temperature,
+        ...converseOptions({
+          modelId: input.modelId,
           maxTokens: input.maxTokens,
-        },
+          temperature: input.temperature,
+          effort: effortFor(input.modelId),
+        }),
         toolConfig: { tools: input.tools as Tool[] },
       });
       let response;
@@ -135,7 +228,12 @@ function createRealClient(): BedrockClient {
           messages: [
             { role: 'user', content: [{ text: input.userText }] },
           ],
-          inferenceConfig: { maxTokens: input.maxTokens, temperature: 0.2 },
+          ...converseOptions({
+            modelId: input.modelId,
+            maxTokens: input.maxTokens,
+            temperature: 0.2,
+            effort: input.effort ?? ROLE_DEFAULTS.summary.effort,
+          }),
         }),
         { abortSignal: input.signal },
       );

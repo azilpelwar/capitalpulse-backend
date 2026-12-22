@@ -292,7 +292,7 @@ const logs: string[] = [];
     expect(encoded).toContain('pointCount');
     expect(encoded).not.toContain('"series"');
     expect(follow?.temperature).toBe(0.2);
-    expect(follow?.maxTokens).toBe(2048);
+    expect(follow?.maxTokens).toBe(8192);
     expect(follow?.system).not.toContain(TOOLS_USER.A);
   });
 
@@ -777,7 +777,7 @@ const logs: string[] = [];
     expect(encoded).toContain('and in INR?');
   });
 
-  it('summarizes messages older than the last 20 and bills Haiku [test]', async () => {
+  it('summarizes messages older than the last 20 and bills the summary model [test]', async () => {
     const client = getToolsClient();
     const created = await client.query(
       `INSERT INTO conversations (user_id, title)
@@ -828,7 +828,7 @@ const logs: string[] = [];
             AND content ? 'summaryCost'`,
         [conversationId],
       );
-      expect(cost.rows[0]?.model_id).toContain('haiku');
+      expect(cost.rows[0]?.model_id).toBe('us.anthropic.claude-sonnet-5-6');
       expect(Number(cost.rows[0]?.cost_usd)).toBeGreaterThan(0);
     } finally {
       await client.query(`DELETE FROM conversations WHERE id = $1::uuid`, [
@@ -879,6 +879,45 @@ const logs: string[] = [];
     } finally {
       delete process.env.ROUTER_ENABLED;
     }
+  });
+
+  it('sends thinking blocks back unchanged with the tool results and does not store or show them', async () => {
+    registerTool({
+      name: 'think_probe',
+      label: 'Running a tool',
+      input: z.object({}).strict(),
+      handler: async () => ({ ok: true }),
+    });
+    const bedrock = new ScriptedBedrock([
+      [
+        { type: 'reasoning', index: 0, text: '' },
+        { type: 'reasoning', index: 0, signature: 'sig-' },
+        { type: 'reasoning', index: 0, signature: 'abc' },
+        { type: 'text', index: 1, text: 'Checking.' },
+        { type: 'tool_start', index: 2, toolUseId: 't1', name: 'think_probe' },
+        { type: 'tool_delta', index: 2, input: '{}' },
+        { type: 'tool_stop', index: 2 },
+        { type: 'stop', stopReason: 'tool_use' },
+        { type: 'usage', inputTokens: 10, outputTokens: 5 },
+      ],
+      textTurn('Done.'),
+    ]);
+    setBedrockClientForTests(bedrock);
+    const { status, events } = await chat({ message: 'Hi' });
+    expect(status).toBe(200);
+    const sent = bedrock.calls[1]?.messages ?? [];
+    const assistant = sent[sent.length - 2];
+    expect(assistant?.role).toBe('assistant');
+    expect(assistant?.content).toEqual([
+      { reasoningContent: { reasoningText: { text: '', signature: 'sig-abc' } } },
+      { text: 'Checking.' },
+      { toolUse: { toolUseId: 't1', name: 'think_probe', input: {} } },
+    ]);
+    expect(JSON.stringify(events)).not.toContain('sig-abc');
+    const stored = await getToolsClient().query(
+      `SELECT count(*)::int AS n FROM messages WHERE content::text LIKE '%reasoningContent%'`,
+    );
+    expect(stored.rows[0]?.n).toBe(0);
   });
 
   it('escalates to Sonnet after a tool error when the router is on [test]', async () => {

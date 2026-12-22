@@ -10,6 +10,7 @@ import {
 import { buildChart } from '../charts/buildChart.js';
 import { getAgentReadPool } from '../db.js';
 import type { DisplayCurrency } from '../contract.js';
+import { isValidTimeZone } from '../spending/summary.js';
 import { getAuthorizerUserId } from './auth.js';
 
 const CORS_HEADERS = {
@@ -62,6 +63,9 @@ function parseQuery(event: APIGatewayProxyEvent): unknown {
   if (q.range != null) raw.range = q.range;
   if (q.symbol != null) raw.symbol = q.symbol;
   if (q.groupBy != null) raw.groupBy = q.groupBy;
+  for (const key of ['period', 'from', 'to', 'months', 'category', 'merchant'] as const) {
+    if (q[key] != null) raw[key] = q[key];
+  }
   return raw;
 }
 
@@ -115,6 +119,7 @@ export async function handleGetChart(
   }
 
   const query = parsed.data as ChartQuery;
+  const tz = event.queryStringParameters?.tz;
   // GET /chart has no displayCurrency query param (page 3) — default CAD.
   const currency: DisplayCurrency = 'CAD';
 
@@ -123,6 +128,8 @@ export async function handleGetChart(
       userId,
       displayCurrency: currency,
       db: getAgentReadPool(),
+      // Spending charts: "today" in the caller's time zone (same `tz` as /spending/*).
+      ...(isValidTimeZone(tz) ? { timezone: tz } : {}),
     });
 
     if (!result.ok) {

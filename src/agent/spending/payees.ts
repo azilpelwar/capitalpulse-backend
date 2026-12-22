@@ -8,6 +8,7 @@
  * the end of every reconcile, so it covers Plaid, statements and alerts alike.
  * Rows paired with their other half are settled and never touched.
  */
+import { isOwedAccount } from './accountKinds.js';
 import { normalizeMerchantKey, resolveCategory } from './categories.js';
 import { loadCategoryContext, withTransaction, type SpendingDb, type SpendingPool } from './db.js';
 import { isPersonTransfer, isReturnedTransfer, personTransferName } from './personTransfer.js';
@@ -84,7 +85,7 @@ export async function applyPayeeRules(
     const payee = isPersonTransfer(description) ? personTransferName(description) : String(r.merchant_name ?? description);
     const current = r.spend_kind as SpendKind;
     const kind = payeeKind(
-      { direction: r.transaction_type === 'credit' ? 'credit' : 'debit', kind: current, description, payee, toSelf: namesUser(description), isCard: r.account_type === 'credit_card' },
+      { direction: r.transaction_type === 'credit' ? 'credit' : 'debit', kind: current, description, payee, toSelf: namesUser(description), isCard: isOwedAccount(String(r.account_type)) },
       rules,
     );
     if (kind !== current || (r.merchant_name !== payee && isPersonTransfer(description))) {
@@ -170,7 +171,7 @@ export async function listLeftOut(db: SpendingDb, userId: string): Promise<LeftO
     if (!key) continue;
     const direction: Direction = r.transaction_type === 'credit' ? 'credit' : 'debit';
     const currency = String(r.currency).toUpperCase();
-    const countAs = direction === 'debit' ? 'spending' : r.account_type === 'credit_card' ? 'refund' : 'income';
+    const countAs = direction === 'debit' ? 'spending' : isOwedAccount(String(r.account_type)) ? 'refund' : 'income';
     const id = `${countAs}|${currency}|${key}`;
     const g = groups.get(id) ?? { payee, direction, countAs, currency, count: 0, total: 0, lastDate: String(r.date), cents: 0 };
     g.count += 1;

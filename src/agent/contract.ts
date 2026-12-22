@@ -8,6 +8,8 @@
  * Source of truth: Notion page 3 — API Contract.
  */
 import { z } from 'zod';
+import { MAX_MONTHS, MIN_MONTHS } from './spending/monthly.js';
+import { PERIOD_PRESETS } from './spending/periods.js';
 
 /** Increasing integer on every streamed event. */
 export const SeqSchema = z.number().int().nonnegative();
@@ -115,6 +117,12 @@ export const ChatRequestSchema = z.object({
   displayCurrency: DisplayCurrencySchema.optional(),
   /** Optional. A context that does not fit the schema is dropped; it never fails the request. */
   context: PageContextSchema.optional().catch(undefined),
+  /**
+   * Optional IANA time zone of the user's device, so "today" and "this month"
+   * in spending answers match the Spending page. Checked by the handler; an
+   * unusable value is dropped and never fails the request.
+   */
+  timezone: z.string().min(1).max(64).optional().catch(undefined),
 });
 export type ChatRequest = z.infer<typeof ChatRequestSchema>;
 
@@ -197,8 +205,31 @@ export const ChartKindSchema = z.enum([
   'holdings_bar',
   'fx_rate',
   'net_worth_vs_benchmark',
+  'spending_by_category',
+  'spending_by_merchant',
+  'spending_trend',
 ]);
 export type ChartKind = z.infer<typeof ChartKindSchema>;
+
+/** Kinds built from card spending. They take period / months / category, not range. */
+export const SPENDING_CHART_KINDS = [
+  'spending_by_category',
+  'spending_by_merchant',
+  'spending_trend',
+] as const satisfies readonly ChartKind[];
+export type SpendingChartKind = (typeof SPENDING_CHART_KINDS)[number];
+
+export function isSpendingChartKind(kind: ChartKind): kind is SpendingChartKind {
+  return (SPENDING_CHART_KINDS as readonly ChartKind[]).includes(kind);
+}
+
+/** Same presets as GET /spending/period. */
+export const SpendingPeriodPresetSchema = z.enum(PERIOD_PRESETS);
+
+const ChartIsoDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+/** A category key or name. Resolved on the server against the user's own list. */
+const ChartCategorySchema = z.string().min(1).max(60);
+const ChartMerchantSchema = z.string().min(1).max(100);
 
 export const ChartTypeSchema = z.enum(['line', 'bar', 'pie']);
 export type ChartType = z.infer<typeof ChartTypeSchema>;
@@ -217,7 +248,11 @@ export type ChartGroupBy = z.infer<typeof ChartGroupBySchema>;
 export const ChartPointSchema = z.object({
   x: z.string(),
   y: z.number(),
-  /** Benchmark % — only for `net_worth_vs_benchmark` (M10). */
+  /**
+   * Comparison value for the same x. `net_worth_vs_benchmark`: benchmark %.
+   * `spending_by_category` / `spending_by_merchant`: the previous period's
+   * amount, present only when the user's history reaches that period.
+   */
   b: z.number().optional(),
 });
 export type ChartPoint = z.infer<typeof ChartPointSchema>;
@@ -236,7 +271,20 @@ export const ChartPayloadSchema = z.object({
   params: z.object({
     symbol: z.string().optional(),
     groupBy: ChartGroupBySchema.optional(),
+    /** Spending charts: what to send to GET /chart to build the same chart again. */
+    period: SpendingPeriodPresetSchema.optional(),
+    from: ChartIsoDateSchema.optional(),
+    to: ChartIsoDateSchema.optional(),
+    months: z.number().int().optional(),
+    /** Category key (built-in or the user's own). */
+    category: z.string().optional(),
+    merchant: z.string().optional(),
   }),
+  /**
+   * Spending charts have one series, keyed by the user's spending currency,
+   * which need not be a display currency; `defaultCurrency` is then the
+   * display currency and clients fall back to the only series key.
+   */
   defaultCurrency: DisplayCurrencySchema,
   series: z.record(z.string(), z.array(ChartPointSchema)),
   valueFormat: z.enum(['currency', 'percent']),
@@ -252,6 +300,13 @@ export const ChartQuerySchema = z
     range: ChartRangeSchema.optional(),
     symbol: z.string().min(1).optional(),
     groupBy: ChartGroupBySchema.optional(),
+    period: SpendingPeriodPresetSchema.optional(),
+    from: ChartIsoDateSchema.optional(),
+    to: ChartIsoDateSchema.optional(),
+    /** Query strings arrive as text, so this is coerced. */
+    months: z.coerce.number().int().min(MIN_MONTHS).max(MAX_MONTHS).optional(),
+    category: ChartCategorySchema.optional(),
+    merchant: ChartMerchantSchema.optional(),
   })
   .strict();
 export type ChartQuery = z.infer<typeof ChartQuerySchema>;

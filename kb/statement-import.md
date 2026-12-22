@@ -1,33 +1,54 @@
 ---
 status: supported
-covers: [src/agent/spending/statements.ts, src/agent/handlers/spendingStatements.ts, src/agent/spending/csvMapping.ts]
+covers: [src/agent/spending/statements.ts, src/agent/spending/imports.ts, src/agent/spending/accountKinds.ts, src/agent/spending/statementKind.ts, src/agent/handlers/spendingStatements.ts, src/agent/spending/csvMapping.ts]
 ---
-# Importing a bank or card statement
+# Importing bank and card statements
 
-Use this for a bank that can't be linked, or to fill in history that a link or alerts missed. Any bank's file can be tried.
+Use this for a bank that can't be linked, or to fill in history that a link or alerts missed. Any bank's file can be tried, and you don't have to say which bank or what kind of account a file is from.
 
 ## Steps
 
-1. Download the transactions as CSV, or the statement as PDF, from your bank's website.
-2. Open **Connections** and choose **Import statement**.
-3. Pick the bank, or **Another bank**.
-4. Choose **Choose CSV** or **Choose PDF**.
-5. For a CSV that CapitalPulse doesn't recognise, confirm which column is the date, description and amount. **Suggest columns** can guess for you.
-6. Check the account and the preview, then import.
+1. Download the transactions as CSV, or the statements as PDF, from your bank's website.
+2. Open **Connections** and choose **Import statements**.
+3. Drop in the files, or choose them. You can add many at once, for several accounts, in any order.
+4. CapitalPulse reads each file and works out the bank, the account, the kind of account and the dates. Files of the same account are grouped together.
+5. Choose **Review**. Before anything is saved you see each account, whether it is new, how it will be counted, how many transactions are new and how many CapitalPulse already has, and any statement periods that seem to be missing.
+6. Answer the questions, if there are any. CapitalPulse asks only when a file doesn't settle something, most often the kind of account. It remembers the answer for that account.
+7. Choose **Import**.
 
-The statement how-to for a specific bank, when there is one, is part of the live bank list.
+For a CSV that CapitalPulse doesn't recognise, you confirm which column is the date, description and amount. **Suggest columns** can guess for you.
+
+## How each kind of account is counted
+
+- Chequing, savings and prepaid: money out is spending and money in is income, except moves between your own accounts, which are transfers.
+- Credit card: purchases are spending. Payments to the card are transfers, not spending.
+- Line of credit, including a home equity line: interest, fees and anything paid straight from it are spending. Money you move to your own accounts is not income, and repayments are not spending.
+- Mortgage, loan, and buy now pay later: the statement adds nothing. The payment already counts once, when it leaves your chequing account.
+- Investment accounts, such as a TFSA or RRSP: never spending or income. The statement is recognised and left out. It does not add holdings; use a broker connection or add holdings for those.
+- Not a statement, such as a payslip, tax slip or bill: CapitalPulse says so and imports nothing.
+
+You can change the kind on the review screen, or later under **Imported statements**, and the account is counted again under the new kind.
+
+## After importing
+
+**Imported statements** on the Connections page shows, for each account, the dates your statements cover and any gap between them. A statement period can start on any day of the month. From there you can add more statements, change the kind of account, and see every import.
+
+**Undo** removes everything one import added and puts matches with other accounts back as they were. To replace a file, undo its import and import the right file.
 
 ## Limits
 
-- PDF files can be up to 4 MB, and password-protected PDFs must be unlocked first.
-- One import can hold up to 5,000 transactions.
+- One import can hold up to 60 files. For more, import them in batches.
+- PDF files can be up to 4 MB. A file can hold up to 5,000 transactions.
+- A password-protected PDF asks for its password. The password is used once to open the file and is not kept.
 - Only the last 4 digits of an account number are kept.
 - Scanned or unusual PDFs may not read fully. CapitalPulse compares the total with the balances printed on the statement and tells you if it couldn't check them.
+- One file that can't be read doesn't stop the others.
+- Reading PDF files has a daily and a monthly limit per person. A file past the limit is not lost: it waits, shows when it will be read, and is read once the limit resets. This limit is separate from the Ask AI limit, so importing statements never uses up Ask AI. CSV files are not held back by it once their columns are known.
 
 ## Will it double count?
 
-No, in normal use. If the same purchase already came from Plaid, a Gmail alert or iPhone capture, it is matched and counted once. Importing the same statement again does not add it twice.
+No, in normal use. If the same purchase already came from Plaid, a Gmail alert, iPhone capture or another file, it is matched and counted once. Importing the same statement again adds nothing. A card payment or a transfer is matched with its other half when both accounts are in CapitalPulse, whichever file is imported first.
 
 ## Privacy
 
-A CSV is read in your browser. A PDF is read by an AI model on CapitalPulse's server and then deleted. **Suggest columns** sends only the column names and a label such as "date" or "money", never your transactions.
+A CSV is read in your browser. A PDF is read by an AI model on CapitalPulse's server, and the file is deleted as soon as it has been read. **Suggest columns** sends only the column names and a label such as "date" or "money", never your transactions.

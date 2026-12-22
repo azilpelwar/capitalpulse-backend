@@ -8,6 +8,7 @@
     "test": "jest",
     "eval": "node --experimental-strip-types evals/run.ts",
     "kb:ingest": "node --env-file-if-exists=.env --experimental-strip-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/register-ts.mjs scripts/ingest-kb.mts",
+    "model:check": "node --env-file-if-exists=.env --experimental-strip-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/register-ts.mjs scripts/model-check.mts",
     "kb:check-ui": "node scripts/check-kb-ui-names.js",
     "kb:backfill-transactions": "node --env-file-if-exists=.env --experimental-strip-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/register-ts.mjs scripts/backfill-transaction-embeddings.mts",
     "db:ci-setup": "node scripts/db-ci-setup.js",

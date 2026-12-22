@@ -1,6 +1,6 @@
 ---
 status: supported
-covers: [src/agent/spending/summary.ts, src/agent/spending/periods.ts, src/agent/spending/monthly.ts]
+covers: [src/agent/spending/summary.ts, src/agent/spending/periods.ts, src/agent/spending/monthly.ts, src/agent/spending/chatSpending.ts]
 ---
 # Using the Spending page
 
@@ -24,6 +24,10 @@ The page has three tabs.
 
 Pick a category under **By category**. Above the purchases you then see what the category came to in the period, its usual month (the average of your finished months, up to the last eleven), its share of your spending, and a bar for each month. Under **Inside** are the merchants that make it up. Pick one to see only its purchases. **Clear** closes it.
 
+## Asking the assistant about spending
+
+Select **Ask AI** and ask, for example, "Why is Dining up?" or "Show my spending by category". The assistant uses the same figures as this page: the same periods, the same comparison with the period before, and the same rules for what counts as spending. It can narrow to one category or merchant, compare months, and draw the result as a chart. It reads your data; it can't change a category or a purchase for you.
+
 **Coming up** lists the recurring charges expected in the next 14 days.
 
 ## What counts as spending
@@ -38,7 +42,7 @@ Pick a category under **By category**. Above the purchases you then see what the
 
 - On the **To review** tab, **Not counted** lists what was left out and why. If something is real spending, use the count option there. You can also choose whether payments to people count.
 - In **Money in**, you can mark an amount as a refund or as not income.
-- **Worth a look** points out things like unusual or duplicate-looking charges.
+- **Worth a look** points out things like unusual or duplicate-looking charges. Insights with a small **AI** mark are worded by AI from numbers the app worked out.
 
 ## Why a purchase is missing
 
@@ -48,4 +52,6 @@ Pick a category under **By category**. Above the purchases you then see what the
 
 ## Why chat can show a different total
 
-The assistant's transaction search lists every matching bank transaction, including card payments and transfers that the Spending page leaves out. For spending totals, trust the Spending page.
+When you ask the assistant how much you spent, in total or on a category or merchant, it uses the same figures as the Spending page, so the two agree.
+
+A total can differ in two cases. If you ask it to search or list transactions, it lists every matching bank transaction, including card payments and transfers that the Spending page leaves out. And "this month" follows the time zone of the device you ask from, so around midnight on the last day of a month two devices can disagree for a few hours.

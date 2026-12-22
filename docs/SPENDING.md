@@ -4,6 +4,15 @@ Daily credit-card spend for the Spending page and the home-screen widget. Card
 spend is stored in `bank_accounts` / `bank_transactions`, so the chat agent's
 `get_transactions` and `search_transactions` tools see it too.
 
+The chat answers spending questions ("Why is Dining up?") with `get_spending`
+and `get_spending_trend`, and draws the `spending_by_category`,
+`spending_by_merchant` and `spending_trend` charts. All of them go through
+`spending/chatSpending.ts`, which filters the loaded rows by category and/or
+merchant and then runs the Spending page's own builders (`periods.ts`,
+`monthly.ts`), so chat and page cannot disagree. A category is matched by key
+or name against the built-in list plus `user_categories`
+(`spending/categoryLookup.ts`); a new category needs no code change.
+
 Code: `src/agent/spending/` (logic), `src/agent/handlers/spending*.ts` and
 `widgetTokens.ts` (Lambda entry points), `src/functions/plaid-integration/index.js`
 (Plaid Link for `purpose: 'spending'`). Migration: `007_card_spending.sql`.
@@ -109,6 +118,16 @@ Plaid Link (purpose 'spending')
 | `GET /spending/widget-tokens` | clerkAuthorizer | `{enabled, tokens:[{id,label,createdAt,lastUsedAt}]}` (no hashes); `enabled` is false while `GET /spending/widget` is switched off |
 | `DELETE /spending/widget-tokens/{id}` | clerkAuthorizer | `{revoked:true}`; another user's id → 404 |
 | `GET /spending/widget?tz=` | **`X-Widget-Token`** | `SpendingSummary` without income and card details (`moneyIn` absent, `byCard` empty, `cardLabel` blank); 404 unless `SPENDING_WIDGET_ENABLED=true` |
+| `GET /spending/account-kinds` | clerkAuthorizer | `{kinds:[{kind,label,treatment,keywords}]}` from `account_kinds` |
+| `POST /spending/imports` | clerkAuthorizer | 201 `{id}`: a new statement import (docs/GMAIL.md, "Import batches") |
+| `GET /spending/imports` | clerkAuthorizer | `{imports, coverage}`: every import, and per account the dates covered and the gaps |
+| `GET /spending/imports/{id}` | clerkAuthorizer | files, accounts found, open questions, `preview` / `result` |
+| `POST /spending/imports/{id}/files` | clerkAuthorizer | `{fileName, format:'csv', accounts}` or `{fileName, format:'pdf', dataBase64, password?}` → 201 `{fileId}`; 422 `PDF_PASSWORD` / `PDF_PASSWORD_WRONG` |
+| `DELETE /spending/imports/{id}/files/{fileId}` | clerkAuthorizer | `{removed:true}` while the import is not saved |
+| `PUT /spending/imports/{id}/accounts` | clerkAuthorizer | `{partIds, kind?, bankName?, last4?, currency?, targetAccountId?, skipped?}` → `{saved:true}` |
+| `POST /spending/imports/{id}/preview`, `/apply` | clerkAuthorizer | 202; the worker fills `preview` / `result` |
+| `POST /spending/imports/{id}/undo` | clerkAuthorizer | `{undone:true}`; 409 unless the import is saved |
+| `PUT /spending/accounts/{id}/kind` | clerkAuthorizer | `{kind}` → `{saved:true}`; recounts the account's statement rows |
 | `POST /plaid {action:'create_link_token', purpose:'spending'}` | clerkAuthorizer | `{link_token, expiration}` |
 | `POST /plaid {action:'exchange_token', public_token, purpose:'spending'}` | clerkAuthorizer | `{success, message, item_id, institution}`; runs an initial sync, never fails on it |
 | `POST /plaid {action:'sync_transactions'}` | clerkAuthorizer | `{added, modified, removed}` for the caller's items |
@@ -197,3 +216,31 @@ real database.
   carry no currency.
 - `lastTransactionAt` is the calendar date (`YYYY-MM-DD`) of the newest spend
   row, not a timestamp.
+
+## AI usage limit for statement reading
+
+Reading a PDF statement and suggesting CSV columns call a model. Their cost is
+recorded per user in `ai_usage` (migration 031) and limited separately from the
+Ask AI budget (`src/agent/usage/aiUsage.ts`).
+
+| Setting (backend `.env`, then deploy) | Default | Meaning |
+| --- | --- | --- |
+| `AI_CAP_STATEMENTS_DAILY_USD` | 12 | USD of statement reading per user per UTC day |
+| `AI_CAP_STATEMENTS_MONTHLY_USD` | 15 | USD per user per calendar month (UTC) |
+
+These are environment variables on the `spendingStatements` function. Nothing in
+the app can change them. At the limit a PDF in an import stays queued and is
+read after the reset (`paused_until`); the old single-PDF route and
+`map-columns` answer 429 `USAGE_LIMIT`. Before migration 031 is applied nothing
+is recorded and nothing is refused.
+
+What a user has spent:
+
+```sql
+SELECT user_id, date_trunc('day', created_at) AS day, count(*) AS calls, sum(cost_usd) AS usd
+  FROM ai_usage WHERE feature = 'statements' GROUP BY 1, 2 ORDER BY 2 DESC;
+```
+
+Any other feature that calls a model outside chat should call `checkFeatureCap`
+before and `recordAiUsage` after, with its own feature label; it gets the
+default limits (5 a day, 15 a month) until `AI_CAP_<FEATURE>_*` is set.

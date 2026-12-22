@@ -1314,6 +1314,127 @@ Example:
 
 ---
 
+## `POST /insights/smart` (AI-written insights)
+
+"Worth a look" (Overview, Spending) and "What stands out" (Holdings). Three
+steps, and the model only does the middle one:
+
+1. **Code finds the facts.** The web app sends a fact pack: the rules that
+   fired plus background (largest holdings, sector and currency split, month
+   and category totals, largest merchants, recurring charges).
+2. **A model picks, connects and suggests a next step.** It never writes a
+   number. It writes a mark such as `{v3}` where a value goes.
+3. **Code checks the result.** An insight is dropped when it names a mark that
+   is not in the pack, uses a value of an item it did not list, has a digit of
+   its own (digits inside a name from the pack, such as "3M", are fine), a
+   link or markup, or, on an investments page, words such as buy, sell, trim
+   or rebalance. Nothing is repaired. The web app prints each mark with its
+   own formatters, so "hide amounts" masks AI insights too.
+
+Code: `src/agent/insights/smart.ts` (pack, prompt, checks),
+`src/agent/insights/smartService.ts` (when a model is called, storage, cost),
+`src/agent/handlers/smartInsights.ts`. Table `ai_insight_runs` (migration 032).
+
+Request:
+
+```ts
+{
+  page: string;        // free label, ^[a-z][a-z0-9_-]{0,39}$ ("overview", "holdings", "spending")
+  topic?: 'investments' | 'spending' | 'general';  // 'investments' adds the no-trade-advice rules
+  currency: string;    // main currency, 3 letters
+  savedOnly?: boolean; // true: never call a model, return what is stored and `refreshDue`
+  items: {             // at most 80
+    id: string;        // same rules as an insight id in /insights/preferences
+    kind: string;      // same rules as a rule kind
+    note: string;      // one line of plain words
+    flagged: boolean;  // true: a rule fired. false: background
+    volatile?: boolean; // true: the item exists or changes only because prices moved
+    values: { label: string; type: 'money' | 'percent' | 'count' | 'number' | 'date' | 'text'; value: number | string; currency?: string; volatile?: boolean }[];  // at most 16
+  }[];
+}
+```
+
+Nothing in the endpoint knows a page, a rule kind, a category, a holding or a
+bank. A new rule or a new page sends its items and gets insights back.
+
+Response (always 200 for a valid pack):
+
+```ts
+{
+  status: 'ready' | 'stale' | 'none';
+  reason?: 'off' | 'budget' | 'few_facts' | 'model_failed' | 'not_set_up';
+  generatedAt: string | null;
+  refreshDue?: boolean;  // only with savedOnly: a normal call would write new insights now
+  insights: {
+    itemId: string;      // the item it is mainly about
+    kind: string;        // that item's kind
+    itemIds: string[];   // every item it draws on
+    title: string;       // text with {vN} marks
+    body: string;
+    step: string | null; // suggested next step
+    values: Record<string, { type: string; value: number | string; currency?: string }>;  // what each mark stands for
+  }[];                   // at most 6
+}
+```
+
+- `ready`: written for exactly these facts (now, or stored from before).
+- `stale`: the facts changed, but a new run is not due (see below) or was not
+  possible. The stored insights come back with the values they were written
+  for; the web app shows the time they were written beside the AI mark.
+- `none`: nothing to show; the page uses its rule insights. `not_set_up`
+  means migration 032 is not applied.
+
+The web app shows AI insights first (with a small "AI" mark), then the rule
+insights they do not cover. An AI insight takes the id and kind of the rule
+it is about, so Dismiss and "Don't show this kind again" keep working.
+
+**When a model is called.** The newest run of a user and page is kept for a
+day (`AI_INSIGHTS_MAX_AGE_HOURS`, 24). Before the day is over a new run needs
+all of:
+
+- a real change: the facts that do not move with prices alone are different.
+  The web app marks items and values that only move with market prices or
+  exchange rates as `volatile: true`; `changeHash` leaves those out. So a
+  purchase, an imported or undone statement, or a holding added, removed or
+  resized counts, and a day of price moves does not;
+- the last run is at least `AI_INSIGHTS_MIN_HOURS` (2) old, so several changes
+  close together lead to one run;
+- fewer than `AI_INSIGHTS_MAX_RUNS_PER_DAY` (3) runs for that page today (UTC).
+
+After the day is over any change in the facts, prices included, is enough.
+The same facts are never sent twice, the pack needs at least two items, and
+the user must be inside the AI budget.
+
+**Pages never wait for the model.** The web app first posts the pack with
+`savedOnly: true`. That call never runs a model: it returns the stored
+insights and `refreshDue: true` when a normal call would write new ones. Only
+then does the page post again without the flag, in the background, and swap
+the insights in when the answer arrives.
+
+**Cost and budget:** each run stores its tokens and cost on
+`ai_insight_runs.cost_usd`. `checkUsageCaps` (`src/agent/loop/caps.ts`) adds
+those to the chat spend, so insights and Ask AI share the per-user daily and
+monthly caps and the daily cap for everyone. Over the cap: no new run, the
+page keeps what it has. The chat messages-per-minute guard does not apply.
+The limits are `AI_CAP_CHAT_DAILY_USD`, `AI_CAP_CHAT_MONTHLY_USD` and
+`AI_CAP_ALL_USERS_DAILY_USD` (`docs/AI_MODELS.md`).
+
+**Model:** `INSIGHTS_MODEL_ID` when set, otherwise `CHAT_MODEL_ID`, so it
+follows the chat model.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `AI_INSIGHTS_MODE` | `on` | `off` turns AI insights off; pages keep their rule insights. |
+| `AI_INSIGHTS_MIN_HOURS` | `2` | Shortest time between two runs for one user and page. |
+| `AI_INSIGHTS_MAX_AGE_HOURS` | `24` | How long a run is kept when nothing real changed. |
+| `AI_INSIGHTS_MAX_RUNS_PER_DAY` | `3` | Most runs for one user and page in a UTC day. |
+| `INSIGHTS_MODEL_ID` | empty | Model for insights. Empty: the chat model. |
+
+Each run logs `smart insights run` with the item count, how many insights
+were kept, why others were dropped, tokens and cost.
+
+---
+
 ## `GET /account/export`
 
 Everything the signed-in user owns, as one JSON document. Answered with
@@ -1342,7 +1463,7 @@ type AccountExport = {
   memories: ExportRow[];
   chat: { conversations: ExportRow[]; messages: ExportRow[]; pendingActions: ExportRow[] };
   settings: { insightPreferences: ExportRow[]; recurringCancelPlans: ExportRow[]; statementMappings: ExportRow[]; emailReviewRules: ExportRow[]; emailParseTemplates: ExportRow[] };
-  history: { portfolioSnapshots: ExportRow[]; holdingSnapshots: ExportRow[] };
+  history: { portfolioSnapshots: ExportRow[]; holdingSnapshots: ExportRow[]; aiUsage: ExportRow[]; aiInsightRuns: ExportRow[] };
   imports: { statements: ExportRow[]; positions: ExportRow[]; mutualFundFolios: ExportRow[]; statementJobs: ExportRow[]; emailAlerts: ExportRow[]; captureEvents: ExportRow[] };
   /** Securities the rows above point at through `security_id`. */
   securities: ExportRow[];

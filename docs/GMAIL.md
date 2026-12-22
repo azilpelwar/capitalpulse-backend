@@ -129,6 +129,39 @@ Claude Doc "Gmail as a spending source: Google limits and build plan".
 - **Statement review:** each account in `GET /spending/accounts` has
   `statement`: dates covered, months with no rows, refunds, paired rows, and
   money sent out with no other half (not counted as spending).
+- **Import batches** (`src/agent/spending/imports.ts`, migration 030): the
+  web app sends any number of files to one `statement_imports` row. A CSV is
+  parsed in the browser and arrives as accounts with rows; a PDF is read by
+  the model in an async self-invocation, one file per invocation, so one bad
+  file fails alone. `POST .../preview` runs the real import inside a
+  transaction that is rolled back and stores what it would do; `POST
+  .../apply` commits the same run. Every added row carries
+  `bank_transactions.import_id`, and the links the run changed on other rows
+  are stored in `statement_imports.changes`, so `POST .../undo` deletes the
+  rows, restores those links, removes accounts the import created and
+  reconciles again. At most 60 files per import. Drafts older than 7 days are
+  deleted when the user starts another.
+- **Paused files:** `readPdfFile` takes an optional gate that is asked before
+  a PDF is read. A refused file is not claimed: it stays `queued` with its
+  bytes and `paused_until`. Preview still works; apply answers 409
+  `PAUSED_FILES` until the file is read or removed. `GET
+  /spending/imports/{id}` starts files whose wait is over again. No gate is
+  wired by default.
+- **Account kinds are data** (`account_kinds`, `accountKinds.ts`): each kind
+  has a label, the words that name it on a statement, and a treatment
+  (`bank`, `card`, `credit_line`, `loan`, `investment`, `none`). Only the
+  treatments are code. A new kind is a new row. A kind nobody settled is
+  asked, never guessed; the answer is kept on the account. Statements with
+  treatment `loan`, `investment` or `none` are recognised and add nothing.
+  A line of credit counts interest, fees and direct payments as spending;
+  draws to the user's own accounts and repayments are transfers.
+- **Coverage** (`GET /spending/imports`): per account, the statement periods
+  and the gaps between them, by date, so a cycle that runs from the 20th to
+  the 19th is handled. Printed periods must follow within 3 days; periods
+  taken from the first and last row allow for how quiet the account is.
+- **Locked PDFs:** the password is sent with the upload, used once by the
+  Python `casParser` Lambda (`action: 'unlock'`, pypdfium2) to save an
+  unlocked copy, and never stored or logged.
 - **CSV statements:** known banks are mapped in the browser with fixed rules.
   Other formats: rules guess, the user confirms, and the confirmed mapping is
   saved per format (`/spending/statements/mappings`). Only if the rules fail
@@ -198,7 +231,7 @@ connect. No Google verification, no CASA review, no 7-day token expiry.
    ```
 7. `.env`: `GMAIL_REDIRECT_URI=https://capitalpulse.app/auth/gmail/callback`
    and `GMAIL_OAUTH_ENABLED=true`. Optional `STATEMENT_MODEL_ID` (defaults to
-   the chat Sonnet model).
+   the chat model, `docs/AI_MODELS.md`).
 8. Apply migration 011 (`src/database/migrations/README.md`).
 9. In `serverless.yml`, set `enabled: true` on the `gmailSync` schedule.
 10. Deploy backend, then web. Connect Gmail from Connections.

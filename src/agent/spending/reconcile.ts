@@ -35,6 +35,7 @@
  * linked, and anything less certain becomes a suggestion for the user. Every
  * match can be undone, and an answer teaches later ones (matches.ts).
  */
+import { loadAccountKinds, treatmentOf, type Treatment } from './accountKinds.js';
 import { normalizeMerchantKey } from './categories.js';
 import type { SpendingDb } from './db.js';
 import { applyPayeeRules } from './payees.js';
@@ -63,6 +64,8 @@ export type ReconcileRow = {
   /** For pairing (below). */
   accountId?: string;
   accountType?: string | null;
+  /** How the account counts (accountKinds.ts); absent in rows built without the kinds table. */
+  treatment?: Treatment;
   bankName?: string | null;
   kind?: string | null;
   description?: string;
@@ -103,7 +106,9 @@ function amountsMatch(low: ReconcileRow, high: ReconcileRow): boolean {
   return diff <= limit && merchantScore(low.merchant, high.merchant) > 0;
 }
 
-const isCard = (r: ReconcileRow) => r.accountType === 'credit_card';
+/** A card or a credit line: money owed, paid from a bank account. */
+const isCard = (r: ReconcileRow) =>
+  r.treatment ? r.treatment === 'card' || r.treatment === 'credit_line' : r.accountType === 'credit_card';
 
 export function rowsMatch(low: ReconcileRow, high: ReconcileRow): boolean {
   if (low.direction !== high.direction) return false;
@@ -218,6 +223,7 @@ export const PAIR_DAY_GAP = 1;
 export const PAYMENT_DAY_GAP = 5;
 
 const BANK_TYPES = new Set(['checking', 'savings']);
+const isBank = (r: ReconcileRow) => (r.treatment ? r.treatment === 'bank' : BANK_TYPES.has(r.accountType ?? ''));
 const MOVEMENT_KINDS = new Set(['other', 'transfer']);
 
 const PAYMENT_TEXT = /\b(PAYMENTS?|PYMT|PMT|PAIEMENT|PAD|AUTO-?PAY|BILL PAY|PRE-?AUTH\w*|CREDIT CARD|MASTERCARD|AMEX|VISA)\b/i;
@@ -350,7 +356,10 @@ export function analyzePairs(
 
   const byAmount = new Map<string, ReconcileRow[]>();
   for (const r of live) {
-    if (r.direction !== 'debit' || !BANK_TYPES.has(r.accountType ?? '') || r.amountCents === 0) continue;
+    if (r.direction !== 'debit' || r.amountCents === 0) continue;
+    // Money drawn from a credit line lands in a bank account: the other half of a transfer.
+    const drawn = r.treatment === 'credit_line' && MOVEMENT_KINDS.has(r.kind ?? '');
+    if (!isBank(r) && !drawn) continue;
     if (!MOVEMENT_KINDS.has(r.kind ?? '') && r.kind !== 'purchase') continue;
     const key = `${r.amountCents}|${r.currency}`;
     byAmount.set(key, [...(byAmount.get(key) ?? []), r]);
@@ -377,7 +386,7 @@ export function analyzePairs(
   for (const c of pickPairs(payments.filter((c) => c.rank > WEAK), used)) link(c, 'payment');
 
   const bankCredits = live.filter(
-    (r) => r.direction === 'credit' && BANK_TYPES.has(r.accountType ?? '') && (r.kind === 'income' || MOVEMENT_KINDS.has(r.kind ?? '')),
+    (r) => r.direction === 'credit' && isBank(r) && (r.kind === 'income' || MOVEMENT_KINDS.has(r.kind ?? '')),
   );
   const otherAccount = (d: ReconcileRow, c: ReconcileRow) =>
     d.accountId !== c.accountId && !(d.last4 && c.last4 && d.last4 === c.last4);
@@ -495,10 +504,11 @@ async function clearStaleLinks(db: SpendingDb, userId: string): Promise<void> {
         AND NOT EXISTS (SELECT 1 FROM bank_transactions o WHERE o.user_id = $1 AND o.id = bt.paired_with)`,
     [userId],
   );
+  const kinds = stale.rows.length > 0 ? await loadAccountKinds(db) : [];
   for (const r of stale.rows as Array<Record<string, unknown>>) {
     const kind =
       r.source === 'statement'
-        ? statementSpendKind(String(r.account_type) as StatementAccountType, {
+        ? statementSpendKind(treatmentOf(String(r.account_type), kinds), {
             description: String(r.description),
             amount: Number(r.amount),
             direction: r.transaction_type === 'credit' ? 'credit' : 'debit',
@@ -526,8 +536,10 @@ async function loadRows(db: SpendingDb, userId: string, fromDate: string | null)
         AND ($2::date IS NULL OR bt.transaction_date >= ($2::date - ${Math.max(MAX_DAY_GAP, PAYMENT_DAY_GAP)}))`,
     [userId, fromDate],
   );
+  const kinds = await loadAccountKinds(db);
   return (result.rows as Array<Record<string, unknown>>).map((r) => ({
     id: String(r.id),
+    treatment: treatmentOf(r.account_type == null ? null : String(r.account_type), kinds),
     source: String(r.source) as SpendSource,
     date: String(r.date),
     amountCents: Math.round(Number(r.amount) * 100),

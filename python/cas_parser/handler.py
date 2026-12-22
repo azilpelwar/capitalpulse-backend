@@ -17,6 +17,11 @@ Output:
      "warnings": 0}
     {"ok": false, "error": "wrong_password" | "not_cas" | "parse_failed" | "bad_input"}
 
+A second action unlocks a password-protected PDF for the statement import:
+    {"action": "unlock", "pdf": "<base64>", "password": "..."}
+    -> {"ok": true, "pdf": "<base64, no password>"}
+    -> {"ok": false, "error": "wrong_password" | "parse_failed" | "bad_input"}
+
 Never logs the PDF, the passwords, the PAN or any holding.
 """
 
@@ -217,11 +222,51 @@ def parse(pdf: bytes, passwords: List[str], pan: str, reader=None) -> Dict[str, 
     return {"ok": False, "error": "wrong_password"}
 
 
+# A base64 answer must fit Lambda's 6 MB response.
+MAX_UNLOCK_BYTES = 4_200_000
+
+
+def unlock(pdf: bytes, password: str) -> Dict[str, Any]:
+    """Open a password-protected PDF and return the same PDF without the lock.
+
+    Used for bank statements (the statement import), which are then read like
+    any other PDF. pypdfium2 is already here as a casparser dependency.
+    """
+    import io
+
+    import pypdfium2 as pdfium
+    import pypdfium2.raw as pdfium_c
+
+    try:
+        document = pdfium.PdfDocument(pdf, password=password)
+    except pdfium.PdfiumError as error:
+        wrong = "password" in str(error).lower()
+        return {"ok": False, "error": "wrong_password" if wrong else "parse_failed"}
+    try:
+        out = io.BytesIO()
+        document.save(out, flags=pdfium_c.FPDF_REMOVE_SECURITY)
+    finally:
+        document.close()
+    data = out.getvalue()
+    if not data.startswith(b"%PDF-") or len(data) > MAX_UNLOCK_BYTES:
+        return {"ok": False, "error": "parse_failed"}
+    return {"ok": True, "pdf": base64.b64encode(data).decode("ascii")}
+
+
 def handler(event, context):  # noqa: ARG001 - Lambda signature
     try:
         pdf = base64.b64decode(event.get("pdf") or "", validate=True)
     except Exception:  # noqa: BLE001
         return {"ok": False, "error": "bad_input"}
+    if event.get("action") == "unlock":
+        password = event.get("password")
+        if not pdf or len(pdf) > MAX_UNLOCK_BYTES or not pdf.startswith(b"%PDF-") or not isinstance(password, str) or not password:
+            return {"ok": False, "error": "bad_input"}
+        try:
+            return unlock(pdf, password[:200])
+        except Exception as error:  # noqa: BLE001 - never leak details
+            logger.error("pdf unlock crashed: %s", type(error).__name__)
+            return {"ok": False, "error": "parse_failed"}
     pan = _clean_pan(event.get("pan"))
     passwords = [p for p in (event.get("passwords") or []) if isinstance(p, str) and p]
     if not pdf or len(pdf) > MAX_PDF_BYTES or not pdf.startswith(b"%PDF-") or not pan or not passwords:

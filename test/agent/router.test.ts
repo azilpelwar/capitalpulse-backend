@@ -6,7 +6,7 @@ describe('model router', () => {
   it('stays on the configured model when the router is off', () => {
     expect(
       selectChatModel({ enabled: false, message: 'Why AAPL and MSFT?', previousEscalated: true }),
-    ).toBe('us.anthropic.claude-sonnet-4-6');
+    ).toBe('us.anthropic.claude-sonnet-5-6');
   });
 
   it('uses Haiku for a plain question', () => {
