@@ -127,6 +127,16 @@ function transformHoldingToAPI(holding) {
         dayChange: holding.day_change ? parseFloat(holding.day_change) : null,
         dayChangePercent: holding.day_change_percent ? parseFloat(holding.day_change_percent) : null
     };
+
+    // Sector and asset type are on rows that were read with their security
+    // (the GET queries); the row a write returns does not carry them.
+    // null = unknown (the web words that as "Unclassified").
+    if (holding.sector !== undefined) {
+        result.sector = holding.sector || null;
+    }
+    if (holding.asset_type !== undefined) {
+        result.assetType = holding.asset_type || null;
+    }
     
     // Add Plaid account information if available
     if (holding.broker_source === 'plaid') {
@@ -552,3 +562,6 @@ exports.handler = async (event) => {
         });
     }
 };
+
+// Exposed for unit tests only.
+exports._internals = { transformHoldingToAPI };

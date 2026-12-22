@@ -7,6 +7,7 @@ import { DisplayCurrencySchema } from '../contract.js';
 import { TOOL_LABELS } from './labels.js';
 import type { ToolContext, ToolDefinition } from './registry.js';
 import { toolResult } from './result.js';
+import { holdingSectorSql, unclassifiedSector } from './shared/classification.js';
 import { resolveDisplayCurrency } from './shared/currency.js';
 import { convertAmountSql } from './shared/fx.js';
 import { todayUtc } from './shared/dates.js';
@@ -85,7 +86,7 @@ async function handleGetPortfolioSummary(
                THEN ${dayChangeConverted}
                ELSE NULL END AS day_change_converted,
           COALESCE(pa.account_type, 'Manual') AS account_type,
-          effective_sector(h.security_id) AS sector,
+          ${holdingSectorSql('h')} AS sector,
           sp.price_date AS as_of,
           (h.current_price IS NULL) AS missing_price
          FROM holdings h
@@ -175,7 +176,7 @@ async function handleGetPortfolioSummary(
     if (asOf == null) {
       asOf = fxAnchor;
     }
-    if (bySector.has('Unclassified')) {
+    if (bySector.has(unclassifiedSector())) {
       footnotes.push(FOOTNOTE_SECTOR_UNCLASSIFIED);
     }
 

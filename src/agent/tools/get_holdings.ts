@@ -6,6 +6,7 @@ import { DisplayCurrencySchema } from '../contract.js';
 import { TOOL_LABELS } from './labels.js';
 import type { ToolContext, ToolDefinition } from './registry.js';
 import { toolResult } from './result.js';
+import { holdingSectorSql } from './shared/classification.js';
 import { resolveDisplayCurrency } from './shared/currency.js';
 import { convertAmountSql } from './shared/fx.js';
 import { todayUtc } from './shared/dates.js';
@@ -116,7 +117,7 @@ async function handleGetHoldings(
     }
     if (input.sector !== undefined) {
       params.push(input.sector);
-      filters.push(`effective_sector(h.security_id) = $${params.length}`);
+      filters.push(`${holdingSectorSql('h')} = $${params.length}`);
     }
     if (input.accountId !== undefined) {
       params.push(String(input.accountId));
@@ -182,7 +183,7 @@ async function handleGetHoldings(
            CASE WHEN sp.close IS NOT NULL AND sp.prev_close IS NOT NULL
                 THEN ${dayChangeConverted}
                 ELSE NULL END AS day_change_converted,
-           effective_sector(h.security_id) AS sector,
+           ${holdingSectorSql('h')} AS sector,
            sp.price_date AS as_of,
            (h.average_price IS NULL OR h.average_price = h.current_price) AS cost_unavailable,
            (h.current_price IS NULL) AS missing_price

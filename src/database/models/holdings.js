@@ -3,6 +3,10 @@
  */
 
 const db = require('../connection');
+const {
+    holdingSectorOrNullSql,
+    holdingAssetTypeSql,
+} = require('../../shared/holding-classification');
 
 // ============================================================================
 // HOLDINGS CRUD OPERATIONS
@@ -89,9 +93,13 @@ async function getHoldingById(userId, holdingId) {
  */
 async function getHoldingBySymbol(userId, symbol) {
     const query = `
-        SELECT * FROM holdings 
-        WHERE user_id = $1 AND symbol = $2
-        ORDER BY created_at DESC
+        SELECT h.*,
+            ${holdingSectorOrNullSql('h')} AS sector,
+            ${holdingAssetTypeSql('h', 'sec')} AS asset_type
+        FROM holdings h
+        LEFT JOIN securities sec ON sec.id = h.security_id
+        WHERE h.user_id = $1 AND h.symbol = $2
+        ORDER BY h.created_at DESC
         LIMIT 1
     `;
     return await db.queryOne(query, [userId, symbol.toUpperCase()]);
@@ -117,6 +125,10 @@ async function getUserHoldings(userId) {
             pa.account_name,
             pi.institution_name,
             COALESCE(sec.logo_url, amc.logo_url) AS logo_url,
+            -- Sector and asset type, classified exactly as the chat tools do
+            -- (src/shared/holding-classification.js). NULL = unknown.
+            ${holdingSectorOrNullSql('h')} AS sector,
+            ${holdingAssetTypeSql('h', 'sec')} AS asset_type,
             -- Statements name Indian shares by their depository description
             -- ("AFTER SUB DIVISION ..."); the securities row carries the
             -- exchange's name once the sync or classify has set it.
