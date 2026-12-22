@@ -10,6 +10,7 @@ const usersModel = require('../../database/models/users');
 const portfoliosModel = require('../../database/models/portfolios');
 const holdingsModel = require('../../database/models/holdings');
 const { STANDARD_SECTORS } = require('../../shared/holding-classification');
+const { quoteLinksOf } = require('../../shared/quote-links');
 const { formatCurrency } = require('../../shared/constants/currencies');
 const {
     ACCOUNT_TYPE_MANUAL,
@@ -178,7 +179,9 @@ function transformHoldingToAPI(holding) {
         // when the holding has no price history (see priceKeyOf).
         priceKey: priceKeyOf(holding),
         // The same value for the same security in every account.
-        securityKey: securityKey(holding)
+        securityKey: securityKey(holding),
+        // Its page on public quote sites, main one first; [] when none is sure.
+        quoteLinks: quoteLinksOf(holding)
     };
 
     // Kind of account, lower snake case; null = not known. Rows a write
