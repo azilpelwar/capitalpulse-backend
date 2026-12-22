@@ -10,6 +10,9 @@
  *   GET    /gmail/review                  -> {items:[...], groups:[...]}  (emails no parser matched;
  *                                            groups = one row per sender + subject pattern)
  *   POST   /gmail/review/{id}/dismiss     -> {dismissed:true}
+ *   GET    /gmail/review/{id}/preview     -> {subject, text, candidates}  (fetched from Gmail, not stored)
+ *   POST   /gmail/review/{id}/map  {amount, date, card, merchant, direction, accountType, kind}
+ *          -> {parsed, remaining}  saves the mapping for this sender + subject pattern and re-reads the group
  *   POST   /gmail/review/groups/ignore  {sender, subjectKey, remember} -> {updated}
  *          remember=true saves an "ignore emails like this" rule for future mail
  *   DELETE /gmail/connection?deleteData=true|false -> {disconnected:true}
@@ -39,8 +42,25 @@ import {
   createOAuthState,
   loadClientConfig,
 } from '../spending/gmail/oauth.js';
+import { applyTemplate, extractCandidates, pickFor, TEMPLATE_KINDS, type ParseTemplate } from '../spending/gmail/generic.js';
+import { extractEmail } from '../spending/gmail/mime.js';
 import { subjectKey, suggestReviewAction } from '../spending/gmail/parsers.js';
-import { loadConnection, reviewRuleKey, syncConnection, type GmailSyncDeps } from '../spending/gmail/sync.js';
+import {
+  accessTokenFor,
+  loadConnection,
+  loadDrift,
+  loadParseTemplates,
+  loadReviewRules,
+  reparseReview,
+  reviewRuleKey,
+  syncConnection,
+  type GmailConnectionRow,
+  type GmailSyncDeps,
+} from '../spending/gmail/sync.js';
+import { loadCategoryContext } from '../spending/db.js';
+import { reconcileUser } from '../spending/reconcile.js';
+import type { GmailApi } from '../spending/gmail/api.js';
+import { isInvalidGrant } from '../spending/gmail/api.js';
 import { decryptToken, encryptToken } from '../tokenCrypto.js';
 import { getAuthorizerUserId } from './auth.js';
 
@@ -62,6 +82,8 @@ export type GmailStatus = {
   catalog: { id: BankId; name: string; country: string; parser: boolean }[];
   /** Set when Gmail was connected once and then disconnected (migration 017). */
   disconnected: { email: string; at: string } | null;
+  /** Senders whose emails stopped being read lately (likely a new layout). */
+  drift: { bankId: string | null; bankName: string | null; sender: string; unmatchedRecent: number; lastParsedAt: string | null }[];
 };
 
 /** Best effort: the table may not exist until migration 017 is applied. */
@@ -110,6 +132,21 @@ const ConnectSchema = z
   })
   .strict();
 
+const CandidateId = z.string().regex(/^(amount|date|card|merchant)-\d{1,3}$/);
+const MapSchema = z
+  .object({
+    amount: CandidateId,
+    date: CandidateId.nullable(),
+    card: CandidateId.nullable(),
+    merchant: CandidateId.nullable(),
+    direction: z.enum(['debit', 'credit']),
+    accountType: z.enum(['credit_card', 'checking', 'savings']),
+    kind: z.enum(['purchase', 'refund', 'payment', 'transfer', 'income', 'other']),
+  })
+  .strict();
+
+const PREVIEW_MAX_CHARS = 8000;
+
 const IgnoreGroupSchema = z
   .object({
     sender: z.string().min(3).max(254),
@@ -125,6 +162,8 @@ export type ReviewGroup = {
   bankName: string | null;
   /** Newest subject in the group, as received. */
   sample: string;
+  /** Gmail id of the newest email, for an "Open in Gmail" link. */
+  latestId: string | null;
   count: number;
   latestAt: string | null;
   suggestion: 'ignore' | 'check';
@@ -132,7 +171,7 @@ export type ReviewGroup = {
 
 /** Pure: group review-list rows by sender + subject pattern, biggest first. */
 export function groupReview(
-  rows: ReadonlyArray<{ sender: string; subject: string; bankId: string | null; receivedAt: string | null }>,
+  rows: ReadonlyArray<{ id?: string; sender: string; subject: string; bankId: string | null; receivedAt: string | null }>,
   bankName: (id: string) => string | null,
 ): ReviewGroup[] {
   const groups = new Map<string, ReviewGroup>();
@@ -144,6 +183,7 @@ export function groupReview(
       if (r.receivedAt && (!g.latestAt || r.receivedAt > g.latestAt)) {
         g.latestAt = r.receivedAt;
         g.sample = r.subject;
+        g.latestId = r.id ?? g.latestId;
       }
       continue;
     }
@@ -153,6 +193,7 @@ export function groupReview(
       bankId: r.bankId,
       bankName: r.bankId ? bankName(r.bankId) : null,
       sample: r.subject,
+      latestId: r.id ?? null,
       count: 1,
       latestAt: r.receivedAt,
       suggestion: suggestReviewAction(r.subject),
@@ -237,6 +278,15 @@ export async function loadGmailStatus(db: SpendingDb, userId: string): Promise<G
       ignored: (byStatus.get('ignored') ?? 0) + (byStatus.get('dismissed') ?? 0),
     },
     catalog: catalog.list.map((b) => ({ id: b.id, name: b.name, country: b.country, parser: b.parser })),
+    drift: connected
+      ? (await loadDrift(db, userId)).map((d) => ({
+          bankId: d.bankId,
+          bankName: d.bankId ? (catalog.get(d.bankId)?.name ?? null) : null,
+          sender: d.sender,
+          unmatchedRecent: d.unmatchedRecent,
+          lastParsedAt: d.lastParsedAt,
+        }))
+      : [],
   };
 }
 
@@ -249,6 +299,17 @@ export type GmailHandlerDeps = {
   /** Gmail banks; loaded from the institutions table when not given. */
   banks?: BankCatalog;
 };
+
+async function gmailApiFor(
+  db: SpendingDb,
+  conn: GmailConnectionRow,
+  deps: GmailHandlerDeps,
+  fetchFn: FetchLike,
+  loadClient: (key: string) => Promise<OAuthClientConfig>,
+): Promise<GmailApi> {
+  if (deps.sync?.api) return deps.sync.api;
+  return createGmailApi(fetchFn, await accessTokenFor(db, conn, { fetch: fetchFn, loadClient, ...deps.sync }));
+}
 
 function route(event: APIGatewayProxyEvent): string {
   return `${event.httpMethod} ${event.resource ?? event.path ?? ''}`;
@@ -417,6 +478,140 @@ export async function handleGmail(
           items: items.slice(0, 100),
           groups: groupReview(items, (id) => catalog.get(id)?.name ?? null),
         });
+      }
+
+      case 'GET /gmail/review/{id}/preview':
+      case 'POST /gmail/review/{id}/map': {
+        const id = event.pathParameters?.id ?? '';
+        if (!/^[A-Za-z0-9]{6,64}$/.test(id)) {
+          return json(CORS, 400, errorBody(event, 'INVALID_INPUT', 'Invalid message id'));
+        }
+        const mapBody = event.httpMethod === 'POST' ? MapSchema.safeParse(parseJsonBody(event)) : null;
+        if (mapBody && !mapBody.success) {
+          return json(CORS, 400, errorBody(event, 'INVALID_INPUT', 'Expected {amount, date, card, merchant, direction, accountType, kind}'));
+        }
+        if (mapBody?.success && !TEMPLATE_KINDS[mapBody.data.direction].includes(mapBody.data.kind)) {
+          return json(CORS, 400, errorBody(event, 'INVALID_INPUT', 'That kind does not fit the direction'));
+        }
+        const row = await db.query(
+          `SELECT message_id, bank_id, sender, subject FROM gmail_messages
+            WHERE user_id = $1 AND message_id = $2 AND status = 'unmatched'`,
+          [userId, id],
+        );
+        const msg = row.rows[0] as { bank_id: string | null; sender: string; subject: string } | undefined;
+        if (!msg) return json(CORS, 404, errorBody(event, 'NOT_FOUND', 'Email not found in review'));
+        const conn = await loadConnection(db, userId);
+        if (!conn) return json(CORS, 404, errorBody(event, 'GMAIL_NOT_CONNECTED', 'Gmail is not connected'));
+        let api: GmailApi;
+        try {
+          api = await gmailApiFor(db, conn, deps, fetchFn, loadClient);
+        } catch (error) {
+          if (isInvalidGrant(error)) {
+            return json(CORS, 409, errorBody(event, 'GMAIL_RECONNECT', 'Gmail access has expired. Reconnect Gmail.'));
+          }
+          throw error;
+        }
+        const catalog = deps.banks ?? (await loadBankCatalog(db));
+        const currency = (msg.bank_id ? catalog.get(String(msg.bank_id))?.currency : null) ?? 'CAD';
+        let email;
+        try {
+          email = extractEmail(await api.getMessage(id));
+        } catch (error) {
+          if (error instanceof GoogleApiError && error.status === 404) {
+            return json(CORS, 404, errorBody(event, 'NOT_FOUND', 'This email is no longer in Gmail'));
+          }
+          throw error;
+        }
+        const candidates = extractCandidates(email.text, currency);
+
+        if (!mapBody) {
+          // Shown to the signed-in user only; never stored or logged.
+          return json(CORS, 200, {
+            id,
+            subject: email.subject,
+            sender: String(msg.sender),
+            receivedAt: email.receivedAt == null ? null : new Date(email.receivedAt).toISOString(),
+            text: email.text.slice(0, PREVIEW_MAX_CHARS),
+            candidates,
+          });
+        }
+
+        const body = mapBody.data!;
+        const all = [...candidates.amounts, ...candidates.dates, ...candidates.cards, ...candidates.merchants];
+        const byId = (cid: string | null) => (cid ? (all.find((c) => c.id === cid) ?? null) : null);
+        const amount = byId(body.amount);
+        if (!amount || amount.kind !== 'amount') {
+          return json(CORS, 400, errorBody(event, 'INVALID_INPUT', 'Pick the amount'));
+        }
+        const pickOf = (cid: string | null, kind: string) => {
+          const c = byId(cid);
+          return c && c.kind === kind ? pickFor(c) : null;
+        };
+        const template: ParseTemplate = {
+          amount: pickFor(amount),
+          date: pickOf(body.date, 'date'),
+          card: pickOf(body.card, 'card'),
+          merchant: pickOf(body.merchant, 'merchant'),
+          direction: body.direction,
+          accountType: body.accountType,
+          kind: body.kind,
+        };
+        if (!applyTemplate(template, { subject: email.subject, text: email.text, receivedAt: email.receivedAt }, currency)) {
+          return json(CORS, 400, errorBody(event, 'INVALID_INPUT', "That mapping doesn't read this email"));
+        }
+        const sender = String(msg.sender).toLowerCase();
+        const key = subjectKey(String(msg.subject ?? ''));
+        await db.query(
+          `INSERT INTO gmail_parse_templates (user_id, sender, subject_key, template)
+           VALUES ($1, $2, $3, $4::jsonb)
+           ON CONFLICT (user_id, sender, subject_key)
+             DO UPDATE SET template = EXCLUDED.template, updated_at = now()`,
+          [userId, sender, key, JSON.stringify(template)],
+        );
+
+        // Re-read this group now (bodies aren't stored, so each is fetched again).
+        const group = await db.query(
+          `SELECT message_id, subject FROM gmail_messages
+            WHERE user_id = $1 AND status = 'unmatched' AND sender = $2
+            ORDER BY received_at DESC NULLS LAST LIMIT 5000`,
+          [userId, msg.sender],
+        );
+        const ids = (group.rows as Array<{ message_id: string; subject: string }>)
+          .filter((r) => subjectKey(String(r.subject ?? '')) === key)
+          .map((r) => String(r.message_id));
+        const now = deps.sync?.now ?? Date.now;
+        await reparseReview(
+          db,
+          api,
+          conn,
+          await loadCategoryContext(db, userId),
+          catalog,
+          await loadReviewRules(db, userId),
+          {
+            now,
+            sleep: deps.sync?.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))),
+            pace: deps.sync?.minMsPerMessage ?? 300,
+            deadline: now() + 18_000,
+          },
+          await loadParseTemplates(db, userId),
+          ids,
+        );
+        await reconcileUser(db, userId, new Date(now() - 735 * 86_400_000).toISOString().slice(0, 10));
+        const left = await db.query(
+          `SELECT COUNT(*)::int AS n FROM gmail_messages
+            WHERE user_id = $1 AND status = 'unmatched' AND message_id = ANY($2::text[])`,
+          [userId, ids],
+        );
+        const remaining = Number((left.rows[0] as { n: number } | undefined)?.n ?? 0);
+        if (remaining > 0) {
+          // Whatever this request had no time for is re-read on the next sync.
+          await db.query(
+            `UPDATE gmail_messages SET parse_revision = 0, updated_at = now()
+              WHERE user_id = $1 AND status = 'unmatched' AND message_id = ANY($2::text[])`,
+            [userId, ids],
+          );
+        }
+        return json(CORS, 200, { parsed: ids.length - remaining, remaining });
       }
 
       case 'POST /gmail/review/groups/ignore': {

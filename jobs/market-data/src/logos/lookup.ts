@@ -1,13 +1,31 @@
 import type { Market } from '../types.js';
 
 /** One Logo.dev lookup: exactly one identifier per request. */
-export type LogoLookup = { param: 'ticker' | 'isin' | 'domain'; value: string };
+export type LogoLookup = { param: 'ticker' | 'isin' | 'domain' | 'name'; value: string };
 
 export interface LogoSecurity {
   market: Market;
   symbol: string;
   exchange: string | null;
   isin: string | null;
+  /** Company name; Indian stocks fall back to a name lookup (Logo.dev's ticker coverage there is thin). */
+  name?: string | null;
+}
+
+// Depository descriptions, not company names ("AFTER SUB DIVISION", "EQ SHARES RS 2/-").
+const NOT_A_COMPANY = /\b(sub[- ]?division|equity|shares?|rs\.?|paid ?up|bonus|split|demerger|#)/i;
+
+/** "FEDERAL BANK LTD." -> "FEDERAL BANK"; null when it doesn't look like a company name. */
+export function lookupName(raw: string | null | undefined): string | null {
+  const name = (raw ?? '').trim();
+  if (!name || NOT_A_COMPANY.test(name) || !/^[A-Za-z][A-Za-z0-9&.,'() -]{1,80}$/.test(name)) {
+    return null;
+  }
+  const cleaned = name
+    .replace(/\b(limited|ltd\.?|ltd)\s*$/i, '')
+    .replace(/[\s.,-]+$/, '')
+    .trim();
+  return cleaned.length >= 3 ? cleaned : null;
 }
 
 // Suffixes Plaid sync keeps on CA symbols (Cboe Canada CDRs, CSE). Logo.dev
@@ -52,6 +70,12 @@ export function logoLookups(security: LogoSecurity): LogoLookup[] {
         out.push({ param: 'isin', value: isin });
       }
       out.push({ param: 'ticker', value: exchange === 'BSE' ? `${symbol}.BO` : `${symbol}.NS` });
+      {
+        const name = lookupName(security.name);
+        if (name) {
+          out.push({ param: 'name', value: name });
+        }
+      }
       break;
     default: {
       const never: never = security.market;

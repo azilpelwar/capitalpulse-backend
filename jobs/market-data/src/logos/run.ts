@@ -61,7 +61,7 @@ interface LogoTarget {
   lookups: LogoLookup[];
   logo_url: string | null;
   logo_etag: string | null;
-  table: 'securities' | 'institutions';
+  table: 'securities' | 'institutions' | 'mf_amcs';
   id: number | string;
 }
 
@@ -71,6 +71,7 @@ interface CandidateRow {
   symbol: string;
   exchange: string | null;
   isin: string | null;
+  name: string | null;
   logo_url: string | null;
   logo_etag: string | null;
 }
@@ -114,7 +115,7 @@ export async function logoCallsThisMonth(pool: Queryable, runDate: string): Prom
 
 export async function selectLogoCandidates(pool: Queryable, limit: number): Promise<CandidateRow[]> {
   const result = await pool.query<CandidateRow>(
-    `SELECT s.id, s.market, s.symbol, s.exchange, s.isin, s.logo_url, s.logo_etag
+    `SELECT s.id, s.market, s.symbol, s.exchange, s.isin, s.name, s.logo_url, s.logo_etag
      FROM securities s
      WHERE s.is_active
        AND COALESCE(s.logo_source, '') <> 'manual'
@@ -156,7 +157,60 @@ export async function selectInstitutionCandidates(pool: Queryable, limit: number
   return result.rows;
 }
 
-/** `ref` is a security id (42) or an institution ref (inst-rbc). */
+interface AmcRow {
+  id: string;
+  name: string;
+  domain: string | null;
+  logo_url: string | null;
+  logo_etag: string | null;
+}
+
+/**
+ * Indian mutual fund houses (migration 018). A fund has no ticker, so it shows
+ * its AMC's logo. The AMFI NAV job adds every house it sees, so any new AMC is
+ * picked up here: by domain when one is known, else by its AMFI name.
+ */
+export async function selectAmcCandidates(pool: Queryable, limit: number): Promise<AmcRow[]> {
+  const result = await pool.query<AmcRow>(
+    `SELECT a.id, a.name, a.domain, a.logo_url, a.logo_etag
+     FROM mf_amcs a
+     WHERE COALESCE(a.logo_source, '') <> 'manual'
+       AND (
+         a.logo_checked_at IS NULL
+         OR (a.logo_url IS NULL AND a.logo_checked_at < now() - make_interval(days => $2))
+         OR (a.logo_url IS NOT NULL AND a.logo_checked_at < now() - make_interval(days => $3))
+       )
+     ORDER BY
+       EXISTS (
+         SELECT 1
+         FROM holdings h
+         LEFT JOIN mf_schemes ms ON ms.isin = h.isin
+         WHERE h.product = 'MF' AND h.shares > 0
+           AND (lower(ms.amc) = lower(a.name)
+                OR (a.name_pattern IS NOT NULL AND h.company_name ~* a.name_pattern))
+       ) DESC,
+       a.logo_checked_at ASC NULLS FIRST, a.sort_order, a.id
+     LIMIT $1`,
+    [limit, RETRY_NOT_FOUND_DAYS, REFRESH_FOUND_DAYS],
+  );
+  return result.rows;
+}
+
+/** Domain first when known (exact brand), then the fund house's name. */
+export function amcLookups(amc: { name: string; domain: string | null }): LogoLookup[] {
+  const out: LogoLookup[] = [];
+  const domain = amc.domain?.trim().toLowerCase();
+  if (domain) {
+    out.push({ param: 'domain', value: domain });
+  }
+  const name = amc.name.trim();
+  if (name) {
+    out.push({ param: 'name', value: name });
+  }
+  return out;
+}
+
+/** `ref` is a security id (42), an institution ref (inst-rbc) or an AMC ref (amc-hdfc). */
 export function logoKey(ref: number | string, body: Buffer, contentType: string): string {
   const hash = createHash('sha256').update(body).digest('hex').slice(0, 12);
   return `logos/${ref}-${hash}.${EXT_BY_TYPE[contentType] ?? 'png'}`;
@@ -233,8 +287,10 @@ export async function runSecurityLogos(
     // Institutions first: a few dozen rows, shared by every user, checked once
     // and then every REFRESH_FOUND_DAYS. Securities take the rest of the run.
     const institutions = remaining > 0 ? await selectInstitutionCandidates(pool, limit) : [];
-    const securities =
-      remaining > 0 && institutions.length < limit ? await selectLogoCandidates(pool, limit - institutions.length) : [];
+    const amcs =
+      remaining > 0 && institutions.length < limit ? await selectAmcCandidates(pool, limit - institutions.length) : [];
+    const used = institutions.length + amcs.length;
+    const securities = remaining > 0 && used < limit ? await selectLogoCandidates(pool, limit - used) : [];
     const candidates: LogoTarget[] = [
       ...institutions.map((i) => ({
         ref: `inst-${i.id}`,
@@ -243,6 +299,14 @@ export async function runSecurityLogos(
         logo_etag: i.logo_etag,
         table: 'institutions' as const,
         id: i.id,
+      })),
+      ...amcs.map((a) => ({
+        ref: `amc-${a.id}`,
+        lookups: amcLookups(a),
+        logo_url: a.logo_url,
+        logo_etag: a.logo_etag,
+        table: 'mf_amcs' as const,
+        id: a.id,
       })),
       ...securities.map((s) => ({
         ref: String(s.id),

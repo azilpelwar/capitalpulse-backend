@@ -5,7 +5,8 @@
  *   GET    /cas/status                       -> setup, accounts, recent imports
  *   PUT    /cas/identity {pan, dob?, holds?}  -> {saved, panChanged}
  *   DELETE /cas/identity                     -> {deleted}  (all CAS data and holdings)
- *   POST   /cas/cams-password                -> {password} shown once, for the CAMS form
+ *   POST   /cas/cams-password                -> {password} generated, shown once, for the CAMS form
+ *   POST   /cas/cams-password {password}     -> {saved} the user's own CAMS / KFintech password
  *   PUT    /cas/accounts/{id} {coveredBy}    -> {account}  'cas' imports it, 'kite' leaves it to Kite
  *   POST   /cas/upload {fileName, dataBase64, password?} -> 202 {importId}
  *   POST   /cas/sync                         -> 202 {started}  read new CAS emails now
@@ -26,6 +27,7 @@ import {
   deleteCasData,
   generateCamsPassword,
   isHolds,
+  isValidCamsPassword,
   loadIdentity,
   normalizeDob,
   normalizePan,
@@ -273,6 +275,24 @@ export async function handleCas(event: APIGatewayProxyEvent, deps: CasDeps = {})
     if (route === 'POST /cas/cams-password') {
       if (!(await loadIdentity(db, userId))) {
         return json(CORS, 400, errorBody(event, 'IDENTITY_REQUIRED', 'Save your PAN first'));
+      }
+      const body = parseJsonBody(event);
+      if (body && body.password !== undefined) {
+        // The password the user typed on the CAMS / KFintech form themselves.
+        const own = typeof body.password === 'string' ? body.password.trim() : '';
+        if (!isValidCamsPassword(own)) {
+          return json(
+            CORS,
+            400,
+            errorBody(
+              event,
+              'INVALID_PASSWORD',
+              'CAMS passwords are 8-15 letters and digits, start with a letter, and have a capital, a digit and one of @ # $ * _',
+            ),
+          );
+        }
+        await setCamsPassword(db, userId, own);
+        return json(CORS, 200, { saved: true });
       }
       const password = generateCamsPassword();
       await setCamsPassword(db, userId, password);

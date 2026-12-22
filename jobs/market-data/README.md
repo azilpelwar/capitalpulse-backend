@@ -80,6 +80,10 @@ node dist/index.js logos [--dry-run] [--limit N]
 
 `logos` gives each active security a company logo. It asks Logo.dev's REST API (`GET /v2/brands/logo`) by ticker with the exchange suffix (`ZMMK.TO`, `INFY.NS`, `AAPL.NE` then `AAPL`), or by ISIN first for Indian securities. It downloads the signed URL as a 128px PNG, writes it to `s3://$LOGO_BUCKET/logos/<security id>-<hash>.png`, and sets `securities.logo_url`. Securities in someone's holdings go first. A miss is retried after 60 days, a found logo is re-checked after 180 days (download skipped when the etag is unchanged), and rows with `logo_source = 'manual'` are never touched. Every lookup, 404s included, costs a Logo.dev credit, so lookups are counted in `job_runs.stats.apiCalls` and capped per calendar month. Out of credits or rate limited ends the run as `partial`; a rejected key fails it. `--dry-run` only logs what it would look up.
 
+Indian stocks also fall back to a Logo.dev `name` lookup with the company name (skipped when the name is a depository description such as "AFTER SUB DIVISION"). Mutual funds have no ticker: they show their fund house's logo from `mf_amcs` (migration 018). The backend's daily AMFI NAV job records each held scheme's fund house (`mf_schemes`) and adds any house it hasn't seen to `mf_amcs`, so new AMCs need no change. The job looks each house up by `domain` when one is known (seeded for the largest), else by its AMFI name.
+
+Indian company names: `sync` stores the exchange's instrument name (`FinInstrmNm` in the NSE/BSE bhavcopy) for every Indian security it prices, so any traded stock, new listings included, gets a proper name (`securities.name_source = 'bhavcopy'`). `classify` replaces it with NSE's mixed-case company-list name where it has one (`'nse_list'`). `'manual'` names are never touched. The API shows this name for Indian shares in place of a statement's depository description.
+
 To set a logo by hand: `UPDATE securities SET logo_url = 'https://…', logo_source = 'manual' WHERE …`.
 
 Exit codes:
