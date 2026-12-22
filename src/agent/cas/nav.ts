@@ -3,7 +3,8 @@
  * (https://www.amfiindia.com/spages/NAVAll.txt, published every business day).
  *
  * Updates 'cas' MF holdings and mf_folios by ISIN. Statements set units; this
- * job only moves the price between statements.
+ * job only moves the price between statements. Each run also records the day's
+ * NAV of every held fund in mf_nav_history (the fund price lines).
  */
 import type { SpendingDb } from '../spending/db.js';
 
@@ -158,5 +159,19 @@ export async function applyNavs(db: SpendingDb, navs: Map<string, NavEntry>): Pr
       RETURNING 1`,
     [isins, values, names],
   );
+  // One row per fund per NAV date, so a 30-day line can be drawn (mf_nav_history).
+  // A rerun on the same day, or a corrected NAV, replaces that day's row.
+  // Prices above are already applied: a failure here costs a point on the line, not the price.
+  try {
+    await db.query(
+      `INSERT INTO mf_nav_history (isin, nav_date, nav)
+       SELECT n.isin, n.d::date, n.nav
+         FROM unnest($1::text[], $2::numeric[], $3::text[]) AS n(isin, nav, d)
+       ON CONFLICT (isin, nav_date) DO UPDATE SET nav = EXCLUDED.nav, fetched_at = now()`,
+      [isins, values, dates],
+    );
+  } catch (err) {
+    console.error('mf nav history not recorded', { name: err instanceof Error ? err.name : 'unknown' });
+  }
   return { holdings: holdings.rows.length, folios: folios.rows.length };
 }

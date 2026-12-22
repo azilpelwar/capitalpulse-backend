@@ -42,6 +42,7 @@ const shouldRun = process.env.CI === 'true' || process.env.RUN_DB_SMOKE === '1';
         await db.query(`DELETE FROM users WHERE user_id = ANY($1::text[])`, [[userId, otherId]]);
         await db.query(`DELETE FROM securities WHERE symbol IN ('RVWPRICED', 'RVWNOPX')`);
         await db.query(`DELETE FROM mf_schemes WHERE isin = ANY($1::text[])`, [[FUND_ISIN, FUND_ISIN_2]]);
+        await db.query(`DELETE FROM mf_nav_history WHERE isin = ANY($1::text[])`, [[FUND_ISIN, FUND_ISIN_2]]);
         await db.query(`DELETE FROM fx_rates WHERE rate_date = $1 AND source = 'test'`, [fxDate]);
     }
 
@@ -152,13 +153,13 @@ const shouldRun = process.env.CI === 'true' || process.env.RUN_DB_SMOKE === '1';
         expect(other.accountType).toBeNull();
         expect(holdings.map(h => h.accountType)).not.toContain('Manual');
 
-        // One key per security, shared across accounts; priceKey only with a security.
+        // One key per security, shared across accounts; a fund without a security is keyed by its ISIN.
         expect(plaid.priceKey).toBe(`sec_${secPriced}`);
         expect(typed.priceKey).toBe(plaid.priceKey);
         expect(typed.securityKey).toBe(plaid.securityKey);
         expect(broker.priceKey).toBe(`sec_${secUnpriced}`);
         expect(share.priceKey).toBeNull();
-        expect(fund.priceKey).toBeNull();
+        expect(fund.priceKey).toBe(`mf_${FUND_ISIN}`);
         expect(share.securityKey).toBe(`isin_${SHARE_ISIN}`);
         expect(other.securityKey).toBe('sym_RVWOTHER');
 
@@ -238,7 +239,8 @@ const shouldRun = process.env.CI === 'true' || process.env.RUN_DB_SMOKE === '1';
         }
         const dates = body.series[key].points.map(p => p.date);
         expect([...dates].sort()).toEqual(dates);
-        expect(body.unavailable).toEqual({ [`sec_${secUnpriced}`]: 'no_prices' });
+        // The fund has no NAV history yet: a key with a reason, not a line.
+        expect(body.unavailable).toEqual({ [`sec_${secUnpriced}`]: 'no_prices', [`mf_${FUND_ISIN}`]: 'no_prices' });
 
         // Every row with a priceKey has a series or a reason.
         const { holdings } = await portfolioRows();
@@ -269,6 +271,53 @@ const shouldRun = process.env.CI === 'true' || process.env.RUN_DB_SMOKE === '1';
         // No user id: 401, nothing read.
         const anon = await portfolioApi.handler({ ...event('GET', { path: '/portfolio/sparklines', resource: '/portfolio/sparklines' }), requestContext: {} });
         expect(anon.statusCode).toBe(401);
+    });
+
+    test('sparklines: a statement fund gets its line from the NAVs the daily job recorded, through the same priceKey', async () => {
+        const { applyNavs } = require('../../src/agent/cas/nav');
+        const day = (n) => {
+            const d = new Date();
+            d.setUTCDate(d.getUTCDate() - n);
+            return d.toISOString().slice(0, 10);
+        };
+        const nav = (value, date) => new Map([[FUND_ISIN, { amfiCode: '990011', isin: FUND_ISIN, nav: value, date }]]);
+        try {
+            // Three job runs; the second day is run twice with a corrected NAV.
+            await applyNavs(db, nav(15.5, day(3)));
+            await applyNavs(db, nav(15.7, day(2)));
+            await applyNavs(db, nav(15.75, day(2)));
+            await applyNavs(db, nav(16, day(1)));
+            // A fund nobody holds is not recorded; a NAV older than the window is not returned.
+            await applyNavs(db, new Map([[FUND_ISIN_2, { amfiCode: '990029', isin: FUND_ISIN_2, nav: 9, date: day(1) }]]));
+            await db.query(`INSERT INTO mf_nav_history (isin, nav_date, nav) VALUES ($1, $2, 12)`, [FUND_ISIN, day(60)]);
+            expect((await db.queryRows(`SELECT 1 FROM mf_nav_history WHERE isin = $1`, [FUND_ISIN_2]))).toHaveLength(0);
+
+            const spy = jest.spyOn(db, 'queryRows');
+            let res;
+            try {
+                res = await portfolioApi.handler(event('GET', { path: '/portfolio/sparklines', resource: '/portfolio/sparklines' }));
+                expect(spy).toHaveBeenCalledTimes(1);
+            } finally {
+                spy.mockRestore();
+            }
+            const body = JSON.parse(res.body);
+            const key = `mf_${FUND_ISIN}`;
+            expect(body.series[key]).toEqual({
+                currency: 'INR',
+                points: [{ date: day(3), close: 15.5 }, { date: day(2), close: 15.75 }, { date: day(1), close: 16 }],
+            });
+            expect(body.unavailable).toEqual({ [`sec_${secUnpriced}`]: 'no_prices' });
+            expect(body.series[`sec_${secPriced}`].points).toHaveLength(3);
+
+            const { holdings } = await portfolioRows();
+            expect(holdings.find(h => h.symbol === 'MF:990011').priceKey).toBe(key);
+            // The other user holds no fund.
+            const other = JSON.parse((await portfolioApi.handler(event('GET', { path: '/portfolio/sparklines', resource: '/portfolio/sparklines' }, otherId))).body);
+            expect(Object.keys(other.series)).toEqual([`sec_${secPriced}`]);
+        } finally {
+            await db.query(`DELETE FROM mf_nav_history WHERE isin = ANY($1::text[])`, [[FUND_ISIN, FUND_ISIN_2]]);
+            await db.query(`UPDATE holdings SET current_price = 16, current_value = 1600, pnl = 400, company_name = NULL WHERE user_id = $1 AND symbol = 'MF:990011'`, [userId]);
+        }
     });
 
     test('analytics: account types are keys (null when unknown), counts match GET /portfolio, unknown cost is left out of gain', async () => {

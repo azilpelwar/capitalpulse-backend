@@ -409,21 +409,36 @@ async function updateCurrentPrices(userId, priceUpdates) {
  * for a held security that has no close in the window.
  * @param {string} userId - User ID
  * @param {string} sinceDate - First day (YYYY-MM-DD)
- * @returns {Promise<Array>} rows: security_id, currency, price_date, close
+ * @returns {Promise<Array>} rows: price_key, currency, price_date, close
  */
 async function getHoldingSparklines(userId, sinceDate) {
+    // Securities come from the nightly market-data job (security_prices).
+    // Mutual funds without a security are keyed by ISIN and come from the
+    // daily NAV job (mf_nav_history). One statement for both.
     const query = `
         WITH held AS (
             SELECT DISTINCT h.security_id
             FROM holdings h
             WHERE h.user_id = $1 AND h.shares > 0 AND h.security_id IS NOT NULL
+        ),
+        funds AS (
+            SELECT UPPER(h.isin) AS isin, MIN(h.currency) AS currency
+            FROM holdings h
+            WHERE h.user_id = $1 AND h.shares > 0 AND h.security_id IS NULL
+              AND h.product = 'MF' AND NULLIF(h.isin, '') IS NOT NULL
+            GROUP BY UPPER(h.isin)
         )
-        SELECT held.security_id, s.currency, p.price_date::text AS price_date, p.close
+        SELECT 'sec_' || held.security_id AS price_key, s.currency, p.price_date::text AS price_date, p.close
         FROM held
         JOIN securities s ON s.id = held.security_id
         LEFT JOIN security_prices p
                ON p.security_id = held.security_id AND p.price_date >= $2::date
-        ORDER BY held.security_id, p.price_date
+        UNION ALL
+        SELECT 'mf_' || funds.isin AS price_key, funds.currency, n.nav_date::text AS price_date, n.nav AS close
+        FROM funds
+        LEFT JOIN mf_nav_history n
+               ON n.isin = funds.isin AND n.nav_date >= $2::date
+        ORDER BY price_key, price_date
     `;
     return await db.queryRows(query, [userId, sinceDate]);
 }

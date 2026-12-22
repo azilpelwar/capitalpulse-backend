@@ -149,6 +149,10 @@ async function clean(c: Awaited<ReturnType<typeof openSpendingDb>>) {
     const amc = await c.query(`SELECT id FROM mf_amcs WHERE lower(name) = 'example mutual fund'`);
     expect(amc.rows[0]).toEqual({ id: 'example-mutual-fund' });
     await c.query(`DELETE FROM mf_amcs WHERE id = 'example-mutual-fund'`);
+    // Each run records that day's NAV (the fund's price line).
+    const hist = await c.query(`SELECT nav_date::text AS d, nav::float AS nav FROM mf_nav_history WHERE isin = 'INF000000021' ORDER BY nav_date`);
+    expect(hist.rows).toEqual([{ d: '2026-12-19', nav: 110 }, { d: '2026-12-20', nav: 111 }]);
+    await c.query(`DELETE FROM mf_nav_history WHERE isin = 'INF000000021'`);
     await c.query(`DELETE FROM mf_schemes WHERE isin = 'INF000000021'`);
   });
 

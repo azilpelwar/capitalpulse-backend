@@ -99,6 +99,19 @@ function validateHoldingData(holdingData) {
 }
 
 /**
+ * Key of a holding's series in GET /portfolio/sparklines.
+ *   sec_<id>   linked to a priced security (nightly market-data job)
+ *   mf_<ISIN>  a mutual fund with no security: its daily NAV history
+ *   null       nothing records a price history for it
+ */
+function priceKeyOf(holding) {
+    if (holding.security_id != null) return `sec_${holding.security_id}`;
+    const isin = typeof holding.isin === 'string' ? holding.isin.trim().toUpperCase() : '';
+    if (holding.product === 'MF' && isin) return `mf_${isin}`;
+    return null;
+}
+
+/**
  * Transform PostgreSQL holding to API format
  * @param {Object} holding - Database holding object
  * @returns {Object} - API formatted holding
@@ -161,8 +174,8 @@ function transformHoldingToAPI(holding) {
         dayChange: holding.day_change ? parseFloat(holding.day_change) : null,
         dayChangePercent: holding.day_change_percent ? parseFloat(holding.day_change_percent) : null,
         // Key of this security's series in GET /portfolio/sparklines; null
-        // when the holding is not linked to a priced security.
-        priceKey: holding.security_id != null ? `sec_${holding.security_id}` : null,
+        // when the holding has no price history (see priceKeyOf).
+        priceKey: priceKeyOf(holding),
         // The same value for the same security in every account.
         securityKey: securityKey(holding)
     };
@@ -361,7 +374,7 @@ async function getSparklines(userId, days) {
     const series = {};
     const unavailable = {};
     for (const row of rows) {
-        const key = `sec_${row.security_id}`;
+        const key = row.price_key;
         const close = parseFloat(row.close);
         if (row.price_date == null || !Number.isFinite(close)) {
             unavailable[key] = 'no_prices';
