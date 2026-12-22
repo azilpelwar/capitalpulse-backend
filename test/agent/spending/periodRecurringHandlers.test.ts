@@ -9,6 +9,7 @@ import { handleSpendingRecurring } from '../../../src/agent/handlers/spendingRec
 import { handleSpendingSummary } from '../../../src/agent/handlers/spendingSummary';
 import type { SpendingDb } from '../../../src/agent/spending/db';
 import type { SpendingPeriod } from '../../../src/agent/spending/periods';
+import type { SpendingSummary } from '../../../src/agent/spending/summary';
 import { seriesId, type RecurringResponse } from '../../../src/agent/spending/recurring';
 import { httpEvent, noDb } from './httpEvent';
 import { asDb, closeSpendingDb, openSpendingDb, shouldRunSpendingDb, SPEND_USER } from './spendingDb';
@@ -175,7 +176,7 @@ describe('period and recurring handlers without a DB', () => {
     const res = await handleSpendingSummary(httpEvent({ method: 'GET', path: '/spending/summary', userId: SPEND_USER.A }), { db, now });
     const body = JSON.parse(res.body) as Record<string, unknown>;
     expect(Object.keys(body).sort()).toEqual(
-      ['byCard', 'byCategory', 'currency', 'daily', 'generatedAt', 'lastTransactionAt', 'moneyIn', 'month', 'otherCurrencies', 'recent', 'sources', 'timezone', 'today', 'week'],
+      ['byCard', 'byCategory', 'currency', 'customCategories', 'daily', 'generatedAt', 'lastTransactionAt', 'moneyIn', 'month', 'otherCurrencies', 'recent', 'sources', 'timezone', 'today', 'week'],
     );
     expect(body.month).toMatchObject({ total: 77.99, count: 3, previousMonthToDateTotal: 67.99 });
   });
@@ -234,5 +235,68 @@ describe('period and recurring handlers without a DB', () => {
     const removed = await post(SPEND_USER.A, { seriesId: id, planned: false });
     expect(JSON.parse(removed.body)).toEqual({ seriesId: id, plannedCancel: null });
     expect((await get(SPEND_USER.A)).recurring[0]?.plannedCancel).toBeNull();
+  });
+
+  it('custom categories: period, recurring and the summary agree, for the caller only', async () => {
+    const firstNew = n + 1;
+    try {
+      await c.query(`INSERT INTO user_categories (user_id, key, label) VALUES ($1, 'c_pets', 'Pets'), ($1, 'c_art', 'Art')`, [SPEND_USER.A]);
+      // A monthly charge in A's own category, and a row left on a category A has since deleted.
+      for (const date of ['2026-10-03', '2026-11-03', '2026-12-03']) {
+        await txn(SPEND_USER.A, 'ba_pr_a', date, 25, 'Example Pet Shop', 'purchase', 'c_pets');
+      }
+      await txn(SPEND_USER.A, 'ba_pr_a', '2026-12-04', 5, 'Example Kiosk', 'purchase', 'c_gone');
+      // B has no such category: the same key on B's row is not B's.
+      await txn(SPEND_USER.B, 'ba_pr_b', '2026-12-04', 7, 'Example Kiosk', 'purchase', 'c_pets');
+
+      const load = async (userId: string) => {
+        const period = await handleSpendingPeriod(
+          httpEvent({ method: 'GET', path: '/spending/period', userId, query: { preset: 'this_month' } }),
+          { db, now },
+        );
+        const summary = await handleSpendingSummary(httpEvent({ method: 'GET', path: '/spending/summary', userId }), { db, now });
+        const recurring = await handleSpendingRecurring(httpEvent({ method: 'GET', path: '/spending/recurring', userId }), { db, now });
+        expect([period.statusCode, summary.statusCode, recurring.statusCode]).toEqual([200, 200, 200]);
+        return {
+          period: JSON.parse(period.body) as SpendingPeriod,
+          summary: JSON.parse(summary.body) as SpendingSummary,
+          recurring: JSON.parse(recurring.body) as RecurringResponse,
+        };
+      };
+      const totals = (rows: { category: string; total: number; count: number }[]) =>
+        rows.map((r) => [r.category, r.total, r.count]).sort();
+
+      const a = await load(SPEND_USER.A);
+      const custom = [{ key: 'c_pets', label: 'Pets' }, { key: 'c_art', label: 'Art' }];
+      expect(a.summary.customCategories).toEqual(custom);
+      expect(a.period.customCategories).toEqual(custom);
+      expect(a.recurring.customCategories).toEqual(custom);
+      expect(a.period.byCategory).toEqual([
+        { category: 'groceries', total: 60, count: 2, previousTotal: 50 },
+        { category: 'c_pets', total: 25, count: 1, previousTotal: 25 },
+        { category: 'subscriptions', total: 17.99, count: 1, previousTotal: 17.99 },
+        { category: 'other', total: 5, count: 1, previousTotal: 0 },
+      ]);
+      expect(totals(a.period.byCategory)).toEqual(totals(a.summary.byCategory));
+      expect(a.period.byMerchant.find((m) => m.merchantKey === 'EXAMPLE PET SHOP')?.category).toBe('c_pets');
+      const categoryOf = (rows: { merchant: string; category: string }[]) =>
+        Object.fromEntries(rows.filter((t) => /Pet Shop|Kiosk/.test(t.merchant)).map((t) => [t.merchant, t.category]));
+      expect(categoryOf(a.period.transactions)).toEqual({ 'Example Pet Shop': 'c_pets', 'Example Kiosk': 'other' });
+      expect(categoryOf(a.summary.recent)).toEqual(categoryOf(a.period.transactions));
+      expect(a.recurring.recurring.map((s) => [s.merchant, s.category]).sort()).toEqual([
+        ['Example Pet Shop', 'c_pets'],
+        ['Example Stream', 'subscriptions'],
+      ]);
+
+      const b = await load(SPEND_USER.B);
+      expect([b.summary.customCategories, b.period.customCategories, b.recurring.customCategories]).toEqual([[], [], []]);
+      expect(totals(b.period.byCategory)).toEqual([['other', 7, 1], ['subscriptions', 9, 1]]);
+      expect(totals(b.period.byCategory)).toEqual(totals(b.summary.byCategory));
+      expect(JSON.stringify(b)).not.toContain('c_pets');
+    } finally {
+      const ids = Array.from({ length: n - firstNew + 1 }, (_, k) => `bt_pr_${firstNew + k}`);
+      await c.query(`DELETE FROM bank_transactions WHERE id = ANY($1::text[])`, [ids]);
+      await c.query(`DELETE FROM user_categories WHERE user_id = $1`, [SPEND_USER.A]);
+    }
   });
 });

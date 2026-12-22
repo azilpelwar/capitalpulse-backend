@@ -12,7 +12,7 @@
  * - Day / week / month boundaries use the caller's IANA time zone. Rows carry
  *   a calendar date (DATE column), compared against "today" in that zone.
  */
-import { isSpendingCategory } from './categories.js';
+import { toCategoryKey } from './categories.js';
 import { loadCustomCategories, toIsoOrNull, type CustomCategory, type SpendingDb } from './db.js';
 import type { SpendKind } from './plaidSync.js';
 
@@ -208,12 +208,6 @@ function isSpend(row: SummaryRow): boolean {
   return !row.isDuplicate && (row.kind === 'purchase' || row.kind === 'refund');
 }
 
-/** A built-in key, or a custom key the user still has; anything else is 'other'. */
-function toCategory(value: string | null, custom: ReadonlySet<string>): string {
-  if (isSpendingCategory(value)) return value;
-  return value !== null && custom.has(value) ? value : 'other';
-}
-
 /** Pure summary builder. `now` and `tz` decide today / week / month. */
 export function buildSpendingSummary(
   rows: readonly SummaryRow[],
@@ -257,7 +251,7 @@ export function buildSpendingSummary(
 
   const byCategoryMap = new Map<string, { cents: number; count: number }>();
   for (const r of monthRows) {
-    const c = toCategory(r.category, customKeys);
+    const c = toCategoryKey(r.category, customKeys);
     const agg = byCategoryMap.get(c) ?? { cents: 0, count: 0 };
     agg.cents += toCents(r.amount);
     agg.count += 1;
@@ -319,7 +313,7 @@ export function buildSpendingSummary(
       date: r.date,
       merchant: r.merchant,
       amount: fromCents(toCents(r.amount)),
-      category: toCategory(r.category, customKeys),
+      category: toCategoryKey(r.category, customKeys),
       cardLabel: cardLabel(accountById.get(r.accountId)),
       pending: r.pending,
       source: r.source,

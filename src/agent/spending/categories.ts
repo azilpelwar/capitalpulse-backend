@@ -54,6 +54,16 @@ export function isCategoryKey(value: unknown): value is string {
 }
 
 /**
+ * The category a row is reported under: a built-in key, or a custom key the
+ * user still has; anything else (unset, or a custom category since deleted)
+ * is 'other'. One rule for every spending endpoint.
+ */
+export function toCategoryKey(value: string | null, custom: ReadonlySet<string>): string {
+  if (isSpendingCategory(value)) return value;
+  return value !== null && custom.has(value) ? value : 'other';
+}
+
+/**
  * Key for a new custom category label: "Car & parking!" -> "c_car_parking".
  * Returns null when the label has no letters or digits.
  */

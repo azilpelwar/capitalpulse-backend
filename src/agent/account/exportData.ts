@@ -67,6 +67,7 @@ const SECTIONS: Record<string, readonly [string, string?]> = {
   recurring_cancel_plans: ['settings', 'recurringCancelPlans'],
   statement_mappings: ['settings', 'statementMappings'],
   gmail_review_rules: ['settings', 'emailReviewRules'],
+  gmail_parse_templates: ['settings', 'emailParseTemplates'],
   portfolio_snapshots: ['history', 'portfolioSnapshots'],
   holding_snapshots: ['history', 'holdingSnapshots'],
   cas_imports: ['imports', 'statements'],
@@ -115,6 +116,8 @@ export interface AccountExport {
     recurringCancelPlans: ExportRow[];
     statementMappings: ExportRow[];
     emailReviewRules: ExportRow[];
+    /** Saved field mappings for bank alert emails: where each field sits, never email text or values. */
+    emailParseTemplates: ExportRow[];
   };
   history: { portfolioSnapshots: ExportRow[]; holdingSnapshots: ExportRow[] };
   imports: {
@@ -148,7 +151,7 @@ function emptyExport(generatedAt: string): AccountExport {
     categories: { merchantOverrides: [], custom: [], keywordRules: [] },
     memories: [],
     chat: { conversations: [], messages: [], pendingActions: [] },
-    settings: { insightPreferences: [], recurringCancelPlans: [], statementMappings: [], emailReviewRules: [] },
+    settings: { insightPreferences: [], recurringCancelPlans: [], statementMappings: [], emailReviewRules: [], emailParseTemplates: [] },
     history: { portfolioSnapshots: [], holdingSnapshots: [] },
     imports: { statements: [], positions: [], mutualFundFolios: [], statementJobs: [], emailAlerts: [], captureEvents: [] },
     securities: [],
