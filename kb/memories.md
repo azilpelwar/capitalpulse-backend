@@ -1,9 +1,11 @@
+---
+status: supported
+covers: [src/agent/memory/policy.ts]
+---
 # Saved memories
 
+You can ask the assistant to remember a preference, such as short answers. It shows a confirm card first and saves only after you confirm.
 
+A memory can be up to 200 characters, and you can have up to 30. See and delete them in **Settings**, under **What the assistant remembers**, or ask the assistant to forget one. The default currency setting always wins over a saved currency preference.
 
-You can ask the assistant to remember a preference, such as the currency you like totals in. It shows a confirm card first and only saves after you confirm.
-
-Each memory is a short note of up to 200 characters. Saved memories are listed under Settings, where you can delete any of them. You can also ask the assistant to forget one.
-
-The assistant will not save account numbers, card numbers, health details or other people's personal information.
+The assistant won't save account numbers, card numbers, health details or other people's personal information.

@@ -1,11 +1,23 @@
+---
+status: supported
+covers: [src/agent/loop/prompt.ts, src/agent/tools/index.ts]
+---
 # What the CapitalPulse assistant can and cannot do
 
+## It can
 
+- Answer questions about your holdings, net worth, prices, exchange rates, allocation, bank transactions and watchlist, using your data.
+- Draw charts.
+- Explain finance terms, and how CapitalPulse works: set-up steps, what is supported, and why something behaves as it does.
+- Check which of your connections need attention and which banks can be connected.
+- Change your watchlist or saved memories, after you confirm on a card.
 
-The assistant answers questions about your own holdings, net worth, prices, exchange rates, allocation, bank transactions and watchlist, using your data in CapitalPulse. It can draw charts and explain finance terms and how CapitalPulse calculates figures.
+## It cannot
 
-It cannot place trades, move money, or give personalised advice on what to buy, sell or hold. It does not give tax or legal advice or quote contribution room and tax rates; check official sources such as the Canada Revenue Agency, the IRS or India's Income Tax Department.
+- Place trades, move money, or give personalised advice on what to buy, sell or hold.
+- Give tax or legal advice, or quote contribution room and tax rates. Check the Canada Revenue Agency, the IRS, or India's Income Tax Department.
+- Connect, sync or disconnect an account, import a file, or change settings for you. It can tell you the steps.
+- Edit holdings or transactions.
+- Answer questions that aren't about finance or CapitalPulse.
 
-It asks you to confirm before it changes anything: adding to or removing from your watchlist, or saving or forgetting a memory. It only answers finance and CapitalPulse questions.
-
-Answers can contain mistakes. Check important figures against your broker or bank statements.
+Answers can contain mistakes. Check important figures against your broker or bank. If the help library doesn't cover something, the assistant says so.

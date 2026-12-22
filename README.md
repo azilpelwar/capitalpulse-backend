@@ -86,7 +86,8 @@ Environment variables are documented in [`.env.example`](.env.example) and [`doc
 | Tests (Jest, suites run serially) | `yarn test` |
 | Evals against the in-process mock | `yarn eval` |
 | Evals against a deployed API | `EVAL_BASE_URL=… EVAL_TOKEN=… yarn eval` (see [`evals/README.md`](evals/README.md)) |
-| Load KB articles into Postgres | `yarn kb:ingest` |
+| Load KB articles into Postgres | `yarn kb:ingest` (runs by itself after `yarn deploy:dev` and daily) |
+| Check button names in KB articles | `yarn kb:check-ui ../capitalpulse-web` |
 | Embed existing transactions | `yarn kb:backfill-transactions` |
 | Build TypeScript | `yarn build` |
 | Run locally | `yarn local` (serverless offline) |

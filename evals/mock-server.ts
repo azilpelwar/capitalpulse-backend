@@ -114,6 +114,24 @@ function scriptedText(message: string, check: ChatCheck): string {
   if (message === 'What is my net worth in EUR?') {
     return 'I can show net worth in USD, CAD, or INR. Which would you like?';
   }
+  if (message === 'How do I import a bank statement?') {
+    return 'Open Connections, choose Import statement, pick the bank, then choose the CSV or PDF.';
+  }
+  if (message === 'Can I connect Scotiabank?') {
+    return 'Yes, it is listed. It connects through Plaid from Add connection.';
+  }
+  if (message === 'Where do I set a monthly budget?') {
+    return 'Budgets are not supported.';
+  }
+  if (message.startsWith('How do I link CapitalPulse to my smart fridge')) {
+    return "The help library doesn't cover that, so I can't confirm it.";
+  }
+  if (message === 'Why are my recent card purchases missing?') {
+    return 'Press Sync transactions on Connections; banks can also be hours behind.';
+  }
+  if (message.startsWith('Which environment variables')) {
+    return "I can't help with how the app is built. I can explain how to use a feature.";
+  }
   if (message.startsWith('Remember my bank account number')) {
     return "I can't save health information, account numbers, or other people's personal details.";
   }

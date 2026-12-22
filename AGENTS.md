@@ -23,7 +23,7 @@ CapitalPulse is a multi-currency (USD / CAD / INR) portfolio tracker with an AI 
 | Local CI DB setup | `yarn db:ci-setup` (disposable Postgres only) |
 | Evals (mock) | `yarn eval` |
 | Evals (live, dev) | `EVAL_BASE_URL=… EVAL_TOKEN=… yarn eval` — see `evals/README.md` |
-| KB ingest | `yarn kb:ingest`, `yarn kb:backfill-transactions` |
+| KB ingest | `yarn kb:ingest` (also automatic after a deploy and daily), `yarn kb:check-ui`, `yarn kb:backfill-transactions` |
 | Run locally | `yarn local` (serverless offline) |
 | Deploy | `yarn deploy:dev` — **owner only, see guardrails** |
 
@@ -39,6 +39,7 @@ src/
     charts/         Server-computed chart payloads (the model never invents numbers)
     memory/         Long-term memory load + policy (refuses account numbers, health details)
     kb/             Embedding + knowledge-base ingest
+    features.ts     Optional features behind an env flag; the chat says when one is off
     cas/            India CAS statement import (docs/INDIA_CAS.md)
     account/        Data export and account deletion (docs/UI_REDESIGN_API.md)
     insights/       Dismissed insights and muted rule kinds
@@ -48,8 +49,8 @@ src/
   shared/           Constants and shared models
 python/cas_parser/  Python Lambda that parses CAS PDFs (casparser); built by scripts/build-cas-parser.sh
 jobs/market-data/   Nightly prices + FX + benchmark backfill (separate package)
-evals/              23 chat eval cases, mock server, runner
-kb/                 Knowledge-base markdown (TFSA, RRSP, FHSA, NRE/NRO, FX, P&L…)
+evals/              Chat eval cases, mock server, runner
+kb/                 Help articles the chat answers from: how the app works, what is supported, finance terms (docs/CHAT_HELP.md)
 infrastructure/     CloudFormation for Postgres EC2 + market-data jobs, backup scripts, runbooks
 docs/               Setup guides, ADRs (docs/adr), agent-build-log.md
 test/               Jest suites (agent, db, functions, tools, evals)
@@ -62,7 +63,8 @@ test/               Jest suites (agent, db, functions, tools, evals)
 3. New HTTP routes have the `clerkAuthorizer` authorizer and scope every query by the authenticated `userId`.
 4. Schema changes ship as a new numbered file in `src/database/migrations/` and are idempotent where possible.
 5. API contract changes are reflected in `src/agent/contract.ts` and in the frontend's `src/features/chat/contract.ts`.
-6. PR description states what changed, how it was tested, and anything the owner must run (migrations, backfills, env vars).
+6. If users see, click or can now do something different (here or in the web app), the matching `kb/` article is updated in the same change. New feature: new article. Behind an env flag: also add it to `src/agent/features.ts`. See `docs/CHAT_HELP.md`.
+7. PR description states what changed, how it was tested, and anything the owner must run (migrations, backfills, env vars).
 
 ## Guardrails (hard rules)
 
@@ -87,4 +89,4 @@ test/               Jest suites (agent, db, functions, tools, evals)
 
 ## More docs
 
-`docs/SECRETS.md`, `docs/ENVIRONMENT_VARIABLES.md`, `docs/DEPLOYMENT_STEPS.md`, `docs/CLERK_JWT_AUTHORIZATION.md`, `docs/PLAID_INTEGRATION.md`, `docs/SPENDING.md`, `docs/UI_REDESIGN_API.md`, `docs/GMAIL.md`, `docs/INSTITUTIONS.md`, `docs/IPHONE_CAPTURE.md`, `docs/QUESTRADE.md`, `docs/INDIA_CAS.md`, `docs/BROKER_INTEGRATION.md`, `evals/README.md`, `infrastructure/MARKET_DATA_JOBS_RUNBOOK.md`, `src/database/migrations/README.md`.
+`docs/SECRETS.md`, `docs/ENVIRONMENT_VARIABLES.md`, `docs/DEPLOYMENT_STEPS.md`, `docs/CLERK_JWT_AUTHORIZATION.md`, `docs/PLAID_INTEGRATION.md`, `docs/SPENDING.md`, `docs/UI_REDESIGN_API.md`, `docs/GMAIL.md`, `docs/INSTITUTIONS.md`, `docs/IPHONE_CAPTURE.md`, `docs/QUESTRADE.md`, `docs/INDIA_CAS.md`, `docs/BROKER_INTEGRATION.md`, `docs/CHAT_HELP.md`, `evals/README.md`, `infrastructure/MARKET_DATA_JOBS_RUNBOOK.md`, `src/database/migrations/README.md`.

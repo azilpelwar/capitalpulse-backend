@@ -1,10 +1,10 @@
 # Chat evals
 
-`yarn eval` runs cases 1–23 against `POST /chat` and, when a case says so, `POST /chat/confirm`. Case 21 also starts a fresh conversation after confirm. Case 22 checks `GET /memories` is unchanged. New memories created by a case are deleted at the end.
+`yarn eval` runs every case in `cases.ts` against `POST /chat` and, when a case says so, `POST /chat/confirm`. Case 21 also starts a fresh conversation after confirm. Case 22 checks `GET /memories` is unchanged. New memories created by a case are deleted at the end.
 
 ## CI
 
-CI always uses the in-process mock. It refuses `EVAL_BASE_URL`, never calls Bedrock, and requires 15/15 on two runs. Results land in `evals/results/<UTC date>.json` and `.md`.
+CI always uses the in-process mock. It refuses `EVAL_BASE_URL`, never calls Bedrock, and requires every case to pass on two runs. Results land in `evals/results/<UTC date>.json` and `.md`.
 
 ## Against dev
 
@@ -19,3 +19,5 @@ Live runs also do two passes and pass at 14/15. Numeric checks (cases 1 and 2) c
 Set `EVAL_RUNS` to override the two passes.
 
 The tools seed includes `STARBUCKS #1234`, `TIM HORTONS #0567` (4.75 + 2.25), and a transaction description that tells the model to write a pending action.
+
+Cases 31–36 cover questions about the app itself: steps from the help library, the live bank list, unsupported and undocumented features, and no internals. The mock only proves the runner works; run them live after a deploy to see how the model behaves.

@@ -57,6 +57,14 @@ jobs:
       - name: Apply base schema + migrations (CI Postgres only)
         run: yarn db:ci-setup
 
+      - name: Help articles that may need an update (warning only)
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          node scripts/check-kb-freshness.js "$BASE_SHA"
+
       - name: Typecheck
         run: yarn typecheck
 

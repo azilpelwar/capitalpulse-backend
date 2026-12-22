@@ -1,3 +1,8 @@
+---
+status: reference
+---
 # FX conversion
 
-CapitalPulse converts money in SQL with `fx_rates`. The rate is the newest row for that pair on or before the value date, at most five days old. The same currency converts as 1 with no lookup. If no rate exists in that window, the point is dropped and the chart footnote says the rate was unavailable.
+CapitalPulse converts amounts with a daily reference exchange rate. It uses the newest rate on or before the date of the value, at most five days old. If there is no rate in that window, the amount or chart point is left out and a note says so.
+
+Holding totals are converted; spending in another currency is shown separately and not converted.

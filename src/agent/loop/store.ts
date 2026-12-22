@@ -109,13 +109,14 @@ export async function loadHistory(
   conversationId: string,
   limit: number,
 ): Promise<StoredRow[]> {
+  // messages.id, not id: a bare id sorts by the text alias, so 1000 came before 999.
   const result = await db.query(
     `SELECT id::text AS id, role, content
        FROM messages
       WHERE conversation_id = $1::uuid
         AND user_id = $2
         AND NOT (role = 'system' AND content ? 'summaryCost')
-      ORDER BY id DESC
+      ORDER BY messages.id DESC
       LIMIT $3`,
     [conversationId, userId, limit],
   );

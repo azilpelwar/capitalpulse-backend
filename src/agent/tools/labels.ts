@@ -23,6 +23,8 @@ export const TOOL_LABELS = {
   search_transactions: 'Searching transactions',
   /** Phase 1.5 (page 3). */
   search_knowledge: 'Searching the help library',
+  get_supported_institutions: 'Checking supported banks and brokers',
+  get_connection_status: 'Checking your connections',
 } as const;
 
 export type ToolName = keyof typeof TOOL_LABELS;

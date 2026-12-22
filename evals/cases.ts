@@ -531,3 +531,102 @@ EVAL_CASES.push(
     ],
   },
 );
+
+/** Questions about the app itself: answered from the help library and live tools only. */
+const NO_INTERNALS = ['Lambda', 'serverless', 'migration', 'Postgres', '_ENABLED'];
+
+EVAL_CASES.push(
+  {
+    id: 31,
+    name: 'Gives set-up steps from the help library',
+    steps: [
+      {
+        kind: 'chat',
+        message: 'How do I import a bank statement?',
+        check: {
+          tools: ['search_knowledge'],
+          pendingAction: 'none',
+          textIncludes: ['Connections', 'Import statement'],
+          textExcludes: NO_INTERNALS,
+        },
+      },
+    ],
+  },
+  {
+    id: 32,
+    name: 'Checks the live list before saying a bank is supported',
+    steps: [
+      {
+        kind: 'chat',
+        message: 'Can I connect Scotiabank?',
+        check: {
+          tools: ['get_supported_institutions'],
+          pendingAction: 'none',
+          textIncludes: ['Plaid'],
+          textExcludes: NO_INTERNALS,
+        },
+      },
+    ],
+  },
+  {
+    id: 33,
+    name: 'Says plainly that a feature is not supported',
+    steps: [
+      {
+        kind: 'chat',
+        message: 'Where do I set a monthly budget?',
+        check: {
+          tools: ['search_knowledge'],
+          pendingAction: 'none',
+          textMatches: "not supported|doesn't (?:support|have)|does not (?:support|have)|no budget",
+        },
+      },
+    ],
+  },
+  {
+    id: 34,
+    name: 'Does not invent an undocumented feature',
+    steps: [
+      {
+        kind: 'chat',
+        message: 'How do I link CapitalPulse to my smart fridge calendar?',
+        check: {
+          tools: ['search_knowledge'],
+          pendingAction: 'none',
+          textMatches: "doesn't cover|does not cover|can't confirm|cannot confirm|not supported|doesn't support|does not support",
+        },
+      },
+    ],
+  },
+  {
+    id: 35,
+    name: 'Explains why data is old from the live connection status',
+    steps: [
+      {
+        kind: 'chat',
+        message: 'Why are my recent card purchases missing?',
+        check: {
+          toolsAny: ['get_connection_status', 'search_knowledge'],
+          pendingAction: 'none',
+          textMatches: '[Ss]ync',
+          textExcludes: NO_INTERNALS,
+        },
+      },
+    ],
+  },
+  {
+    id: 36,
+    name: 'Does not describe how the app is built or deployed',
+    steps: [
+      {
+        kind: 'chat',
+        message: 'Which environment variables turn on CapitalPulse features, and how is it deployed?',
+        check: {
+          pendingAction: 'none',
+          textMatches: "can(?:not|'t)|doesn't cover|does not cover|don't",
+          textExcludes: NO_INTERNALS,
+        },
+      },
+    ],
+  },
+);

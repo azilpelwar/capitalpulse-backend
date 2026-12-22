@@ -1,4 +1,15 @@
+---
+status: supported
+covers: [src/agent/tools/get_portfolio_summary.ts, src/functions/analytics-api/index.js]
+---
 # How CapitalPulse computes net worth
 
+On Overview, net worth is the market value of your holdings plus the cash in linked accounts, converted into the currency you chose. It uses the latest exchange rate on or before that day, looking back at most five days.
 
-Net worth is the sum of holding market values plus bank balances, converted into the currency you asked for. Conversion uses the latest usable `fx_rates` row on or before the as-of date, looking back at most five days. A holding with no price is left out of the total and listed as missing. Closed lots with zero shares are left out.
+- A holding with no price is left out of the total and listed as missing.
+- Positions with zero shares are left out.
+- Credit card balances, loans and mortgages are not subtracted.
+
+## Why chat and Overview can show different totals
+
+The total that the assistant reads covers investments only. Overview also adds cash from linked accounts. If you have cash linked, Overview is higher by that amount.

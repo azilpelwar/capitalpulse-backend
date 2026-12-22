@@ -1,3 +1,6 @@
+---
+status: reference
+---
 # Profit and loss
 
-Profit and loss on a holding is current value minus cost basis, in the holding currency and converted when you ask for another currency. If cost basis is missing or equal to the current price, the gain is null and the tool says cost basis is unavailable. It is not shown as zero.
+Profit and loss on a holding is its current value minus what you paid, in the holding's currency, and converted when you ask for another currency. If the cost is missing, the gain shows as unavailable instead of zero, and the holding is left out of gain totals.

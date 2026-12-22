@@ -315,7 +315,7 @@ async function listMessages(
     `SELECT id::text AS id, role, content, created_at
        FROM messages
       WHERE conversation_id = $1::uuid AND user_id = $2
-      ORDER BY id ASC`,
+      ORDER BY messages.id ASC`,
     [id, userId],
   );
   const pending = await db.query(

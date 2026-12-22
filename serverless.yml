@@ -443,6 +443,26 @@ functions:
       FUNCTION_NAME: chat
       CHAT_MODEL_ID: ${env:CHAT_MODEL_ID, 'us.anthropic.claude-sonnet-4-6'}
       ROUTER_ENABLED: ${env:ROUTER_ENABLED, 'false'}
+      # Read by the help tools only, to say when a documented feature is off
+      # (src/agent/features.ts). Same sources as the functions that own them.
+      GMAIL_OAUTH_ENABLED: ${env:GMAIL_OAUTH_ENABLED, 'false'}
+      SPENDING_CAPTURE_ENABLED: ${env:SPENDING_CAPTURE_ENABLED, 'false'}
+      QUESTRADE_ENABLED: ${env:QUESTRADE_ENABLED, 'false'}
+      CAS_IMPORT_ENABLED: ${env:CAS_IMPORT_ENABLED, 'false'}
+      SPENDING_WIDGET_ENABLED: ${env:SPENDING_WIDGET_ENABLED, 'false'}
+
+  # Help library: makes kb_documents / kb_chunks match kb/ in this deploy.
+  # `yarn deploy:dev` invokes it after deploying; the daily run is a safety net.
+  # Only changed articles are embedded, so an unchanged run costs nothing.
+  kbSync:
+    handler: dist/handlers/kbSync.handler
+    timeout: 300
+    events:
+      - schedule:
+          rate: rate(1 day)
+          enabled: true
+    environment:
+      FUNCTION_NAME: kb-sync
 
   # Confirm or cancel a pending watchlist change. No model call.
   chatConfirm:

@@ -1,13 +1,23 @@
+---
+status: supported
+covers: [src/agent/institutions/catalog.ts]
+---
 # Getting started with CapitalPulse
 
+CapitalPulse adds up your investments and cash in US dollars, Canadian dollars and Indian rupees into one net worth, and tracks card and bank spending. Everything it connects to is read-only.
 
+## First steps
 
-CapitalPulse adds up the stocks, ETFs and cash you hold in US dollars, Canadian dollars and Indian rupees into one net worth, in the currency you choose.
+1. Open **Connections** and choose **Add connection**. Search for your bank, card or broker and pick it. CapitalPulse chooses the way to connect it.
+2. If a broker can't be connected, open **Holdings** and choose **Add Holding** to enter the holdings yourself.
+3. Pick the currency you want totals in under **Settings**, in the **Currency** section.
+4. Look at **Overview** for net worth and allocation, **Holdings** for each position, and **Spending** for card and bank transactions.
 
-There are three ways to get your data in:
+## The main pages
 
-- Add holdings yourself on the Holdings page: symbol, number of shares, average purchase price and currency.
-- Connect a broker on the Brokers page: Zerodha through Kite, or US and Canadian brokerages through Plaid. Connections are read-only.
-- Connect Gmail on the Bank Accounts page so bank transaction alert emails are turned into transactions.
-
-Once holdings exist, the Overview page shows total value, profit and loss, allocation, performance and top holdings, and the assistant can answer questions about them.
+- **Overview**: net worth, today's change, total gain, allocation and insights.
+- **Holdings**: every position, with sorting, filters, groups and CSV export.
+- **Spending**: purchases by category, merchant and card, recurring charges, and money in.
+- **Connections**: every bank, card and broker you linked, its status, sync and disconnect.
+- **AI Chat**: questions about your own data and about how CapitalPulse works.
+- **Settings**: profile, theme, currency, saved memories, iPhone capture, display links, data download and account deletion.

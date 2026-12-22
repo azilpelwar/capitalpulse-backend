@@ -21,6 +21,8 @@ describe('tool labels (page 3 verbatim)', () => {
       render_chart: 'Drawing a chart',
       search_transactions: 'Searching transactions',
       search_knowledge: 'Searching the help library',
+      get_supported_institutions: 'Checking supported banks and brokers',
+      get_connection_status: 'Checking your connections',
     });
   });
 
