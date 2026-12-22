@@ -37,6 +37,8 @@ export type PackValue = {
   value: number | string;
   /** ISO currency of a money value. */
   currency?: string;
+  /** True when the value moves with market prices or exchange rates alone (see `changeHash`). */
+  volatile?: boolean;
 };
 
 export type PackItem = {
@@ -48,6 +50,8 @@ export type PackItem = {
   note: string;
   /** True for a rule that fired; false for background the model may draw on. */
   flagged: boolean;
+  /** True when the whole item only exists or changes because prices moved (see `changeHash`). */
+  volatile?: boolean;
   values: PackValue[];
 };
 
@@ -100,20 +104,21 @@ function parseValue(raw: unknown): PackValue | null {
   if (typeof type !== 'string' || !(VALUE_TYPES as readonly string[]).includes(type)) return null;
   const label = cleanText(r.label, 80);
   if (!label) return null;
+  const volatile = r.volatile === true ? { volatile: true } : {};
   if (type === 'text') {
     const value = cleanText(r.value, 120);
-    return value ? { label, type, value } : null;
+    return value ? { label, type, value, ...volatile } : null;
   }
   if (type === 'date') {
-    return typeof r.value === 'string' && DATE_RE.test(r.value) ? { label, type, value: r.value } : null;
+    return typeof r.value === 'string' && DATE_RE.test(r.value) ? { label, type, value: r.value, ...volatile } : null;
   }
   if (typeof r.value !== 'number' || !Number.isFinite(r.value) || Math.abs(r.value) > 1e13) return null;
   const value = Math.round(r.value * 10_000) / 10_000;
   if (type === 'money') {
     const currency = typeof r.currency === 'string' ? r.currency.toUpperCase() : '';
-    return CURRENCY_RE.test(currency) ? { label, type, value, currency } : null;
+    return CURRENCY_RE.test(currency) ? { label, type, value, currency, ...volatile } : null;
   }
-  return { label, type: type as ValueType, value };
+  return { label, type: type as ValueType, value, ...volatile };
 }
 
 /**
@@ -146,7 +151,14 @@ export function parseFactPack(body: Record<string, unknown>): FactPack | string 
       }
     }
     seen.add(r.id);
-    items.push({ id: r.id, kind: r.kind, note: cleanText(r.note, MAX_NOTE_LENGTH), flagged: r.flagged === true, values });
+    items.push({
+      id: r.id,
+      kind: r.kind,
+      note: cleanText(r.note, MAX_NOTE_LENGTH),
+      flagged: r.flagged === true,
+      ...(r.volatile === true ? { volatile: true } : {}),
+      values,
+    });
   }
   return { page, topic, currency, items };
 }
@@ -161,6 +173,28 @@ export function factsHash(pack: FactPack): string {
       item.note,
       item.flagged,
       item.values.map((v) => [v.label, v.type, v.value, v.currency ?? '']),
+    ]);
+  return createHash('sha256')
+    .update(JSON.stringify([PROMPT_VERSION, pack.page, pack.topic, pack.currency, items]))
+    .digest('hex');
+}
+
+/**
+ * Hash of what only the user or their bank can change: a purchase, a
+ * statement, a holding added, removed or resized. Items and values marked
+ * `volatile` (they move with prices or exchange rates alone) are left out, so
+ * a day of price moves gives the same hash. This is what decides whether
+ * insights may be written again before their day is over.
+ */
+export function changeHash(pack: FactPack): string {
+  const items = pack.items
+    .filter((item) => !item.volatile)
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    .map((item) => [
+      item.id,
+      item.kind,
+      item.flagged,
+      item.values.filter((v) => !v.volatile).map((v) => [v.label, v.type, v.value, v.currency ?? '']),
     ]);
   return createHash('sha256')
     .update(JSON.stringify([PROMPT_VERSION, pack.page, pack.topic, pack.currency, items]))
