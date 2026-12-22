@@ -90,8 +90,12 @@ describe('transformHoldingToAPI: accountName', () => {
 
 describe('holding-classification SQL builders', () => {
   it('builds the sector from effective_sector on the given alias', () => {
-    expect(classification.holdingSectorSql('h')).toBe('effective_sector(h.security_id)');
-    expect(classification.holdingSectorOrNullSql('x')).toBe("NULLIF(effective_sector(x.security_id), 'Unclassified')");
+    expect(classification.holdingSectorSql('h')).toBe(
+      "CASE WHEN h.security_id IS NULL AND h.product = 'MF' THEN 'ETF / Fund' ELSE effective_sector(h.security_id) END",
+    );
+    expect(classification.holdingSectorOrNullSql('x')).toBe(
+      "NULLIF(CASE WHEN x.security_id IS NULL AND x.product = 'MF' THEN 'ETF / Fund' ELSE effective_sector(x.security_id) END, 'Unclassified')",
+    );
   });
 
   it('only returns the documented asset type keys', () => {

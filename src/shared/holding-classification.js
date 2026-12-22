@@ -23,14 +23,24 @@ function alias(name) {
     return name;
 }
 
+/** Sector label of every fund and ETF (the one effective_sector() uses). */
+const FUND_SECTOR = 'ETF / Fund';
+
 /**
  * Sector label of a holding (never NULL): effective_sector() from migration
  * 003. Funds and ETFs are 'ETF / Fund'; a holding with no securities row, or
  * whose security has no sector yet, is 'Unclassified'.
+ *
+ * Statement-imported mutual funds (holdings.product = 'MF') never get a
+ * securities row, because the market-data job does not price them (their NAV
+ * comes from AMFI). They are funds whatever the scheme, so they are
+ * 'ETF / Fund' too, the same way holdingAssetTypeSql reads product.
  * @param {string} holdingAlias - alias of the holdings table
  */
 function holdingSectorSql(holdingAlias) {
-    return `effective_sector(${alias(holdingAlias)}.security_id)`;
+    const h = alias(holdingAlias);
+    return `CASE WHEN ${h}.security_id IS NULL AND ${h}.product = 'MF' THEN '${FUND_SECTOR}' `
+        + `ELSE effective_sector(${h}.security_id) END`;
 }
 
 /**
@@ -71,6 +81,7 @@ function holdingAssetTypeSql(holdingAlias, securityAlias) {
 
 module.exports = {
     UNCLASSIFIED_SECTOR,
+    FUND_SECTOR,
     ASSET_TYPES,
     holdingSectorSql,
     holdingSectorOrNullSql,
