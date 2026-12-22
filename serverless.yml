@@ -442,7 +442,12 @@ functions:
             allowCredentials: false
     environment:
       FUNCTION_NAME: chat
-      CHAT_MODEL_ID: ${env:CHAT_MODEL_ID, 'us.anthropic.claude-sonnet-4-6'}
+      # Model ids and prices: src/agent/models.ts (docs/AI_MODELS.md). Empty =
+      # that file's default. Set one only to try a model without a code change.
+      CHAT_MODEL_ID: ${env:CHAT_MODEL_ID, ''}
+      SUMMARY_MODEL_ID: ${env:SUMMARY_MODEL_ID, ''}
+      ROUTER_LIGHT_MODEL_ID: ${env:ROUTER_LIGHT_MODEL_ID, ''}
+      MODEL_PRICES_JSON: ${env:MODEL_PRICES_JSON, ''}
       ROUTER_ENABLED: ${env:ROUTER_ENABLED, 'false'}
       # Read by the help tools only, to say when a documented feature is off
       # (src/agent/features.ts). Same sources as the functions that own them.
@@ -1511,7 +1516,10 @@ functions:
             allowCredentials: false
     environment:
       FUNCTION_NAME: spending-statements
+      # Empty = the chat model (src/agent/models.ts).
       STATEMENT_MODEL_ID: ${env:STATEMENT_MODEL_ID, ''}
+      CHAT_MODEL_ID: ${env:CHAT_MODEL_ID, ''}
+      MODEL_PRICES_JSON: ${env:MODEL_PRICES_JSON, ''}
       # Opens password-protected statement PDFs (action 'unlock').
       CAS_PARSER_FUNCTION: ${self:service}-${self:provider.stage}-casParser
       # Per-user AI spend limit for statement reading, in USD (src/agent/usage/aiUsage.ts).

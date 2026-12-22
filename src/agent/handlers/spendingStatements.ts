@@ -31,15 +31,11 @@
  * ({statementJobId}); the browser polls the job. The PDF bytes are deleted
  * when the job ends. CSV files are parsed in the browser and sent as rows.
  */
-import {
-  BedrockRuntimeClient,
-  ConverseCommand,
-  type ToolInputSchema,
-} from '@aws-sdk/client-bedrock-runtime';
 import type { APIGatewayProxyEvent, APIGatewayProxyResult } from 'aws-lambda';
 import { z } from 'zod';
 import { getAgentPool } from '../db.js';
-import { DEFAULT_CHAT_MODEL_ID } from '../loop/cost.js';
+import { extractWithTool } from '../loop/bedrock.js';
+import { MAPPING_MAX_TOKENS, ROLE_DEFAULTS, modelFor } from '../models.js';
 import { checkFeatureCap, recordAiUsage, STATEMENTS_FEATURE } from '../usage/aiUsage.js';
 import type { SpendingPool } from '../spending/db.js';
 import { corsHeaders, errorBody, INTERNAL_MESSAGE, json } from '../spending/http.js';
@@ -217,85 +213,48 @@ export function statementReadGate(db: SpendingPool, now: () => Date = () => new 
 }
 
 function bedrockModel(onUsage?: UsageSink): StatementModel {
-  const client = new BedrockRuntimeClient({ region: process.env.REGION || process.env.AWS_REGION || 'us-east-1' });
-  const modelId = process.env.STATEMENT_MODEL_ID?.trim() || DEFAULT_CHAT_MODEL_ID;
   return async (pdf, kinds) => {
-    const response = await client.send(
-      new ConverseCommand({
-        modelId,
-        system: [{ text: STATEMENT_SYSTEM_PROMPT }],
-        messages: [
-          {
-            role: 'user',
-            content: [
-              { document: { format: 'pdf', name: 'statement', source: { bytes: pdf } } },
-              { text: 'Extract every account and every transaction from this statement.' },
-            ],
-          },
-        ],
-        toolConfig: {
-          tools: [
-            {
-              toolSpec: {
-                name: STATEMENT_TOOL_NAME,
-                description: 'Record each account on the statement and every transaction.',
-                inputSchema: { json: statementToolSchema(kinds) } as unknown as ToolInputSchema,
-              },
-            },
-          ],
-          toolChoice: { tool: { name: STATEMENT_TOOL_NAME } },
-        },
-        inferenceConfig: { maxTokens: 16_000, temperature: 0 },
-      }),
-    );
-    // Recorded first: a cut-off answer was still paid for.
-    await onUsage?.({
+    const modelId = modelFor('statement');
+    const result = await extractWithTool({
       modelId,
-      inputTokens: response.usage?.inputTokens ?? 0,
-      outputTokens: response.usage?.outputTokens ?? 0,
+      system: STATEMENT_SYSTEM_PROMPT,
+      content: [
+        { document: { format: 'pdf', name: 'statement', source: { bytes: pdf } } },
+        { text: 'Extract every account and every transaction from this statement.' },
+      ],
+      tool: {
+        name: STATEMENT_TOOL_NAME,
+        description: 'Record each account on the statement and every transaction.',
+        schema: statementToolSchema(kinds),
+      },
+      maxTokens: ROLE_DEFAULTS.statement.maxTokens,
+      effort: ROLE_DEFAULTS.statement.effort,
     });
+    // Recorded first: a cut-off answer was still paid for.
+    await onUsage?.({ modelId, inputTokens: result.inputTokens, outputTokens: result.outputTokens });
     // A cut-off answer would silently drop the last transactions.
-    if (response.stopReason === 'max_tokens') throw new StatementTooLongError();
-    for (const block of response.output?.message?.content ?? []) {
-      if ('toolUse' in block && block.toolUse?.name === STATEMENT_TOOL_NAME) return block.toolUse.input;
-    }
-    return null;
+    if (result.stopReason === 'max_tokens') throw new StatementTooLongError();
+    return result.input;
   };
 }
 
 function bedrockMappingModel(onUsage?: UsageSink): MappingModel {
-  const client = new BedrockRuntimeClient({ region: process.env.REGION || process.env.AWS_REGION || 'us-east-1' });
-  const modelId = process.env.STATEMENT_MODEL_ID?.trim() || DEFAULT_CHAT_MODEL_ID;
   return async (prompt) => {
-    const response = await client.send(
-      new ConverseCommand({
-        modelId,
-        system: [{ text: MAPPING_SYSTEM_PROMPT }],
-        messages: [{ role: 'user', content: [{ text: prompt }] }],
-        toolConfig: {
-          tools: [
-            {
-              toolSpec: {
-                name: MAPPING_TOOL_NAME,
-                description: 'Record which column holds which field.',
-                inputSchema: { json: MAPPING_TOOL_SCHEMA } as unknown as ToolInputSchema,
-              },
-            },
-          ],
-          toolChoice: { tool: { name: MAPPING_TOOL_NAME } },
-        },
-        inferenceConfig: { maxTokens: 500, temperature: 0 },
-      }),
-    );
-    await onUsage?.({
+    const modelId = modelFor('statement');
+    const result = await extractWithTool({
       modelId,
-      inputTokens: response.usage?.inputTokens ?? 0,
-      outputTokens: response.usage?.outputTokens ?? 0,
+      system: MAPPING_SYSTEM_PROMPT,
+      content: [{ text: prompt }],
+      tool: {
+        name: MAPPING_TOOL_NAME,
+        description: 'Record which column holds which field.',
+        schema: MAPPING_TOOL_SCHEMA,
+      },
+      maxTokens: MAPPING_MAX_TOKENS,
+      effort: 'low',
     });
-    for (const block of response.output?.message?.content ?? []) {
-      if ('toolUse' in block && block.toolUse?.name === MAPPING_TOOL_NAME) return block.toolUse.input;
-    }
-    return null;
+    await onUsage?.({ modelId, inputTokens: result.inputTokens, outputTokens: result.outputTokens });
+    return result.input;
   };
 }
 

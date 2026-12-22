@@ -231,7 +231,7 @@ connect. No Google verification, no CASA review, no 7-day token expiry.
    ```
 7. `.env`: `GMAIL_REDIRECT_URI=https://capitalpulse.app/auth/gmail/callback`
    and `GMAIL_OAUTH_ENABLED=true`. Optional `STATEMENT_MODEL_ID` (defaults to
-   the chat Sonnet model).
+   the chat model, `docs/AI_MODELS.md`).
 8. Apply migration 011 (`src/database/migrations/README.md`).
 9. In `serverless.yml`, set `enabled: true` on the `gmailSync` schedule.
 10. Deploy backend, then web. Connect Gmail from Connections.

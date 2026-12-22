@@ -1,8 +1,10 @@
 /**
- * Haiku/Sonnet router (page 2, M9). Off unless ROUTER_ENABLED=true.
- * Haiku is the default. Sonnet is used for harder turns.
+ * Small/large model router (page 2, M9). Off unless ROUTER_ENABLED=true.
+ * The small model (models.ts routerLight) answers plain questions. The chat
+ * model is used for harder turns.
  */
-import { chatModelId, DEFAULT_CHAT_MODEL_ID, HAIKU_MODEL_ID } from './cost.js';
+import { modelFor, parseModelId } from '../models.js';
+import { chatModelId, DEFAULT_CHAT_MODEL_ID } from './cost.js';
 
 const ESCALATE_WORD = /\b(why|compare|explain|impact|trend)\b/i;
 const SYMBOL = /\b[A-Z]{2,5}(?:\.[A-Z]{1,5})?\b/g;
@@ -17,7 +19,7 @@ export function routerEnabled(): boolean {
 
 export function sonnetModelId(): string {
   const configured = chatModelId();
-  if (configured.toLowerCase().includes('haiku')) return DEFAULT_CHAT_MODEL_ID;
+  if (isHaikuModel(configured)) return DEFAULT_CHAT_MODEL_ID;
   return configured;
 }
 
@@ -38,9 +40,10 @@ export function selectChatModel(args: {
   if (args.previousEscalated || shouldEscalateMessage(args.message)) {
     return sonnetModelId();
   }
-  return HAIKU_MODEL_ID;
+  return modelFor('routerLight');
 }
 
+/** True for the router's small model (any Haiku, or whatever ROUTER_LIGHT_MODEL_ID names). */
 export function isHaikuModel(modelId: string): boolean {
-  return modelId.toLowerCase().includes('haiku');
+  return modelId === modelFor('routerLight') || parseModelId(modelId)?.family === 'haiku';
 }
