@@ -1,5 +1,5 @@
 -- =============================================================================
--- Migration 022: account type on every holding, and unknown cost stored as
+-- Migration 023: account type on every holding, and unknown cost stored as
 -- unknown (redesign review fixes). docs/UI_REDESIGN_API.md.
 --
 -- 1. holdings.account_type: the kind of account a holding sits in, written by

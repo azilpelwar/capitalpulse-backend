@@ -41,7 +41,7 @@ export const holdingAssetTypeSql: ClassificationModule['holdingAssetTypeSql'] = 
 
 export const unclassifiedSector = (): string => load().UNCLASSIFIED_SECTOR;
 
-/** Account type key of a holding as SQL (NULL when unknown; migration 022). */
+/** Account type key of a holding as SQL (NULL when unknown; migration 023). */
 export const holdingAccountTypeSql: ClassificationModule['holdingAccountTypeSql'] = (
   holdingAlias,
   plaidAccountAlias,

@@ -93,7 +93,7 @@ async function getAccountTypeAllocation(userId) {
     // One row per account type and currency (see getBrokerAllocation).
     // type is a lower snake case key (tfsa, demat, mutual_fund_folio, manual
     // ...), NULL when nothing stored says what kind of account it is.
-    // 'manual' is only a holding typed in by hand (migration 022).
+    // 'manual' is only a holding typed in by hand (migration 023).
     const query = `
         SELECT 
             ${holdingAccountTypeSql('h', 'pa')} as type,

@@ -91,7 +91,7 @@ function snakeKey(value) {
  *
  * A Plaid holding has its account's type (plaid_accounts.account_type: tfsa,
  * rrsp, brokerage ...). Every other holding carries the type its writer stored
- * in holdings.account_type (migration 022): `demat` and `mutual_fund_folio`
+ * in holdings.account_type (migration 023): `demat` and `mutual_fund_folio`
  * from statement imports, the broker's own account type from a broker API,
  * `mixed` when one row adds up units held in accounts of different types, and
  * `manual` only for a holding the user typed in by hand.

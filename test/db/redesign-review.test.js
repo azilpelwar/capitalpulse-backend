@@ -2,7 +2,7 @@
  * Redesign review fixes against the disposable CI Postgres (schema.sql +
  * migrations): GET /portfolio row fields (priceKey, securityKey, accountType,
  * displaySymbol, name, unknown cost), GET /portfolio/sparklines, the analytics
- * counts and cost-known totals, and migration 022's backfill.
+ * counts and cost-known totals, and migration 023's backfill.
  * Invented users, symbols, ISINs and amounts only.
  */
 const fs = require('fs');
@@ -339,7 +339,7 @@ const shouldRun = process.env.CI === 'true' || process.env.RUN_DB_SMOKE === '1';
         await db.query(`DELETE FROM holdings WHERE user_id = $1 AND symbol IN ('RVWTYPED', 'RVWNOCOST')`, [userId]);
     });
 
-    test('migration 022 backfills account type and unknown cost from how each row was written', async () => {
+    test('migration 023 backfills account type and unknown cost from how each row was written', async () => {
         const uid = otherId;
         await db.query(`DELETE FROM holdings WHERE user_id = $1`, [uid]);
         const imp = await db.queryOne(
@@ -363,7 +363,7 @@ const shouldRun = process.env.CI === 'true' || process.env.RUN_DB_SMOKE === '1';
                ($1, '1/2', 'INF0REVIEW60', 'Folio Fund No Cost', 10, NULL, CURRENT_DATE)`,
             [uid]
         );
-        // Rows as the code before migration 022 wrote them (cost = price when the statement had none).
+        // Rows as the code before migration 023 wrote them (cost = price when the statement had none).
         await db.query(
             `INSERT INTO holdings
                (user_id, symbol, shares, average_price, current_price, currency, broker_source, broker_account_id,
@@ -389,7 +389,7 @@ const shouldRun = process.env.CI === 'true' || process.env.RUN_DB_SMOKE === '1';
         // is rolled back: the backfill is not scoped to a user, and the other
         // suites share this database while they run.
         const sql = fs.readFileSync(
-            path.join(__dirname, '../../src/database/migrations/022_holding_account_type_cost.sql'), 'utf8'
+            path.join(__dirname, '../../src/database/migrations/023_holding_account_type_cost.sql'), 'utf8'
         ).replace(/^\s*(BEGIN|COMMIT);\s*$/gm, '');
         expect(sql).not.toMatch(/^\s*(BEGIN|COMMIT)\b/m);
         const client = await db.getPool().connect();

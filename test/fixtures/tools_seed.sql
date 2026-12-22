@@ -233,7 +233,7 @@ FROM portfolios p
 JOIN securities s ON s.market = 'US' AND s.symbol = 'TAAPL'
 WHERE p.user_id = 'user_tools_a';
 
--- Holdings typed in by hand carry account_type 'manual' (migration 022);
+-- Holdings typed in by hand carry account_type 'manual' (migration 023);
 -- the 'manual_us' lot is left with none, so it reads as "Other accounts".
 UPDATE holdings SET account_type = 'manual'
 WHERE user_id = 'user_tools_a' AND broker_source = 'manual';

@@ -522,7 +522,7 @@ when nothing stored says. The web app turns the key into words and words
 holding without a Plaid account (statement imports, Kite, Questrade) was
 reported as account type `"Manual"`, because the type was read from the Plaid
 account alone. The type is now stored on the holding by whatever writes it
-(`holdings.account_type`, migration 022) and the set is open: a new source
+(`holdings.account_type`, migration 023) and the set is open: a new source
 stores its own key and needs no change here.
 
 The same key is the `type` of `byAccountType` in
@@ -1377,7 +1377,7 @@ and changes no existing table:
 It is listed in the apply-order table of `src/database/migrations/README.md`,
 which CI uses.
 
-`src/database/migrations/022_holding_account_type_cost.sql` (review fixes). No
+`src/database/migrations/023_holding_account_type_cost.sql` (review fixes). No
 new table. Safe to run twice.
 
 | Change | What it does |
@@ -1387,7 +1387,7 @@ new table. Safe to run twice.
 | backfill of unknown cost | CAS rows whose statement has no cost (every share and bond; a fund lot with no cost in `mf_folios` or the newest `cas_positions`) get `average_price = 0`, `total_invested` and `pnl` `NULL`. Found from the import's own tables, not by comparing cost with price. No re-import is needed. |
 | backfill of zero-cost rows | any row with `average_price = 0` gets `total_invested` and `pnl` `NULL` (a broker sync with no cost had stored "invested 0") |
 
-**Order: apply 022 before deploying this code.** `GET /portfolio` and
+**Order: apply 023 before deploying this code.** `GET /portfolio` and
 `GET /analytics` read `holdings.account_type` and answer 500 until the column
 exists. The migration is safe under the old code. If a statement is imported
 between the migration and the deploy, the old code writes that import's rows
@@ -1411,7 +1411,7 @@ resource limit (350 of 500 after this change).
 
 ## Owner steps to deploy
 
-0. Review fixes: apply migration `022_holding_account_type_cost.sql` **before**
+0. Review fixes: apply migration `023_holding_account_type_cost.sql` **before**
    deploying (see [Migration](#migration)), then check `GET /portfolio`,
    `GET /portfolio/sparklines` and, signed out, `GET /public/institutions`.
    One new Lambda function (`publicInstitutions`) and one new route on
