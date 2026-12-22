@@ -32,6 +32,7 @@ import {
 } from './api.js';
 import {
   loadBankCatalog,
+  parseBankSenders,
   senderAddress,
   type BankCatalog,
   type BankCatalogEntry,
@@ -58,6 +59,8 @@ export type GmailConnectionRow = {
   clientKey: string;
   banks: BankId[];
   extraSenders: string[];
+  /** Senders the user confirmed per bank (migration 027). */
+  bankSenders: Record<string, string[]>;
   syncStatus: string | null;
   syncWatermark: number | null;
   backfillStatus: 'pending' | 'running' | 'done' | 'error';
@@ -112,6 +115,7 @@ export function mapConnectionRow(r: Record<string, unknown>): GmailConnectionRow
     clientKey: String(r.oauth_client_key ?? 'default'),
     banks,
     extraSenders: Array.isArray(r.extra_senders) ? (r.extra_senders as string[]) : [],
+    bankSenders: parseBankSenders(r.bank_senders),
     syncStatus: r.sync_status == null ? null : String(r.sync_status),
     syncWatermark: toEpoch(r.sync_watermark),
     backfillStatus: (['pending', 'running', 'done', 'error'].includes(status) ? status : 'pending') as GmailConnectionRow['backfillStatus'],
@@ -121,7 +125,7 @@ export function mapConnectionRow(r: Record<string, unknown>): GmailConnectionRow
 }
 
 const CONNECTION_COLUMNS = `id, user_id, email_address, access_token, refresh_token, token_expiry,
-  oauth_client_key, banks, extra_senders, sync_status, sync_watermark,
+  oauth_client_key, banks, extra_senders, bank_senders, sync_status, sync_watermark,
   backfill_status, backfill_page_token, backfill_processed`;
 
 export async function loadConnection(db: SpendingDb, userId: string): Promise<GmailConnectionRow | null> {
@@ -406,7 +410,7 @@ export async function applyReviewRules(
 export async function processMessage(
   db: SpendingDb,
   api: GmailApi,
-  conn: Pick<GmailConnectionRow, 'userId' | 'banks' | 'extraSenders'>,
+  conn: Pick<GmailConnectionRow, 'userId' | 'banks' | 'extraSenders' | 'bankSenders'>,
   messageId: string,
   categories: CategoryContext,
   catalog: BankCatalog,
@@ -414,7 +418,7 @@ export async function processMessage(
   templates: TemplateMap = new Map(),
 ): Promise<{ outcome: MessageOutcome; receivedAt: number | null }> {
   const email = extractEmail(await api.getMessage(messageId));
-  const sel: SenderSelection = { banks: conn.banks, extraSenders: conn.extraSenders };
+  const sel: SenderSelection = { banks: conn.banks, extraSenders: conn.extraSenders, bankSenders: conn.bankSenders };
   const sender = senderAddress(email.from) ?? '';
   const allowed = catalog.selectedSenders(sel).includes(sender);
   const bank = allowed ? catalog.bankForSender(sender, sel) : null;
@@ -526,7 +530,7 @@ const REPARSE_BATCH = 200;
 export async function reparseReview(
   db: SpendingDb,
   api: GmailApi,
-  conn: Pick<GmailConnectionRow, 'userId' | 'banks' | 'extraSenders'>,
+  conn: Pick<GmailConnectionRow, 'userId' | 'banks' | 'extraSenders' | 'bankSenders'>,
   categories: CategoryContext,
   catalog: BankCatalog,
   rules: ReviewRules,
@@ -594,7 +598,7 @@ export async function syncConnection(
     backfill: conn.backfillStatus,
     duplicatesFlagged: 0,
   };
-  const sel: SenderSelection = { banks: conn.banks, extraSenders: conn.extraSenders };
+  const sel: SenderSelection = { banks: conn.banks, extraSenders: conn.extraSenders, bankSenders: conn.bankSenders };
   const catalog = deps.banks ?? (await loadBankCatalog(db));
 
   let api: GmailApi;

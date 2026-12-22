@@ -173,6 +173,8 @@ export type GmailApi = {
   getProfile(): Promise<{ emailAddress: string }>;
   listMessages(args: { q: string; pageToken?: string | null; maxResults?: number }): Promise<ListPage>;
   getMessage(id: string): Promise<GmailMessage>;
+  /** From, Subject and Date headers only (format=metadata); no body. */
+  getMetadata(id: string): Promise<GmailMessage>;
   /** Attachment body as base64url (messages.attachments.get, 5 quota units). */
   getAttachment(messageId: string, attachmentId: string): Promise<{ data: string }>;
 };
@@ -231,6 +233,12 @@ export function createGmailApi(
     async getMessage(id) {
       if (!/^[A-Za-z0-9]+$/.test(id)) throw new GoogleApiError('bad_message_id', 400);
       return (await get(`/messages/${id}?format=full`)) as unknown as GmailMessage;
+    },
+    async getMetadata(id) {
+      if (!/^[A-Za-z0-9]+$/.test(id)) throw new GoogleApiError('bad_message_id', 400);
+      const params = new URLSearchParams({ format: 'metadata' });
+      for (const h of ['From', 'Subject', 'Date']) params.append('metadataHeaders', h);
+      return (await get(`/messages/${id}?${params.toString()}`)) as unknown as GmailMessage;
     },
     async getAttachment(messageId, attachmentId) {
       if (!/^[A-Za-z0-9]+$/.test(messageId)) throw new GoogleApiError('bad_message_id', 400);
