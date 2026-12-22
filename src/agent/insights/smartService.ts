@@ -1,0 +1,177 @@
+/**
+ * When the model is asked to write a page's insights, and what it costs.
+ *
+ * The newest run of a (user, page) is served as long as the facts are the
+ * same. When they changed, a new run is made only if the last one is older
+ * than `minHoursBetweenRuns` (default 20: about once a day per page), the
+ * user and the app are inside the AI budget, and the feature is on. In every
+ * other case the stored run (or nothing) comes back and the page keeps its
+ * rule-based insights for whatever the stored run does not cover.
+ *
+ * Every run stores its cost on `ai_insight_runs.cost_usd`; `checkUsageCaps`
+ * adds those rows to the user's chat spend, so insights and Ask AI share one
+ * budget.
+ */
+import { checkUsageCaps } from '../loop/caps.js';
+import { chatModelId, costUsd } from '../loop/cost.js';
+import type { BedrockClient } from '../loop/types.js';
+import type { ToolDb } from '../tools/registry.js';
+import {
+  buildSystemPrompt,
+  buildUserText,
+  checkModelOutput,
+  factsHash,
+  numberPack,
+  type FactPack,
+  type SmartInsight,
+} from './smart.js';
+
+export const DEFAULT_MIN_HOURS_BETWEEN_RUNS = 20;
+/** Fewer facts than this and there is nothing to connect: the rules are enough. */
+export const MIN_ITEMS_FOR_AI = 2;
+export const INSIGHTS_MAX_OUTPUT_TOKENS = 1200;
+/** API Gateway gives up at 29 s; stop before that so the page gets an answer. */
+export const INSIGHTS_TIMEOUT_MS = 24_000;
+
+export type SmartStatus =
+  /** Insights written for exactly these facts. */
+  | 'ready'
+  /** Insights written earlier today for slightly different facts. */
+  | 'stale'
+  /** Nothing to show: the page uses its rules. `reason` says why. */
+  | 'none';
+
+export type SmartReason = 'off' | 'budget' | 'few_facts' | 'model_failed' | 'not_set_up';
+
+export type SmartResponse = {
+  status: SmartStatus;
+  reason?: SmartReason;
+  generatedAt: string | null;
+  insights: SmartInsight[];
+};
+
+export function insightsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.AI_INSIGHTS_MODE !== 'off';
+}
+
+export function insightsModelId(env: NodeJS.ProcessEnv = process.env): string {
+  const own = env.INSIGHTS_MODEL_ID?.trim();
+  return own && own.length > 0 ? own : chatModelId();
+}
+
+export function minHoursBetweenRuns(env: NodeJS.ProcessEnv = process.env): number {
+  const n = Number(env.AI_INSIGHTS_MIN_HOURS);
+  return Number.isFinite(n) && n >= 0 && env.AI_INSIGHTS_MIN_HOURS?.trim() !== '' ? n : DEFAULT_MIN_HOURS_BETWEEN_RUNS;
+}
+
+/** Postgres "relation does not exist": migration 032 is not applied yet. */
+export function tableMissing(error: unknown): boolean {
+  return (error as { code?: string } | null)?.code === '42P01';
+}
+
+type RunRow = { facts_hash: string; result: unknown; created_at: string | Date };
+
+function storedInsights(result: unknown): SmartInsight[] {
+  const list = (result as { insights?: unknown } | null)?.insights;
+  return Array.isArray(list) ? (list as SmartInsight[]) : [];
+}
+
+export async function smartInsights(
+  deps: { db: ToolDb; bedrock: () => BedrockClient; now?: Date; env?: NodeJS.ProcessEnv },
+  userId: string,
+  pack: FactPack,
+): Promise<SmartResponse> {
+  const env = deps.env ?? process.env;
+  const now = deps.now ?? new Date();
+  const none = (reason: SmartReason): SmartResponse => ({ status: 'none', reason, generatedAt: null, insights: [] });
+  if (!insightsEnabled(env)) return none('off');
+
+  let last: RunRow | undefined;
+  try {
+    const found = await deps.db.query(
+      `SELECT facts_hash, result, created_at
+         FROM ai_insight_runs
+        WHERE user_id = $1 AND page = $2
+        ORDER BY created_at DESC, id DESC
+        LIMIT 1`,
+      [userId, pack.page],
+    );
+    last = found.rows[0] as RunRow | undefined;
+  } catch (error) {
+    if (tableMissing(error)) return none('not_set_up');
+    throw error;
+  }
+
+  const hash = factsHash(pack);
+  const stored = (status: SmartStatus, reason?: SmartReason): SmartResponse => ({
+    status,
+    ...(reason ? { reason } : {}),
+    generatedAt: new Date(last!.created_at).toISOString(),
+    insights: storedInsights(last!.result),
+  });
+  if (last && last.facts_hash === hash) return stored('ready');
+
+  if (pack.items.length < MIN_ITEMS_FOR_AI) return last ? stored('stale', 'few_facts') : none('few_facts');
+  if (last) {
+    const ageHours = (now.getTime() - new Date(last.created_at).getTime()) / 3_600_000;
+    if (ageHours < minHoursBetweenRuns(env)) return stored('stale');
+  }
+  const caps = await checkUsageCaps(deps.db, userId, now, { countMessageBurst: false });
+  if (!caps.ok) return last ? stored('stale', 'budget') : none('budget');
+
+  const modelId = insightsModelId(env);
+  const numbered = numberPack(pack);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), INSIGHTS_TIMEOUT_MS);
+  let completed: { text: string; inputTokens: number; outputTokens: number };
+  try {
+    completed = await deps.bedrock().complete({
+      modelId,
+      system: buildSystemPrompt(pack.topic),
+      userText: buildUserText(pack, numbered),
+      maxTokens: INSIGHTS_MAX_OUTPUT_TOKENS,
+      signal: controller.signal,
+    });
+  } catch (error) {
+    console.error('smart insights model call failed', { page: pack.page, name: (error as Error)?.name });
+    return last ? stored('stale', 'model_failed') : none('model_failed');
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const checked = checkModelOutput(completed.text, pack, numbered);
+  const cost = costUsd(modelId, completed.inputTokens, completed.outputTokens);
+  console.log('smart insights run', {
+    page: pack.page,
+    items: pack.items.length,
+    kept: checked.insights.length,
+    dropped: checked.dropped,
+    inputTokens: completed.inputTokens,
+    outputTokens: completed.outputTokens,
+    costUsd: cost,
+  });
+  // Stored even when nothing passed the checks: the call was paid for, and the
+  // row stops the same facts from being sent again today.
+  await deps.db.query(
+    `INSERT INTO ai_insight_runs (user_id, page, facts_hash, result, model_id, input_tokens, output_tokens, cost_usd, created_at)
+     VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8, $9)`,
+    [
+      userId,
+      pack.page,
+      hash,
+      JSON.stringify({ insights: checked.insights }),
+      modelId.slice(0, 120),
+      completed.inputTokens,
+      completed.outputTokens,
+      cost,
+      now.toISOString(),
+    ],
+  );
+  // Keep a short history per page: enough for the budget sums of this month.
+  await deps.db.query(
+    `DELETE FROM ai_insight_runs
+      WHERE user_id = $1 AND page = $2 AND created_at < $3::timestamptz - interval '62 days'`,
+    [userId, pack.page, now.toISOString()],
+  );
+  return { status: 'ready', generatedAt: now.toISOString(), insights: checked.insights };
+}

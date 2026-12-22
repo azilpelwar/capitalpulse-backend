@@ -1603,6 +1603,36 @@ functions:
     environment:
       FUNCTION_NAME: insight-preferences
 
+  # AI-written insights for a page ("Worth a look", "What stands out"): the web
+  # app sends the facts it worked out, a model words and connects them, the
+  # server checks every value. Cost counts toward the user's AI budget.
+  # AI_INSIGHTS_MODE=off turns it off (pages keep their rule insights).
+  smartInsights:
+    handler: dist/handlers/smartInsights.handler
+    timeout: 29
+    memorySize: 512
+    events:
+      - http:
+          path: /insights/smart
+          method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+    environment:
+      FUNCTION_NAME: smart-insights
+      CHAT_MODEL_ID: ${env:CHAT_MODEL_ID, 'us.anthropic.claude-sonnet-4-6'}
+      INSIGHTS_MODEL_ID: ${env:INSIGHTS_MODEL_ID, ''}
+      AI_INSIGHTS_MODE: ${env:AI_INSIGHTS_MODE, 'on'}
+      AI_INSIGHTS_MIN_HOURS: ${env:AI_INSIGHTS_MIN_HOURS, '20'}
+
   # Self-serve data export and account deletion. Deletion removes Plaid items
   # at Plaid, revokes Google tokens, deletes every row of the user and then
   # the Clerk user (needs the CLERK_SECRET_KEY parameter, docs/SECRETS.md).

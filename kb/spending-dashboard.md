@@ -38,7 +38,7 @@ Pick a category under **By category**. Above the purchases you then see what the
 
 - On the **To review** tab, **Not counted** lists what was left out and why. If something is real spending, use the count option there. You can also choose whether payments to people count.
 - In **Money in**, you can mark an amount as a refund or as not income.
-- **Worth a look** points out things like unusual or duplicate-looking charges.
+- **Worth a look** points out things like unusual or duplicate-looking charges. Insights with a small **AI** mark are worded by AI from numbers the app worked out.
 
 ## Why a purchase is missing
 
