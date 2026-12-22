@@ -15,7 +15,16 @@ A display link opens a read-only spending view without signing in, for example o
 
 You can have up to 10 links, and revoke any of them there. A revoked link stops working.
 
-Anyone with the link can see that spending view, so share it only with people you trust. It doesn't show holdings and can't change anything.
+## What a display link shows
+
+- Spending today, in the last 7 days and this month, compared with the week before and with the same time last month.
+- This month by category, as a ring and a list. When there are more categories than fit, the last row adds up the rest, so the rows match the month's total.
+- Spending on each of the last 30 days, with the average day as a dashed line.
+- The last purchases, with the merchant, day, category and amount.
+
+The small phone version shows today, this month, the biggest categories and the last 3 purchases.
+
+Anyone with the link can see that spending view, so share it only with people you trust. It doesn't show holdings, account balances, income or card numbers, and can't change anything.
 
 ## Why a display link doesn't open
 

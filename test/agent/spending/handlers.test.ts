@@ -286,6 +286,12 @@ describe('handlers without a DB', () => {
     );
     expect(res.body).not.toContain('777.77');
     expect(res.body).not.toContain('OTHER USER');
+    // The link is readable without signing in: no income, bank names per card or card digits.
+    const feed = JSON.parse(res.body) as Record<string, unknown> & { recent: Array<{ merchant: string; cardLabel: string }> };
+    expect(feed).not.toHaveProperty('moneyIn');
+    expect(feed.byCard).toEqual([]);
+    expect(feed.recent.map((t) => [t.merchant, t.cardLabel])).toEqual([['EXAMPLE GROCER', '']]);
+    expect(res.body).not.toContain('••');
   });
 
   it('summary handler returns the contract shape for the caller only', async () => {

@@ -108,7 +108,7 @@ Plaid Link (purpose 'spending')
 | `POST /spending/widget-tokens` | clerkAuthorizer | `{label}` → `{id, token, label, createdAt}`; token shown once, max 10 active |
 | `GET /spending/widget-tokens` | clerkAuthorizer | `{enabled, tokens:[{id,label,createdAt,lastUsedAt}]}` (no hashes); `enabled` is false while `GET /spending/widget` is switched off |
 | `DELETE /spending/widget-tokens/{id}` | clerkAuthorizer | `{revoked:true}`; another user's id → 404 |
-| `GET /spending/widget?tz=` | **`X-Widget-Token`** | Same `SpendingSummary`; 404 unless `SPENDING_WIDGET_ENABLED=true` |
+| `GET /spending/widget?tz=` | **`X-Widget-Token`** | `SpendingSummary` without income and card details (`moneyIn` absent, `byCard` empty, `cardLabel` blank); 404 unless `SPENDING_WIDGET_ENABLED=true` |
 | `POST /plaid {action:'create_link_token', purpose:'spending'}` | clerkAuthorizer | `{link_token, expiration}` |
 | `POST /plaid {action:'exchange_token', public_token, purpose:'spending'}` | clerkAuthorizer | `{success, message, item_id, institution}`; runs an initial sync, never fails on it |
 | `POST /plaid {action:'sync_transactions'}` | clerkAuthorizer | `{added, modified, removed}` for the caller's items |
