@@ -1,20 +1,18 @@
 /**
- * Model prices for cost tracking (page 2). USD per million tokens.
- * Sonnet 4.6 input 3 / output 15; Haiku 4.5 input 1 / output 5.
+ * Chat limits and cost tracking. Model ids and prices live in ../models.ts;
+ * the names below are kept so existing imports keep working.
  */
-export const DEFAULT_CHAT_MODEL_ID = 'us.anthropic.claude-sonnet-4-6';
+import { ROLE_DEFAULTS, modelFor, priceFor } from '../models.js';
 
-export const HAIKU_MODEL_ID =
-  'us.anthropic.claude-haiku-4-5-20251001-v1:0';
+/** The chat model when CHAT_MODEL_ID is not set. */
+export const DEFAULT_CHAT_MODEL_ID = ROLE_DEFAULTS.chat.modelId;
 
-export const MODEL_PRICES = {
-  [DEFAULT_CHAT_MODEL_ID]: { inputPerMillion: 3, outputPerMillion: 15 },
-  [HAIKU_MODEL_ID]: { inputPerMillion: 1, outputPerMillion: 5 },
-} as const;
+/** The small model the router uses when ROUTER_ENABLED is on. */
+export const HAIKU_MODEL_ID = ROLE_DEFAULTS.routerLight.modelId;
 
-export type PricedModelId = keyof typeof MODEL_PRICES;
-
-export const MAX_OUTPUT_TOKENS = 2048;
+/** Room for the answer plus the model's thinking, which counts as output. */
+export const MAX_OUTPUT_TOKENS = ROLE_DEFAULTS.chat.maxTokens;
+/** Sent only to models that still accept temperature (Claude 4.x and older). */
 export const TEMPERATURE = 0.2;
 
 /** Max tool invocations in one user turn. The 9th is a TOOL_LIMIT tool error. */
@@ -40,18 +38,22 @@ export function userMessagesPerMinute(): number {
 export const HISTORY_LIMIT = 20;
 
 export function chatModelId(): string {
-  const fromEnv = process.env.CHAT_MODEL_ID?.trim();
-  return fromEnv && fromEnv.length > 0 ? fromEnv : DEFAULT_CHAT_MODEL_ID;
+  return modelFor('chat');
 }
 
-export function pricesForModel(modelId: string): {
+export function pricesForModel(
+  modelId: string,
+  inputTokens = 0,
+): {
   inputPerMillion: number;
   outputPerMillion: number;
 } {
-  if (modelId === HAIKU_MODEL_ID || modelId.toLowerCase().includes('haiku')) {
-    return MODEL_PRICES[HAIKU_MODEL_ID];
+  const price = priceFor(modelId);
+  const long = price.longContext;
+  if (long && inputTokens > long.aboveInputTokens) {
+    return { inputPerMillion: long.inputPerMillion, outputPerMillion: long.outputPerMillion };
   }
-  return MODEL_PRICES[DEFAULT_CHAT_MODEL_ID];
+  return { inputPerMillion: price.inputPerMillion, outputPerMillion: price.outputPerMillion };
 }
 
 /** Round to 6 decimal places to match messages.cost_usd numeric(10,6). */
@@ -60,7 +62,7 @@ export function costUsd(
   inputTokens: number,
   outputTokens: number,
 ): number {
-  const prices = pricesForModel(modelId);
+  const prices = pricesForModel(modelId, inputTokens);
   const raw =
     (inputTokens * prices.inputPerMillion +
       outputTokens * prices.outputPerMillion) /

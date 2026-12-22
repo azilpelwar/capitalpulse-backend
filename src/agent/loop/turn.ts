@@ -126,8 +126,12 @@ type ToolRequest = {
   invalid: boolean;
 };
 
-type LiveResponse = {
+export type LiveResponse = {
   texts: string[];
+  /** Text per content block, to rebuild the reply in the order it arrived. */
+  textByIndex: Map<number, string>;
+  /** Thinking blocks of this model call, by content block index. */
+  reasoning: Map<number, { text: string; signature?: string; redacted?: Uint8Array }>;
   tools: Map<
     number,
     { toolUseId: string; name: string; json: string; closed: boolean }
@@ -309,7 +313,7 @@ export async function runChatTurn(args: {
           enabled: true,
           message: args.message,
           previousEscalated:
-            previous != null && previous.toLowerCase().includes('sonnet'),
+            previous != null && !isHaikuModel(previous),
         });
       }
 
@@ -511,7 +515,12 @@ export async function runChatTurn(args: {
           costUsd: callCost,
           latencyMs: modelCalls[modelCalls.length - 1]?.latencyMs ?? 0,
         });
-        messages.push({ role: 'assistant', content: assistantBlocks });
+        // The stored row has no thinking blocks. The copy sent back with the
+        // tool results must carry them, unchanged and in their original order.
+        messages.push({
+          role: 'assistant',
+          content: withReasoning(live, requests, assistantBlocks),
+        });
 
         const outcomes = await runTools({
           requests,
@@ -697,6 +706,7 @@ function mapStop(
       return 'max_tokens';
     case 'content_filtered':
     case 'guardrail_intervened':
+    case 'refusal':
       return 'content_filtered';
     case 'tool_use':
       return 'tool_use';
@@ -711,7 +721,56 @@ function mapStop(
   }
 }
 
-function toolRequests(live: LiveResponse): ToolRequest[] {
+/**
+ * The assistant message to send back with tool results. When the model
+ * returned thinking blocks, rebuild the message in the order the blocks
+ * arrived, thinking included. Otherwise it is the stored message.
+ */
+export function withReasoning(
+  live: LiveResponse,
+  requests: ToolRequest[],
+  stored: ChatContentBlock[],
+): ChatContentBlock[] {
+  if (live.reasoning.size === 0) return stored;
+  const byId = new Map(requests.map((req) => [req.toolUseId, req]));
+  const indexes = new Set<number>([
+    ...live.reasoning.keys(),
+    ...live.textByIndex.keys(),
+    ...live.tools.keys(),
+  ]);
+  const blocks: ChatContentBlock[] = [];
+  for (const index of [...indexes].sort((a, b) => a - b)) {
+    const thought = live.reasoning.get(index);
+    if (thought) {
+      blocks.push({
+        reasoningContent: thought.redacted
+          ? { redactedContent: thought.redacted }
+          : {
+              reasoningText:
+                thought.signature != null
+                  ? { text: thought.text, signature: thought.signature }
+                  : { text: thought.text },
+            },
+      });
+      continue;
+    }
+    const text = live.textByIndex.get(index);
+    if (text != null) {
+      if (text.length > 0) blocks.push({ text });
+      continue;
+    }
+    const tool = live.tools.get(index);
+    const req = tool ? byId.get(tool.toolUseId) : undefined;
+    if (req) {
+      blocks.push({
+        toolUse: { toolUseId: req.toolUseId, name: req.name, input: req.input },
+      });
+    }
+  }
+  return blocks;
+}
+
+export function toolRequests(live: LiveResponse): ToolRequest[] {
   const requests: ToolRequest[] = [];
   const indexes = [...live.tools.keys()].sort((a, b) => a - b);
   for (const index of indexes) {
@@ -796,9 +855,11 @@ async function streamModel(args: {
   return 'model_error';
 }
 
-function emptyLive(): LiveResponse {
+export function emptyLive(): LiveResponse {
   return {
     texts: [],
+    textByIndex: new Map(),
+    reasoning: new Map(),
     tools: new Map(),
     stopReason: null,
     inputTokens: 0,
@@ -806,7 +867,7 @@ function emptyLive(): LiveResponse {
   };
 }
 
-function applyEvent(
+export function applyEvent(
   live: LiveResponse,
   event: ModelEvent,
   emitText: (text: string) => void,
@@ -814,8 +875,17 @@ function applyEvent(
   switch (event.type) {
     case 'text':
       live.texts.push(event.text);
+      live.textByIndex.set(event.index, (live.textByIndex.get(event.index) ?? '') + event.text);
       emitText(event.text);
       return;
+    case 'reasoning': {
+      const block = live.reasoning.get(event.index) ?? { text: '' };
+      if (event.text) block.text += event.text;
+      if (event.signature) block.signature = (block.signature ?? '') + event.signature;
+      if (event.redacted) block.redacted = event.redacted;
+      live.reasoning.set(event.index, block);
+      return;
+    }
     case 'tool_start':
       live.tools.set(event.index, {
         toolUseId: event.toolUseId,

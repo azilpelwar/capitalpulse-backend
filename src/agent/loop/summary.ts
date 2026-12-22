@@ -1,15 +1,17 @@
 /**
- * When a conversation has more than 20 messages, Haiku summarizes everything
+ * When a conversation has more than 20 messages, the summary model summarizes everything
  * older than the last 20. The summary is the first context message. Its cost
  * is stored on a system row so the next cap check includes it.
  */
 import type { ToolDb } from '../tools/registry.js';
-import { HAIKU_MODEL_ID, costUsd } from './cost.js';
+import { ROLE_DEFAULTS, modelFor } from '../models.js';
+import { costUsd } from './cost.js';
 import type { BedrockClient } from './types.js';
 import { blocksFromContent } from './store.js';
 
 const SUMMARY_WORD_CAP = 300;
-const SUMMARY_MAX_TOKENS = 512;
+/** The summary is short; the rest is room for thinking, which counts as output. */
+const SUMMARY_MAX_TOKENS = ROLE_DEFAULTS.summary.maxTokens;
 
 const SUMMARY_SYSTEM = [
   'Summarize the earlier conversation in at most 300 words.',
@@ -93,15 +95,16 @@ export async function maybeSummarize(
   }
 
   const transcript = transcriptOf(older, head.summary);
+  const summaryModelId = modelFor('summary');
   const completed = await bedrock.complete({
-    modelId: HAIKU_MODEL_ID,
+    modelId: summaryModelId,
     system: SUMMARY_SYSTEM,
     userText: transcript,
     maxTokens: SUMMARY_MAX_TOKENS,
     signal,
   });
   const summary = capWords(completed.text);
-  const price = costUsd(HAIKU_MODEL_ID, completed.inputTokens, completed.outputTokens);
+  const price = costUsd(summaryModelId, completed.inputTokens, completed.outputTokens);
   const lastOlder = older[older.length - 1]!;
   await db.query(
     `UPDATE conversations
@@ -122,7 +125,7 @@ export async function maybeSummarize(
       conversationId,
       userId,
       JSON.stringify({ summaryCost: true }),
-      HAIKU_MODEL_ID,
+      summaryModelId,
       completed.inputTokens,
       completed.outputTokens,
       price,

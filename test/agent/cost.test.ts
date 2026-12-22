@@ -4,10 +4,16 @@ import { costUsd, HAIKU_MODEL_ID, DEFAULT_CHAT_MODEL_ID } from '../../src/agent/
 import { nextUtcMidnight, nextUtcMonth } from '../../src/agent/loop/caps';
 
 describe('cost and cap clocks', () => {
-  it('prices Sonnet 4.6 at 3/15 and Haiku 4.5 at 1/5 per million', () => {
-    expect(costUsd(DEFAULT_CHAT_MODEL_ID, 1_000_000, 0)).toBe(3);
-    expect(costUsd(DEFAULT_CHAT_MODEL_ID, 0, 1_000_000)).toBe(15);
-    expect(costUsd(HAIKU_MODEL_ID, 1_000_000, 1_000_000)).toBe(6);
+  it('prices Sonnet 5.6 at 2/10 and keeps the older models at their own prices', () => {
+    expect(costUsd(DEFAULT_CHAT_MODEL_ID, 1_000_000, 0)).toBe(2);
+    expect(costUsd(DEFAULT_CHAT_MODEL_ID, 0, 1_000_000)).toBe(10);
+    expect(costUsd('us.anthropic.claude-sonnet-4-6', 1_000_000, 1_000_000)).toBe(18);
+    expect(costUsd('us.anthropic.claude-haiku-4-5-20251001-v1:0', 1_000_000, 1_000_000)).toBe(6);
+  });
+
+  it('prices Haiku 5.5 by prompt size', () => {
+    expect(costUsd(HAIKU_MODEL_ID, 100_000, 100_000)).toBe(0.06);
+    expect(costUsd(HAIKU_MODEL_ID, 200_000, 100_000)).toBe(0.35);
   });
 
   it('daily reset is next UTC midnight and monthly reset is the 1st [test]', () => {
