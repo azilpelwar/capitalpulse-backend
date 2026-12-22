@@ -10,7 +10,7 @@
  *   currencies are reported per currency and never added in (no FX here).
  * - dates are calendar dates; "today" comes from the caller's IANA time zone.
  */
-import { normalizeMerchantKey } from './categories.js';
+import { merchantGroup } from './merchantGroup.js';
 import type { SpendingDb } from './db.js';
 import {
   fromCents,
@@ -294,9 +294,13 @@ function dailySeries(rows: readonly SpendRow[], r: DateRange): { date: string; t
   return out;
 }
 
-/** Merchant key for grouping; falls back to the raw text when nothing is left. */
+/**
+ * Merchant key for grouping at read time: the same merchant written with a
+ * store number, a web ending or a province is one key (merchantGroup.ts).
+ * Stored category picks keep their own key (normalizeMerchantKey).
+ */
 export function merchantGroupKey(merchant: string): string {
-  return normalizeMerchantKey(merchant) || merchant.trim().toUpperCase().slice(0, 100) || 'UNKNOWN';
+  return merchantGroup(merchant).key;
 }
 
 function mostCommon(values: readonly string[]): string {
@@ -376,11 +380,12 @@ export function buildSpendingPeriod(
   }
   const merchantAgg = new Map<string, { cents: number; count: number; names: string[]; categories: string[] }>();
   for (const r of currentSpend) {
-    const k = merchantGroupKey(r.merchant);
+    const group = merchantGroup(r.merchant);
+    const k = group.key;
     const agg = merchantAgg.get(k) ?? { cents: 0, count: 0, names: [], categories: [] };
     agg.cents += toCents(r.amount);
     agg.count += 1;
-    agg.names.push(r.merchant);
+    agg.names.push(group.display);
     agg.categories.push(toCategoryKey(r.category, customKeys));
     merchantAgg.set(k, agg);
   }

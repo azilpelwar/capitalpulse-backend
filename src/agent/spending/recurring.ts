@@ -10,13 +10,22 @@
  * `detectRecurring` and `buildInsights` are pure.
  *
  * Ids are derived from the facts so they do not change between calls:
- *   series  rec_<sha256(merchantKey|currency|cadence|ordinal)[0..16]>
+ *   series  rec_<sha256(idKey|currency|cadence|ordinal)[0..16]>
  *   flag    <kind>:<series id or scope>:<date or month of the fact>
  * `ordinal` is 0 unless one merchant has several series on the same cadence;
  * those are numbered by first charge date.
+ *
+ * Charges are grouped by the read-time merchant group (merchantGroup.ts), so
+ * one merchant written several ways is one series. `idKey` is NOT that group
+ * key: it is the older per-description key (`legacyMerchantKey`) most of the
+ * series' charges carry, so an id stored before grouping was widened (a
+ * dismissal, a "not a subscription" mark, a cancel plan) still names the same
+ * series. The ids the other spellings would have had are kept as aliases and
+ * are honoured for stored marks and plans.
  */
 import { createHash } from 'node:crypto';
 import type { SpendingDb } from './db.js';
+import { legacyMerchantKey, merchantGroup } from './merchantGroup.js';
 import { addMonths, daysBetween, merchantGroupKey } from './periods.js';
 import {
   fromCents,
@@ -101,6 +110,8 @@ export type Charge = {
   pending: boolean;
   category: string;
   merchant: string;
+  /** Key of this description before grouping was widened (series ids are built on it). */
+  legacyKey?: string;
 };
 
 export type RecurringSeries = {
@@ -195,6 +206,13 @@ export interface RecurringResponse {
   upcoming: UpcomingCharge[];
   flags: InsightFlag[];
   savings: SavingsSummary;
+  /**
+   * Series the user marked "not a subscription" (`not_subscription:<series id>`
+   * in the dismissed insight preferences). They are left out of `recurring`,
+   * `upcoming`, `flags` and `savings`; listed here so the app can offer
+   * "Show again".
+   */
+  hidden: RecurringSeries[];
   /** Rule kinds the user muted; their flags are left out unless include=all. */
   muted: string[];
   customCategories: CustomCategoryRef[];
@@ -419,7 +437,25 @@ function mostCommon(values: readonly string[]): string {
   return best;
 }
 
-type DetectedSeries = RecurringSeries & { charges: Charge[] };
+type DetectedSeries = RecurringSeries & {
+  charges: Charge[];
+  /** Ids this series would have had under its charges' other spellings. */
+  aliasIds: string[];
+};
+
+/** Prefix of the dismissed-insight key that hides one series. */
+export const NOT_SUBSCRIPTION_PREFIX = 'not_subscription:';
+
+/** The older key most of these charges carry (ties: the first alphabetically), and the rest. */
+function idKeys(charges: readonly Charge[], fallback: string): { main: string; others: string[] } {
+  const counts = new Map<string, number>();
+  for (const c of charges) {
+    const k = c.legacyKey ?? fallback;
+    counts.set(k, (counts.get(k) ?? 0) + 1);
+  }
+  const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(([k]) => k);
+  return { main: ranked[0] ?? fallback, others: ranked.slice(1) };
+}
 
 export type DetectInput = {
   rows: readonly SpendRow[];
@@ -427,7 +463,7 @@ export type DetectInput = {
   customCategories: readonly CustomCategoryRef[];
 };
 
-type Grouped = { merchantKey: string; currency: string; charges: Charge[] };
+type Grouped = { merchantKey: string; currency: string; charges: Charge[]; names: Map<string, string> };
 
 function groupPurchases(input: DetectInput): Grouped[] {
   const accountById = new Map(input.accounts.map((a) => [a.id, a]));
@@ -436,10 +472,11 @@ function groupPurchases(input: DetectInput): Grouped[] {
   for (const r of input.rows) {
     const account = accountById.get(r.accountId);
     if (!account || r.isDuplicate || r.kind !== 'purchase' || !(r.amount > 0)) continue;
-    const merchantKey = merchantGroupKey(r.merchant);
+    const { key: merchantKey, display } = merchantGroup(r.merchant);
     const currency = account.currency.toUpperCase();
     const key = `${merchantKey}|${currency}`;
-    const group = groups.get(key) ?? { merchantKey, currency, charges: [] };
+    const group = groups.get(key) ?? { merchantKey, currency, charges: [], names: new Map<string, string>() };
+    group.names.set(r.id, display);
     group.charges.push({
       id: r.id,
       date: r.date,
@@ -448,6 +485,7 @@ function groupPurchases(input: DetectInput): Grouped[] {
       pending: r.pending,
       category: toCategoryKey(r.category, customKeys),
       merchant: r.merchant,
+      legacyKey: legacyMerchantKey(r.merchant),
     });
     groups.set(key, group);
   }
@@ -480,10 +518,12 @@ export function detectRecurring(input: DetectInput, today: string): DetectedSeri
       const typical =
         s.amountType === 'fixed' ? last.amount : round2(median(charges.slice(-RECENT_CHARGES).map((c) => c.amount)));
       const expectedNextDate = nextDate(last.date, s.cadence);
+      const keys = idKeys(charges, group.merchantKey);
       out.push({
-        id: seriesId(group.merchantKey, group.currency, s.cadence, ordinal),
+        id: seriesId(keys.main, group.currency, s.cadence, ordinal),
+        aliasIds: keys.others.map((k) => seriesId(k, group.currency, s.cadence, ordinal)),
         merchantKey: group.merchantKey,
-        merchant: mostCommon(charges.map((c) => c.merchant)) || group.merchantKey,
+        merchant: mostCommon(charges.map((c) => group.names.get(c.id) ?? c.merchant)) || group.merchantKey,
         category: mostCommon(charges.map((c) => c.category)),
         currency: group.currency,
         cadence: s.cadence,
@@ -558,15 +598,27 @@ export function buildInsights(
 
   const detected = detectRecurring(data, today);
   const planById = new Map(plans.map((p) => [p.seriesId, p]));
+  /** The series a stored id names: its own id, or one a spelling of it had before. */
+  const seriesOfId = (id: string) => detected.find((s) => s.id === id) ?? detected.find((s) => s.aliasIds.includes(id));
+  const marked = (s: DetectedSeries) =>
+    [s.id, ...s.aliasIds].some((id) => dismissed.has(`${NOT_SUBSCRIPTION_PREFIX}${id}`));
   for (const s of detected) {
-    const plan = planById.get(s.id);
+    const plan = planById.get(s.id) ?? s.aliasIds.map((id) => planById.get(id)).find((p) => p !== undefined);
     if (plan) s.plannedCancel = { plannedAt: plan.plannedAt };
   }
+  // "Not a subscription": out of every list and total below, listed in `hidden`.
+  const hiddenSeries = detected.filter(
+    (s) => marked(s) && (s.status === 'active' || s.plannedCancel !== null || options.includeAll === true),
+  );
+  const hiddenIds = new Set(detected.filter(marked).flatMap((s) => [s.id, ...s.aliasIds]));
   // Lapsed series are only interesting while a cancel plan points at them.
-  const visible = detected.filter((s) => s.status === 'active' || s.plannedCancel !== null || options.includeAll === true);
+  const visible = detected.filter(
+    (s) => !hiddenIds.has(s.id) && (s.status === 'active' || s.plannedCancel !== null || options.includeAll === true),
+  );
 
   const flags: InsightFlag[] = [];
   const push = (flag: Omit<InsightFlag, 'dismissed'>) => {
+    if (flag.seriesId !== null && hiddenIds.has(flag.seriesId)) return;
     flags.push({ ...flag, dismissed: dismissed.has(flag.id) });
   };
   const ofSeries = (s: DetectedSeries) => ({
@@ -653,10 +705,17 @@ export function buildInsights(
   const groups = groupPurchases(data);
   for (const plan of plans) {
     const plannedDate = localDate(new Date(plan.plannedAt), timezone);
-    const series = detected.find((s) => s.id === plan.seriesId);
+    const series = seriesOfId(plan.seriesId);
+    // A stored plan carries the key of its day: the group key, or the older per-description key.
     const pool = series
       ? series.charges
-      : (groups.find((g) => g.merchantKey === plan.merchantKey && g.currency === plan.currency)?.charges ?? []).filter(
+      : (
+          groups.find(
+            (g) =>
+              g.currency === plan.currency &&
+              (g.merchantKey === plan.merchantKey || g.charges.some((c) => c.legacyKey === plan.merchantKey)),
+          )?.charges ?? []
+        ).filter(
           (c) => c.amount >= plan.amount * 0.6 && c.amount <= plan.amount * 1.6,
         );
     const after = pool.filter((c) => c.date > plannedDate && c.date <= today);
@@ -667,7 +726,7 @@ export function buildInsights(
       kind: 'charged_after_cancel_plan',
       date: last.date,
       currency: plan.currency,
-      seriesId: plan.seriesId,
+      seriesId: series?.id ?? plan.seriesId,
       merchantKey: plan.merchantKey,
       merchant: series?.merchant ?? last.merchant,
       category: series?.category ?? last.category,
@@ -716,7 +775,7 @@ export function buildInsights(
         );
         if (refunded) continue;
         push({
-          id: `duplicate_charge:${hash(`${g.merchantKey}|${g.currency}`, 12)}:${first.date}:${toCents(first.amount)}`,
+          id: `duplicate_charge:${hash(`${first.legacyKey ?? g.merchantKey}|${g.currency}`, 12)}:${first.date}:${toCents(first.amount)}`,
           kind: 'duplicate_charge',
           date: (cluster[cluster.length - 1] as Charge).date,
           currency: g.currency,
@@ -890,6 +949,7 @@ export function buildInsights(
     }
   }
   for (const s of detected) {
+    if (hiddenIds.has(s.id)) continue;
     if (s.status === 'active' && s.plannedCancel !== null) bucket(s.currency).planned += toCents(s.yearlyCost);
   }
   const savingsOf = (c: string) => {
@@ -915,13 +975,16 @@ export function buildInsights(
       }),
   };
 
-  const recurring: RecurringSeries[] = visible
-    .map((s) => {
-      const { charges: _charges, ...rest } = s;
-      void _charges;
-      return rest;
-    })
-    .sort((a, b) => b.yearlyCost - a.yearlyCost || (a.id < b.id ? -1 : 1));
+  const publicSeries = (list: readonly DetectedSeries[]): RecurringSeries[] =>
+    list
+      .map((s) => {
+        const { charges: _charges, aliasIds: _aliasIds, ...rest } = s;
+        void _charges;
+        void _aliasIds;
+        return rest;
+      })
+      .sort((a, b) => b.yearlyCost - a.yearlyCost || (a.id < b.id ? -1 : 1));
+  const recurring = publicSeries(visible);
 
   return {
     currency,
@@ -932,6 +995,7 @@ export function buildInsights(
     upcoming,
     flags: shown,
     savings,
+    hidden: publicSeries(hiddenSeries),
     muted: [...muted].sort(),
     customCategories: [...data.customCategories],
   };
@@ -1006,7 +1070,8 @@ export async function setCancelPlan(
   const timezone = isValidTimeZone(tz) ? tz : DEFAULT_TIMEZONE;
   const today = localDate(now, timezone);
   const data = await loadSpendData(db, userId, addDays(today, -RECURRING_LOOKBACK_DAYS), today);
-  const series = detectRecurring(data, today).find((s) => s.id === id);
+  const all = detectRecurring(data, today);
+  const series = all.find((s) => s.id === id) ?? all.find((s) => s.aliasIds.includes(id));
   if (!series) return { ok: false, code: 'NOT_FOUND' };
   const result = await db.query(
     `INSERT INTO recurring_cancel_plans (user_id, series_id, merchant_key, currency, cadence, amount, planned_at)

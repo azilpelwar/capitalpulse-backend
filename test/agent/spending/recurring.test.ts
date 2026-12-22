@@ -6,6 +6,7 @@ import {
   buildInsights,
   detectRecurring,
   fitCadence,
+  NOT_SUBSCRIPTION_PREFIX,
   seriesId,
   type CancelPlan,
   type InsightFlag,
@@ -502,5 +503,107 @@ describe('dismissed and muted', () => {
     expect(out.flags.map((f) => f.date)).toEqual([...out.flags.map((f) => f.date)].sort().reverse());
     expect(out.currency).toBe('CAD');
     expect(out.savings.otherCurrencies).toEqual([{ currency: 'USD', yearly: 24, oneOff: 0, plannedCancelYearly: 0 }]);
+  });
+});
+
+describe('not a subscription', () => {
+  const stream = every(30, '2026-12-02', 6, (i) => (i >= 4 ? 17.99 : 14.99), 'Example Stream');
+  const rows = [
+    ...stream,
+    ...every(30, '2026-12-01', 6, 9, 'Example Cloud'),
+    row('2026-12-15', 42.1, 'Example Hardware', { category: 'home' }),
+    row('2026-12-16', 42.1, 'Example Hardware', { category: 'home' }),
+  ];
+  const id = seriesId('EXAMPLE STREAM', 'CAD', 'monthly', 0);
+  const cloudId = seriesId('EXAMPLE CLOUD', 'CAD', 'monthly', 0);
+  const mark = new Set([`${NOT_SUBSCRIPTION_PREFIX}${id}`]);
+  const plan: CancelPlan = { seriesId: id, merchantKey: 'EXAMPLE STREAM', currency: 'CAD', cadence: 'monthly', amount: 17.99, plannedAt: '2026-11-20T15:00:00.000Z' };
+
+  it('without the mark the series, its flags, its upcoming charge and its totals are all there', () => {
+    const out = buildInsights(dataOf(rows), NOW, TZ, { plans: [plan] });
+    expect(out.hidden).toEqual([]);
+    expect(out.recurring.map((s) => s.id).sort()).toEqual([cloudId, id].sort());
+    expect(out.flags.filter((f) => f.seriesId === id).map((f) => f.kind).sort()).toEqual(['charged_after_cancel_plan', 'price_increase']);
+    expect(out.upcoming.map((u) => u.seriesId).sort()).toEqual([cloudId, id].sort());
+    expect(out.savings.plannedCancelYearly).toBe(215.88);
+    expect(out.savings.flaggedSeries).toBe(1);
+  });
+
+  it('the mark takes the series out of recurring, upcoming, flags and savings, and lists it in hidden', () => {
+    const out = buildInsights(dataOf(rows), NOW, TZ, { plans: [plan], dismissed: mark });
+    expect(out.recurring.map((s) => s.id)).toEqual([cloudId]);
+    expect(out.upcoming.map((u) => u.seriesId)).toEqual([cloudId]);
+    expect(out.flags.filter((f) => f.seriesId !== null)).toEqual([]);
+    // Flags that are not about the series stay.
+    expect(out.flags.map((f) => f.kind)).toEqual(['duplicate_charge']);
+    expect(out.savings).toMatchObject({ yearly: 0, oneOff: 42.1, plannedCancelYearly: 0, flaggedSeries: 0 });
+    expect(out.hidden.map((s) => [s.id, s.merchant, s.status])).toEqual([[id, 'Example Stream', 'active']]);
+    expect(out.hidden[0]).not.toHaveProperty('charges');
+    expect(out.hidden[0]).not.toHaveProperty('aliasIds');
+  });
+
+  it('include=all still leaves it out of the lists; a mark for an unknown series changes nothing', () => {
+    const all = buildInsights(dataOf(rows), NOW, TZ, { dismissed: mark, includeAll: true });
+    expect(all.recurring.map((s) => s.id)).toEqual([cloudId]);
+    expect(all.hidden.map((s) => s.id)).toEqual([id]);
+    const other = buildInsights(dataOf(rows), NOW, TZ, { dismissed: new Set([`${NOT_SUBSCRIPTION_PREFIX}rec_0000000000000000`]) });
+    expect(other.hidden).toEqual([]);
+    expect(other.recurring).toHaveLength(2);
+  });
+});
+
+describe('one merchant written several ways', () => {
+  it('a series whose description never varies keeps the id it had before grouping was widened', () => {
+    const web = detectRecurring(dataOf(every(30, '2026-12-05', 6, 14.99, 'EXAMPLESTREAM.COM')), TODAY);
+    expect(web).toHaveLength(1);
+    expect(web[0]?.merchantKey).toBe('EXAMPLESTREAM');
+    expect(web[0]?.merchant).toBe('EXAMPLESTREAM');
+    // The older key kept the web ending as a word.
+    expect(web[0]?.id).toBe(seriesId('EXAMPLESTREAM COM', 'CAD', 'monthly', 0));
+
+    const store = detectRecurring(dataOf(every(30, '2026-12-05', 6, 14.99, 'EXAMPLE GYM STORE #12')), TODAY);
+    expect(store[0]?.merchantKey).toBe('EXAMPLE GYM');
+    expect(store[0]?.id).toBe(seriesId('EXAMPLE GYM STORE', 'CAD', 'monthly', 0));
+  });
+
+  it('spellings of one merchant make one series; marks and plans stored under either old id still apply', () => {
+    const spellings = ['EXAMPLE GYM.CA', 'EXAMPLE GYM #204', 'EXAMPLE GYM', 'EXAMPLE GYM.CA', 'EXAMPLE GYM STORE 12', 'EXAMPLE GYM'];
+    const mixed = every(30, '2026-12-05', 6, 14.99, 'EXAMPLE GYM').map((r, i) => ({ ...r, merchant: spellings[i] as string }));
+    const detected = detectRecurring(dataOf(mixed), TODAY);
+    expect(detected).toHaveLength(1);
+    expect(detected[0]?.chargeCount).toBe(6);
+    const mainId = seriesId('EXAMPLE GYM', 'CAD', 'monthly', 0);
+    const otherId = seriesId('EXAMPLE GYM CA', 'CAD', 'monthly', 0);
+    expect(detected[0]?.id).toBe(mainId);
+
+    for (const stored of [mainId, otherId]) {
+      const marked = buildInsights(dataOf(mixed), NOW, TZ, { dismissed: new Set([`${NOT_SUBSCRIPTION_PREFIX}${stored}`]) });
+      expect(marked.recurring).toEqual([]);
+      expect(marked.hidden.map((s) => s.id)).toEqual([mainId]);
+
+      const planned = buildInsights(dataOf(mixed), NOW, TZ, {
+        plans: [{ seriesId: stored, merchantKey: 'EXAMPLE GYM CA', currency: 'CAD', cadence: 'monthly', amount: 14.99, plannedAt: '2026-11-20T15:00:00.000Z' }],
+      });
+      expect(planned.recurring[0]?.plannedCancel).toEqual({ plannedAt: '2026-11-20T15:00:00.000Z' });
+      const flag = flagsOf(planned, 'charged_after_cancel_plan')[0];
+      expect(flag?.id).toBe(`charged_after_cancel_plan:${stored}:2026-12-05`);
+      expect(flag?.seriesId).toBe(mainId);
+    }
+  });
+
+  it('a plan stored with the older merchant key still finds the charges when no series is detected', () => {
+    const rows = [row('2026-11-01', 14.99, 'EXAMPLEGYM.CA'), row('2026-12-10', 14.99, 'EXAMPLEGYM.CA')];
+    const out = buildInsights(dataOf(rows), NOW, TZ, {
+      plans: [{ seriesId: 'rec_1111111111111111', merchantKey: 'EXAMPLEGYM CA', currency: 'CAD', cadence: 'monthly', amount: 14.99, plannedAt: '2026-11-20T15:00:00.000Z' }],
+    });
+    expect(flagsOf(out, 'charged_after_cancel_plan')).toHaveLength(1);
+  });
+
+  it('different merchants that share a first word stay separate series', () => {
+    const detected = detectRecurring(
+      dataOf([...every(30, '2026-12-05', 6, 14.99, 'EXAMPLE GYM'), ...every(30, '2026-12-03', 6, 20, 'EXAMPLE GARDEN')]),
+      TODAY,
+    );
+    expect(detected.map((s) => s.merchantKey).sort()).toEqual(['EXAMPLE GARDEN', 'EXAMPLE GYM']);
   });
 });

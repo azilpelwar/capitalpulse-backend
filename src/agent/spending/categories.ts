@@ -311,6 +311,9 @@ export const CATEGORY_RULES: ReadonlyArray<{ category: SpendingCategory; words: 
   },
 ];
 
+/** Common card-processor prefixes: "SQ *", "TST* ", "PAYPAL *", "SP * ". */
+export const PROCESSOR_PREFIX = /^\s*(SQ|TST|SP|PAYPAL|PP|IC|ZTL|DD)\s*\*\s*/iu;
+
 /**
  * Normalized merchant key used for overrides and rules: upper case, letters
  * only, store numbers and processor prefixes removed, single spaces, max 100.
@@ -319,8 +322,7 @@ export const CATEGORY_RULES: ReadonlyArray<{ category: SpendingCategory; words: 
 export function normalizeMerchantKey(merchant: string | null | undefined): string {
   if (typeof merchant !== 'string') return '';
   let s = merchant.slice(0, 300).toUpperCase();
-  // Common card-processor prefixes: "SQ *", "TST* ", "PAYPAL *", "SP * ".
-  s = s.replace(/^\s*(SQ|TST|SP|PAYPAL|PP|IC|ZTL|DD)\s*\*\s*/u, '');
+  s = s.replace(PROCESSOR_PREFIX, '');
   s = s.replace(/[^A-Z]+/g, ' ');
   const all = s.split(' ').filter((t) => t.length > 0);
   // Drop single letters left over from store codes ("#12A"), unless that
