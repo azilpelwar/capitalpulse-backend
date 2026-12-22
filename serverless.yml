@@ -1513,6 +1513,21 @@ functions:
               - Content-Type
               - Authorization
             allowCredentials: false
+      # Month-by-month spending per category (same handler, routed by path).
+      - http:
+          path: /spending/monthly
+          method: get
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
     environment:
       FUNCTION_NAME: spending-period
 
