@@ -26,6 +26,14 @@ function event(method: string, resource: string, userId: string | null, body?: u
 }
 
 const noDb = { query: async () => { throw new Error('DB must not be called'); } } as unknown as SpendingPool;
+/** Answers only the statement-reading limit check; anything else is a test failure. */
+const usageDb = (spentToday: number) =>
+  ({
+    query: async (text: string) => {
+      if (!text.includes('FROM ai_usage')) throw new Error('DB must not be called');
+      return { rows: [{ day: spentToday, month: spentToday }] };
+    },
+  }) as unknown as SpendingPool;
 const GOOD = { date: 0, description: 1, amount: 2, debit: null, credit: null, negativeIsSpend: true, dateOrder: 'YMD' };
 
 describe('csv mapping (pure)', () => {
@@ -61,7 +69,7 @@ describe('csv mapping (pure)', () => {
     expect(calls).toBe(0);
     const r = await handleStatements(
       event('POST', '/spending/statements/map-columns', 'u', { headers: ['Date', 'Amount'], shapes: ['date-iso', 'money'] }),
-      { db: noDb, mappingModel },
+      { db: usageDb(0), mappingModel },
     );
     expect(r.statusCode).toBe(422);
     expect(calls).toBe(1);
@@ -71,11 +79,22 @@ describe('csv mapping (pure)', () => {
     let seen = '';
     const r = await handleStatements(
       event('POST', '/spending/statements/map-columns', 'u', { headers: ['Date', 'Details', 'Amount'], shapes: ['date-iso', 'text', 'money-negative'] }),
-      { db: noDb, mappingModel: async (p) => { seen = p; return GOOD; } },
+      { db: usageDb(0), mappingModel: async (p) => { seen = p; return GOOD; } },
     );
     expect(r.statusCode).toBe(200);
     expect(JSON.parse(r.body).mapping).toEqual(GOOD);
     expect(seen).not.toMatch(/\d{4}-\d{2}-\d{2}/);
+  });
+
+  it('map-columns answers 429 without calling the model once the statement limit is reached', async () => {
+    let calls = 0;
+    const r = await handleStatements(
+      event('POST', '/spending/statements/map-columns', 'u', { headers: ['Date', 'Amount'], shapes: ['date-iso', 'money'] }),
+      { db: usageDb(1000), mappingModel: async () => { calls += 1; return GOOD; } },
+    );
+    expect(r.statusCode).toBe(429);
+    expect(JSON.parse(r.body).error.code).toBe('USAGE_LIMIT');
+    expect(calls).toBe(0);
   });
 });
 

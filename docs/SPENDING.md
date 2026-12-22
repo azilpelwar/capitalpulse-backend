@@ -207,3 +207,31 @@ real database.
   carry no currency.
 - `lastTransactionAt` is the calendar date (`YYYY-MM-DD`) of the newest spend
   row, not a timestamp.
+
+## AI usage limit for statement reading
+
+Reading a PDF statement and suggesting CSV columns call a model. Their cost is
+recorded per user in `ai_usage` (migration 031) and limited separately from the
+Ask AI budget (`src/agent/usage/aiUsage.ts`).
+
+| Setting (backend `.env`, then deploy) | Default | Meaning |
+| --- | --- | --- |
+| `AI_CAP_STATEMENTS_DAILY_USD` | 12 | USD of statement reading per user per UTC day |
+| `AI_CAP_STATEMENTS_MONTHLY_USD` | 15 | USD per user per calendar month (UTC) |
+
+These are environment variables on the `spendingStatements` function. Nothing in
+the app can change them. At the limit a PDF in an import stays queued and is
+read after the reset (`paused_until`); the old single-PDF route and
+`map-columns` answer 429 `USAGE_LIMIT`. Before migration 031 is applied nothing
+is recorded and nothing is refused.
+
+What a user has spent:
+
+```sql
+SELECT user_id, date_trunc('day', created_at) AS day, count(*) AS calls, sum(cost_usd) AS usd
+  FROM ai_usage WHERE feature = 'statements' GROUP BY 1, 2 ORDER BY 2 DESC;
+```
+
+Any other feature that calls a model outside chat should call `checkFeatureCap`
+before and `recordAiUsage` after, with its own feature label; it gets the
+default limits (5 a day, 15 a month) until `AI_CAP_<FEATURE>_*` is set.

@@ -253,6 +253,7 @@ describe('account request validation (no DB)', () => {
         ['settings.emailParseTemplates', doc.settings.emailParseTemplates],
         ['history.portfolioSnapshots', doc.history.portfolioSnapshots],
         ['history.holdingSnapshots', doc.history.holdingSnapshots],
+        ['history.aiUsage', doc.history.aiUsage],
         ['imports.statements', doc.imports.statements],
         ['imports.positions', doc.imports.positions],
         ['imports.mutualFundFolios', doc.imports.mutualFundFolios],

@@ -1342,7 +1342,7 @@ type AccountExport = {
   memories: ExportRow[];
   chat: { conversations: ExportRow[]; messages: ExportRow[]; pendingActions: ExportRow[] };
   settings: { insightPreferences: ExportRow[]; recurringCancelPlans: ExportRow[]; statementMappings: ExportRow[]; emailReviewRules: ExportRow[]; emailParseTemplates: ExportRow[] };
-  history: { portfolioSnapshots: ExportRow[]; holdingSnapshots: ExportRow[] };
+  history: { portfolioSnapshots: ExportRow[]; holdingSnapshots: ExportRow[]; aiUsage: ExportRow[] };
   imports: { statements: ExportRow[]; positions: ExportRow[]; mutualFundFolios: ExportRow[]; statementJobs: ExportRow[]; emailAlerts: ExportRow[]; captureEvents: ExportRow[] };
   /** Securities the rows above point at through `security_id`. */
   securities: ExportRow[];
