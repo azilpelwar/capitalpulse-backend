@@ -6,8 +6,9 @@ covers: [src/agent/loop/prompt.ts, src/agent/tools/index.ts, src/agent/contract.
 
 ## It can
 
-- Answer questions about your holdings, net worth, prices, exchange rates, allocation, bank transactions and watchlist, using your data.
-- Draw charts.
+- Answer questions about your holdings, net worth, prices, exchange rates, allocation, card spending, bank transactions and watchlist, using your data.
+- Answer spending questions for a period, a category or a merchant, such as "Why is Dining up?" or "How much did I spend on groceries last month?". It compares the period with the one before, names the merchants behind the change and lists the purchases. This works for categories you made yourself too.
+- Draw charts, including spending by category, by merchant and month by month.
 - Explain finance terms, and how CapitalPulse works: set-up steps, what is supported, and why something behaves as it does.
 - Check which of your connections need attention and which banks can be connected.
 - Change your watchlist or saved memories, after you confirm on a card.

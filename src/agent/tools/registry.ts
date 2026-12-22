@@ -34,6 +34,14 @@ export type ToolContext = {
    * pending_actions row. Falls back to `db` when not set (tests, local).
    */
   writeDb?: ToolDb;
+  /**
+   * The user's IANA time zone, as their browser reported it (already
+   * validated). Decides what "today" and "this month" mean for spending.
+   * Not set: the spending default (America/Toronto).
+   */
+  timezone?: string;
+  /** Clock for tools that depend on "today". Tests set it; production leaves it out. */
+  now?: () => Date;
 };
 
 export type ToolDefinition<I extends z.ZodTypeAny = z.ZodTypeAny> = {

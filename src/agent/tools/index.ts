@@ -69,6 +69,12 @@ export {
   type GetTransactionsInput,
   type TransactionRow,
 } from './get_transactions.js';
+export { getSpendingInput, getSpendingTool, type GetSpendingInput } from './get_spending.js';
+export {
+  getSpendingTrendInput,
+  getSpendingTrendTool,
+  type GetSpendingTrendInput,
+} from './get_spending_trend.js';
 export {
   getWatchlistHandler,
   getWatchlistInput,

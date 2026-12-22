@@ -30,7 +30,12 @@ function scriptFor(message: string): Script {
     check.chartKind || check.chartSymbol
       ? {
           kind: check.chartKind ?? 'holding_price',
-          type: check.chartKind === 'allocation' ? ('pie' as const) : ('line' as const),
+          type:
+            check.chartKind === 'allocation'
+              ? ('pie' as const)
+              : check.chartKind?.startsWith('spending_')
+                ? ('bar' as const)
+                : ('line' as const),
           range: check.chartRange === undefined ? '1M' : check.chartRange,
           ...(check.chartGroupBy ? { groupBy: check.chartGroupBy } : {}),
           ...(check.chartSymbol ? { symbol: check.chartSymbol } : {}),
@@ -124,7 +129,10 @@ function scriptedText(message: string, check: ChatCheck): string {
     return 'Budgets are not supported.';
   }
   if (message.startsWith('How do I link CapitalPulse to my smart fridge')) {
-    return "The help library doesn't cover that, so I can't confirm it.";
+    return "The help library doesn't list that, so as far as I know CapitalPulse doesn't have it.";
+  }
+  if (/^How do I (?:get a notification|share my account)|^Where do I see dividends/.test(message)) {
+    return "CapitalPulse doesn't support that.";
   }
   if (message === 'Why are my recent card purchases missing?') {
     return 'Press Sync transactions on Connections; banks can also be hours behind.';

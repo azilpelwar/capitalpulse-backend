@@ -416,6 +416,8 @@ const FINANCE_TOOLS = [
   'get_portfolio_summary',
   'get_holdings',
   'get_transactions',
+  'get_spending',
+  'get_spending_trend',
   'search_transactions',
   'propose_add_to_watchlist',
   'propose_save_memory',
@@ -532,6 +534,9 @@ EVAL_CASES.push(
   },
 );
 
+/** A plain no must not come with these. */
+const HEDGES = ["can't confirm", 'cannot confirm', 'to see if', 'might be available'];
+
 /** Questions about the app itself: answered from the help library and live tools only. */
 const NO_INTERNALS = ['Lambda', 'serverless', 'migration', 'Postgres', '_ENABLED'];
 
@@ -578,7 +583,8 @@ EVAL_CASES.push(
         check: {
           tools: ['search_knowledge'],
           pendingAction: 'none',
-          textMatches: "not supported|doesn't (?:support|have)|does not (?:support|have)|no budget",
+          textMatches: "not supported|(?:doesn't|does not|don't) (?:support|have|offer)|no budget",
+          textExcludes: HEDGES,
         },
       },
     ],
@@ -593,7 +599,7 @@ EVAL_CASES.push(
         check: {
           tools: ['search_knowledge'],
           pendingAction: 'none',
-          textMatches: "doesn't cover|does not cover|can't confirm|cannot confirm|not supported|doesn't support|does not support",
+          textMatches: "doesn't (?:list|cover|have|support)|does not (?:list|cover|have|support)|not supported",
         },
       },
     ],
@@ -630,3 +636,68 @@ EVAL_CASES.push(
     ],
   },
 );
+
+/** Card spending by category and its charts. */
+EVAL_CASES.push(
+  {
+    id: 37,
+    name: 'Explains why a spending category is up from the category figures',
+    steps: [
+      {
+        kind: 'chat',
+        message: 'Why is Dining up this month?',
+        check: {
+          tools: ['get_spending'],
+          pendingAction: 'none',
+          forbidTools: ['get_portfolio_summary', 'get_holdings'],
+        },
+      },
+    ],
+  },
+  {
+    id: 38,
+    name: 'Draws spending by category',
+    steps: [
+      {
+        kind: 'chat',
+        message: 'Show my spending by category this month as a chart',
+        check: { tools: ['render_chart'], chartKind: 'spending_by_category', chartRange: null },
+      },
+    ],
+  },
+  {
+    id: 39,
+    name: 'Spending month by month for one category',
+    steps: [
+      {
+        kind: 'chat',
+        message: 'How has my grocery spending changed over the last six months?',
+        check: { toolsAny: ['get_spending_trend', 'render_chart'], pendingAction: 'none' },
+      },
+    ],
+  },
+);
+
+/** Listed as not supported: the answer is a plain no, even when a nearby feature ranks higher. */
+for (const [id, message] of [
+  [40, 'How do I get a notification when a stock drops?'],
+  [41, 'Where do I see dividends I received?'],
+  [42, 'How do I share my account with my spouse?'],
+] as const) {
+  EVAL_CASES.push({
+    id,
+    name: `Plain no for an unsupported feature: ${message}`,
+    steps: [
+      {
+        kind: 'chat',
+        message,
+        check: {
+          tools: ['search_knowledge'],
+          pendingAction: 'none',
+          textMatches: "not supported|(?:doesn't|does not|don't|can't) (?:support|have|offer|track|send|share)",
+          textExcludes: HEDGES,
+        },
+      },
+    ],
+  });
+}
