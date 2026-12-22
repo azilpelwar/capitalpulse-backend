@@ -83,9 +83,11 @@ import {
   previewImport,
   readPdfFile,
   removeFile,
+  resumePausedFiles,
   startImportJob,
   undoImport,
   type DetectedAccount,
+  type ReadGate,
 } from '../spending/imports.js';
 import { lambdaPdfUnlocker, type PdfUnlocker } from '../spending/pdfUnlock.js';
 import { getAuthorizerUserId } from './auth.js';
@@ -377,6 +379,10 @@ export async function handleStatements(
     }
 
     if (route === 'GET /spending/imports/{id}') {
+      // Files that waited for a usage limit are started again once the wait is over.
+      for (const fileId of await resumePausedFiles(db, userId, importId)) {
+        await startWork({ statementFileId: fileId }).catch(() => undefined);
+      }
       const view = await getImport(db, userId, importId);
       return view ? json(CORS, 200, view) : json(CORS, 404, errorBody(event, 'NOT_FOUND', 'Import not found'));
     }
@@ -471,6 +477,9 @@ export async function handleStatements(
       if (started === 'NOT_FOUND') return json(CORS, 404, errorBody(event, 'NOT_FOUND', 'Import not found'));
       if (started === 'NOT_EDITABLE') return json(CORS, 409, errorBody(event, 'NOT_EDITABLE', 'This import is already saved.'));
       if (started === 'STILL_READING') return json(CORS, 409, errorBody(event, 'STILL_READING', 'Some files are still being read.'));
+      if (started === 'PAUSED_FILES') {
+        return json(CORS, 409, errorBody(event, 'PAUSED_FILES', 'Some files are waiting to be read. Remove them to import the rest now, or come back when they have been read.'));
+      }
       try {
         await startWork({ importJob: { id: importId, userId, action } });
       } catch {
@@ -621,6 +630,12 @@ export async function handleStatements(
   }
 }
 
+/**
+ * Asked before each PDF of an import is read. None by default: every file is
+ * read. A usage limit plugs in here.
+ */
+const statementReadGate: ReadGate | undefined = undefined;
+
 type AsyncJobEvent = {
   statementJobId?: unknown;
   statementFileId?: unknown;
@@ -635,7 +650,7 @@ export const handler = async (event: APIGatewayProxyEvent | AsyncJobEvent) => {
   }
   const async = event as AsyncJobEvent;
   if (typeof async.statementFileId === 'string') {
-    await readPdfFile(getAgentPool(), async.statementFileId, pdfReader(bedrockModel()));
+    await readPdfFile(getAgentPool(), async.statementFileId, pdfReader(bedrockModel()), statementReadGate);
     return { ok: true };
   }
   if (async.importJob && isUuid(async.importJob.id) && typeof async.importJob.userId === 'string') {

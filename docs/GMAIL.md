@@ -141,6 +141,12 @@ Claude Doc "Gmail as a spending source: Google limits and build plan".
   rows, restores those links, removes accounts the import created and
   reconciles again. At most 60 files per import. Drafts older than 7 days are
   deleted when the user starts another.
+- **Paused files:** `readPdfFile` takes an optional gate that is asked before
+  a PDF is read. A refused file is not claimed: it stays `queued` with its
+  bytes and `paused_until`. Preview still works; apply answers 409
+  `PAUSED_FILES` until the file is read or removed. `GET
+  /spending/imports/{id}` starts files whose wait is over again. No gate is
+  wired by default.
 - **Account kinds are data** (`account_kinds`, `accountKinds.ts`): each kind
   has a label, the words that name it on a statement, and a treatment
   (`bank`, `card`, `credit_line`, `loan`, `investment`, `none`). Only the

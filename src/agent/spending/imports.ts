@@ -237,10 +237,33 @@ export function addPdfFile(db: SpendingDb, userId: string, importId: string, fil
 
 export type PdfReader = (pdf: Buffer, kinds: readonly AccountKind[]) => Promise<{ statement: PdfStatement | null; errorCode?: string }>;
 
-/** Worker: read one queued PDF into parts. The PDF bytes are cleared whatever happens. */
-export async function readPdfFile(db: SpendingDb, fileId: string, read: PdfReader): Promise<void> {
+/**
+ * Asked before a PDF is read: may this user's file be read now? A refusal
+ * gives the time it may be tried again (ISO 8601).
+ */
+export type ReadGate = (userId: string) => Promise<{ ok: true } | { ok: false; resetAt: string }>;
+
+/**
+ * Worker: read one queued PDF into parts. Once the file is claimed, its
+ * bytes are cleared whatever happens. A file the gate refuses is not claimed:
+ * it stays queued with its bytes, marked paused until the time the gate gave.
+ */
+export async function readPdfFile(db: SpendingDb, fileId: string, read: PdfReader, gate?: ReadGate): Promise<void> {
+  if (gate) {
+    const owner = await db.query(`SELECT user_id FROM statement_import_files WHERE id = $1::uuid AND status = 'queued'`, [fileId]);
+    const userId = (owner.rows[0] as { user_id: string } | undefined)?.user_id;
+    if (!userId) return;
+    const allowed = await gate(userId);
+    if (!allowed.ok) {
+      await db.query(
+        `UPDATE statement_import_files SET paused_until = $2::timestamptz, updated_at = now() WHERE id = $1::uuid AND status = 'queued'`,
+        [fileId, allowed.resetAt],
+      );
+      return;
+    }
+  }
   const claimed = await db.query(
-    `UPDATE statement_import_files SET status = 'reading', updated_at = now()
+    `UPDATE statement_import_files SET status = 'reading', paused_until = NULL, updated_at = now()
       WHERE id = $1::uuid AND status = 'queued'
       RETURNING pdf, user_id, import_id::text AS import_id`,
     [fileId],
@@ -286,6 +309,20 @@ export async function readPdfFile(db: SpendingDb, fileId: string, read: PdfReade
     await finish('error', 'READ_FAILED');
   }
   await touchDraft(db, row.import_id);
+}
+
+/**
+ * Paused files whose wait is over: cleared to plain queued and returned, so
+ * the caller can start reading them again.
+ */
+export async function resumePausedFiles(db: SpendingDb, userId: string, importId: string): Promise<string[]> {
+  const r = await db.query(
+    `UPDATE statement_import_files SET paused_until = NULL, updated_at = now()
+      WHERE import_id = $1::uuid AND user_id = $2 AND status = 'queued' AND paused_until IS NOT NULL AND paused_until <= now()
+      RETURNING id::text AS id`,
+    [importId, userId],
+  );
+  return (r.rows as Array<{ id: string }>).map((f) => f.id);
 }
 
 export async function removeFile(db: SpendingDb, userId: string, importId: string, fileId: string): Promise<boolean> {
@@ -529,7 +566,17 @@ function accountViews(parts: readonly PartRow[], kinds: readonly AccountKind[]):
   });
 }
 
-export type ImportFileView = { id: string; fileName: string; format: 'csv' | 'pdf'; status: string; errorCode: string | null; accounts: number; rows: number };
+export type ImportFileView = {
+  id: string;
+  fileName: string;
+  format: 'csv' | 'pdf';
+  status: string;
+  errorCode: string | null;
+  /** Set on a queued PDF that waits for a usage limit to reset. */
+  pausedUntil: string | null;
+  accounts: number;
+  rows: number;
+};
 
 export type ImportView = {
   id: string;
@@ -542,6 +589,8 @@ export type ImportView = {
   accounts: ImportAccountView[];
   /** Files still being read. */
   reading: number;
+  /** Files waiting for a usage limit to reset; they are not being read. */
+  paused: number;
   /** Accounts waiting for an answer. */
   questions: number;
   preview: ImportOutcome | null;
@@ -557,7 +606,7 @@ export async function getImport(db: SpendingDb, userId: string, importId: string
   const row = r.rows[0] as Record<string, unknown> | undefined;
   if (!row) return null;
   const files = await db.query(
-    `SELECT f.id::text AS id, f.file_name, f.format, f.status, f.error_code,
+    `SELECT f.id::text AS id, f.file_name, f.format, f.status, f.error_code, f.paused_until,
             count(p.id)::int AS accounts, COALESCE(sum(p.row_count), 0)::int AS rows
        FROM statement_import_files f
        LEFT JOIN statement_import_parts p ON p.file_id = f.id
@@ -571,6 +620,7 @@ export async function getImport(db: SpendingDb, userId: string, importId: string
     format: f.format === 'pdf' ? 'pdf' : 'csv',
     status: String(f.status),
     errorCode: f.error_code == null ? null : String(f.error_code),
+    pausedUntil: f.status === 'queued' && f.paused_until != null ? new Date(f.paused_until as string | Date).toISOString() : null,
     accounts: Number(f.accounts),
     rows: Number(f.rows),
   }));
@@ -585,7 +635,8 @@ export async function getImport(db: SpendingDb, userId: string, importId: string
     errorCode: row.error_code == null ? null : String(row.error_code),
     files: fileViews,
     accounts,
-    reading: fileViews.filter((f) => f.status === 'queued' || f.status === 'reading').length,
+    reading: fileViews.filter((f) => (f.status === 'queued' || f.status === 'reading') && !f.pausedUntil).length,
+    paused: fileViews.filter((f) => f.pausedUntil).length,
     questions: accounts.filter((a) => a.outcome === 'held').length,
     preview: (row.preview as ImportOutcome | null) ?? null,
     result: (row.result as ImportOutcome | null) ?? null,
@@ -792,7 +843,7 @@ export async function applyImport(pool: SpendingPool, userId: string, importId: 
 
 /**
  * Move a draft to 'previewing' or 'applying' so the worker can pick it up.
- * Applying needs every file read; open questions don't block it, because the
+ * Applying needs every file read (none reading, none paused); open questions don't block it, because the
  * accounts they are about are simply left out.
  */
 export async function startImportJob(
@@ -800,11 +851,13 @@ export async function startImportJob(
   userId: string,
   importId: string,
   action: 'preview' | 'apply',
-): Promise<'ok' | 'NOT_FOUND' | 'NOT_EDITABLE' | 'STILL_READING'> {
+): Promise<'ok' | 'NOT_FOUND' | 'NOT_EDITABLE' | 'STILL_READING' | 'PAUSED_FILES'> {
   const view = await getImport(db, userId, importId);
   if (!view) return 'NOT_FOUND';
   if (!EDITABLE.has(view.status)) return 'NOT_EDITABLE';
   if (view.reading > 0) return 'STILL_READING';
+  // A paused file would be lost by saving now: it is read later, or removed first.
+  if (action === 'apply' && view.paused > 0) return 'PAUSED_FILES';
   await db.query(
     `UPDATE statement_imports SET status = $3, error_code = NULL, updated_at = now() WHERE id = $1::uuid AND user_id = $2`,
     [importId, userId, action === 'apply' ? 'applying' : 'previewing'],

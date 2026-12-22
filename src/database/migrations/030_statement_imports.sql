@@ -88,6 +88,8 @@ CREATE TABLE IF NOT EXISTS statement_import_files (
     error_code  VARCHAR(40),
     -- Cleared as soon as the file has been read.
     pdf         BYTEA,
+    -- A queued PDF that may not be read yet (a usage limit): when it may be tried again.
+    paused_until TIMESTAMPTZ,
     created_at  TIMESTAMPTZ  NOT NULL DEFAULT now(),
     updated_at  TIMESTAMPTZ  NOT NULL DEFAULT now(),
     CONSTRAINT chk_statement_import_files_format CHECK (format IN ('csv', 'pdf')),

@@ -18,6 +18,7 @@ import {
   MAX_IMPORT_FILES,
   previewImport,
   readPdfFile,
+  resumePausedFiles,
   startImportJob,
   undoImport,
   type DetectedAccount,
@@ -311,6 +312,45 @@ describeDb('statement import batches', () => {
     const v = await run(id, 'apply');
     expect(v.files.find((f) => f.id === bad.fileId)).toMatchObject({ status: 'error', errorCode: 'READ_FAILED' });
     expect(v.result).toMatchObject({ added: 3 });
+  });
+
+  it('a file refused by a usage limit waits with its bytes, blocks saving, and is read once the wait is over', async () => {
+    const id = await createImport(db(), USER);
+    await add(id, 'card.csv', [account({ kind: 'credit_card', kindStated: true, last4: '1111', rows: CARD_ROWS })]);
+    const pdf = await addPdfFile(db(), USER, id, 'chequing.pdf', Buffer.from('%PDF-1.7 invented'));
+    if (!pdf.ok) throw new Error('not added');
+    const read = jest.fn(async (_pdf: Buffer, kinds: Parameters<typeof parseModelStatement>[1]) => ({
+      statement: parseModelStatement(
+        { accounts: [{ bankName: 'Northwind Bank', accountKind: 'checking', kindStated: true, last4: '2222', currency: 'CAD', transactions: CHEQUING_ROWS }] },
+        kinds,
+      ),
+    }));
+    const later = new Date(Date.now() + 3_600_000).toISOString();
+    await readPdfFile(db(), pdf.fileId, read, async (userId) => {
+      expect(userId).toBe(USER);
+      return { ok: false, resetAt: later };
+    });
+    expect(read).not.toHaveBeenCalled();
+    let v = await view(id);
+    expect(v).toMatchObject({ reading: 0, paused: 1 });
+    expect(v.files.find((f) => f.id === pdf.fileId)).toMatchObject({ status: 'queued', pausedUntil: later });
+    const bytes = await c.query(`SELECT 1 FROM statement_import_files WHERE id = $1::uuid AND pdf IS NOT NULL`, [pdf.fileId]);
+    expect(bytes.rows).toHaveLength(1);
+
+    // The rest can be looked at, but saving now would lose the waiting file.
+    expect(await startImportJob(db(), USER, id, 'preview')).toBe('ok');
+    await previewImport(db(), USER, id);
+    expect(await startImportJob(db(), USER, id, 'apply')).toBe('PAUSED_FILES');
+    expect(await resumePausedFiles(db(), USER, id)).toEqual([]);
+
+    await c.query(`UPDATE statement_import_files SET paused_until = now() - interval '1 minute' WHERE id = $1::uuid`, [pdf.fileId]);
+    expect(await resumePausedFiles(db(), OTHER, id)).toEqual([]);
+    expect(await resumePausedFiles(db(), USER, id)).toEqual([pdf.fileId]);
+    await readPdfFile(db(), pdf.fileId, read, async () => ({ ok: true }));
+    v = await view(id);
+    expect(v).toMatchObject({ reading: 0, paused: 0 });
+    expect(v.accounts).toHaveLength(2);
+    expect((await run(id, 'apply')).result).toMatchObject({ added: 7 });
   });
 
   it('caps the files of one import', async () => {
