@@ -65,7 +65,7 @@ describe('AI usage outside chat', () => {
     expect(await checkFeatureCap(db, 'u1', 'statements', now)).toEqual({ ok: true });
     await expect(
       recordAiUsage(db, { userId: 'u1', feature: 'statements', modelId: DEFAULT_CHAT_MODEL_ID, inputTokens: 1000 }),
-    ).resolves.toBe(0.003);
+    ).resolves.toBe(0.002);
   });
 
   it('records tokens and the priced cost', async () => {
@@ -77,8 +77,8 @@ describe('AI usage outside chat', () => {
       inputTokens: 10_000,
       outputTokens: 16_000,
     });
-    expect(cost).toBe(0.27);
-    expect(db.calls[0].values).toEqual(['u1', 'statements', DEFAULT_CHAT_MODEL_ID, 10_000, 16_000, 0.27]);
+    expect(cost).toBe(0.18);
+    expect(db.calls[0].values).toEqual(['u1', 'statements', DEFAULT_CHAT_MODEL_ID, 10_000, 16_000, 0.18]);
   });
 
   it('refuses a label that is not a plain feature name', async () => {
@@ -106,6 +106,6 @@ describe('statement reading limit', () => {
     await statementUsageSink(db as never, 'u1')({ modelId: DEFAULT_CHAT_MODEL_ID, inputTokens: 2000, outputTokens: 1000 });
     expect(db.calls[0].text).toContain('INSERT INTO ai_usage');
     expect(db.calls[0].values.slice(0, 2)).toEqual(['u1', 'statements']);
-    expect(db.calls[0].values[5]).toBe(0.021);
+    expect(db.calls[0].values[5]).toBe(0.014);
   });
 });

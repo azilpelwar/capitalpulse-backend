@@ -8,9 +8,10 @@ import { encryptToken } from '../../../src/agent/tokenCrypto';
 
 export const SECRET_MARK = 'SECRETMARK';
 
-/** Every table that holds per-user rows as of migration 022. */
+/** Every table that holds per-user rows as of migration 032. */
 export const KNOWN_USER_TABLES = [
   'ai_usage',
+  'ai_insight_runs',
   'bank_accounts',
   'bank_transactions',
   'broker_connections',
@@ -181,6 +182,10 @@ export async function seedFullUser(c: Client, userId: string, tag: string, secur
   await q(`INSERT INTO category_keyword_rules (user_id, keyword, category, priority) VALUES ($1, 'EXAMPLE PET*', 'c_pets', 5)`, [userId]);
   await q(
     `INSERT INTO ai_usage (user_id, feature, model_id, input_tokens, output_tokens, cost_usd) VALUES ($1, 'statements', 'example-model', 1000, 500, 0.0105)`,
+    [userId],
+  );
+  await q(
+    `INSERT INTO ai_insight_runs (user_id, page, facts_hash, result, model_id, cost_usd) VALUES ($1, 'spending', 'example', '{"insights":[]}'::jsonb, 'example-model', 0.008)`,
     [userId],
   );
   await q(`INSERT INTO match_decisions (user_id, row_a, decision) VALUES ($1, 'bt_example', 'separate')`, [userId]);

@@ -11,7 +11,7 @@
  * or in the env variable. No other file names a Claude model.
  */
 
-export type ModelRole = 'chat' | 'statement' | 'summary' | 'routerLight';
+export type ModelRole = 'chat' | 'statement' | 'summary' | 'insights' | 'routerLight';
 
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
@@ -29,6 +29,11 @@ export const ROLE_DEFAULTS: Record<
   statement: { modelId: SONNET, env: 'STATEMENT_MODEL_ID', effort: 'medium', maxTokens: 24_000 },
   /** Summary of the older part of a long conversation. Falls back to the chat model. */
   summary: { modelId: SONNET, env: 'SUMMARY_MODEL_ID', effort: 'low', maxTokens: 4096 },
+  /**
+   * AI-written page insights. Falls back to the chat model. Low effort: the
+   * answer has to arrive inside API Gateway's 29 s.
+   */
+  insights: { modelId: SONNET, env: 'INSIGHTS_MODEL_ID', effort: 'low', maxTokens: 4096 },
   /** Small model for plain questions. Only used when ROUTER_ENABLED is on. */
   routerLight: { modelId: HAIKU, env: 'ROUTER_LIGHT_MODEL_ID', effort: 'low', maxTokens: 8192 },
 };
@@ -36,16 +41,16 @@ export const ROLE_DEFAULTS: Record<
 /** Output-token limit for the CSV column mapper (a short answer plus thinking). */
 export const MAPPING_MAX_TOKENS = 4096;
 
-function envValue(name: string): string | null {
-  const value = process.env[name]?.trim();
+function envValue(name: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  const value = env[name]?.trim();
   return value && value.length > 0 ? value : null;
 }
 
 /** The model a feature uses now: its env variable, else the chat model's, else the default. */
-export function modelFor(role: ModelRole): string {
-  const own = envValue(ROLE_DEFAULTS[role].env);
+export function modelFor(role: ModelRole, env: NodeJS.ProcessEnv = process.env): string {
+  const own = envValue(ROLE_DEFAULTS[role].env, env);
   if (own) return own;
-  if (role === 'statement' || role === 'summary') return modelFor('chat');
+  if (role === 'statement' || role === 'summary' || role === 'insights') return modelFor('chat', env);
   return ROLE_DEFAULTS[role].modelId;
 }
 

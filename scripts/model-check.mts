@@ -9,6 +9,8 @@
  * app uses, and costs a few cents. Each check exercises one thing the app
  * depends on. Exit code 1 if any check fails.
  */
+import { buildSystemPrompt, buildUserText, checkModelOutput, numberPack, type FactPack } from '../src/agent/insights/smart.ts';
+import { INSIGHTS_TIMEOUT_MS } from '../src/agent/insights/smartService.ts';
 import { createRealClient, extractWithTool } from '../src/agent/loop/bedrock.ts';
 import { costUsd } from '../src/agent/loop/cost.ts';
 import { applyEvent, emptyLive, toolRequests, withReasoning } from '../src/agent/loop/turn.ts';
@@ -68,7 +70,55 @@ const PRICE_TOOL = {
   },
 };
 
+const SAMPLE_PACK: FactPack = {
+  page: 'spending',
+  topic: 'spending',
+  currency: 'CAD',
+  items: [
+    {
+      id: 'category_high:dining',
+      kind: 'category_high',
+      note: 'Dining is above its usual level',
+      flagged: true,
+      values: [
+        { label: 'spent last 30 days', type: 'money', value: 412.5, currency: 'CAD' },
+        { label: 'above usual', type: 'percent', value: 38 },
+      ],
+    },
+    {
+      id: 'merchant:sample-cafe',
+      kind: 'merchant_total',
+      note: 'Largest dining merchant',
+      flagged: false,
+      values: [
+        { label: 'merchant', type: 'text', value: 'Sample Cafe' },
+        { label: 'spent last 30 days', type: 'money', value: 180.25, currency: 'CAD' },
+        { label: 'visits', type: 'count', value: 14 },
+      ],
+    },
+  ],
+};
+
 const checks: Check[] = [
+  {
+    name: 'page insights: passes the app checks inside the time limit',
+    async run(modelId) {
+      const numbered = numberPack(SAMPLE_PACK);
+      const started = Date.now();
+      const out = await createRealClient().complete({
+        modelId,
+        system: buildSystemPrompt(SAMPLE_PACK.topic),
+        userText: buildUserText(SAMPLE_PACK, numbered),
+        maxTokens: ROLE_DEFAULTS.insights.maxTokens,
+        effort: ROLE_DEFAULTS.insights.effort,
+        signal: AbortSignal.timeout(INSIGHTS_TIMEOUT_MS),
+      });
+      const checked = checkModelOutput(out.text, SAMPLE_PACK, numbered);
+      expect(checked.insights.length > 0, `no insight passed the checks: ${JSON.stringify(checked.dropped)}`);
+      console.log(`      ${checked.insights.length} insight(s) in ${((Date.now() - started) / 1000).toFixed(1)} s`);
+      return out;
+    },
+  },
   {
     name: 'plain answer (conversation summaries)',
     async run(modelId) {
@@ -214,7 +264,7 @@ const requested = process.argv.slice(2).filter((arg) => !arg.startsWith('-'));
 const models =
   requested.length > 0
     ? requested
-    : [...new Set([modelFor('chat'), modelFor('statement'), modelFor('summary')])];
+    : [...new Set([modelFor('chat'), modelFor('statement'), modelFor('summary'), modelFor('insights')])];
 
 let failed = 0;
 for (const modelId of models) {

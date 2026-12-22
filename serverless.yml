@@ -449,6 +449,11 @@ functions:
       ROUTER_LIGHT_MODEL_ID: ${env:ROUTER_LIGHT_MODEL_ID, ''}
       MODEL_PRICES_JSON: ${env:MODEL_PRICES_JSON, ''}
       ROUTER_ENABLED: ${env:ROUTER_ENABLED, 'false'}
+      # Budget shared by Ask AI and AI insights, in USD (src/agent/loop/cost.ts).
+      # Per user per UTC day and calendar month, then all users per day.
+      AI_CAP_CHAT_DAILY_USD: ${env:AI_CAP_CHAT_DAILY_USD, '0.5'}
+      AI_CAP_CHAT_MONTHLY_USD: ${env:AI_CAP_CHAT_MONTHLY_USD, '5'}
+      AI_CAP_ALL_USERS_DAILY_USD: ${env:AI_CAP_ALL_USERS_DAILY_USD, '5'}
       # Read by the help tools only, to say when a documented feature is off
       # (src/agent/features.ts). Same sources as the functions that own them.
       GMAIL_OAUTH_ENABLED: ${env:GMAIL_OAUTH_ENABLED, 'false'}
@@ -1786,6 +1791,42 @@ functions:
             allowCredentials: false
     environment:
       FUNCTION_NAME: insight-preferences
+
+  # AI-written insights for a page ("Worth a look", "What stands out"): the web
+  # app sends the facts it worked out, a model words and connects them, the
+  # server checks every value. Cost counts toward the user's AI budget.
+  # AI_INSIGHTS_MODE=off turns it off (pages keep their rule insights).
+  smartInsights:
+    handler: dist/handlers/smartInsights.handler
+    timeout: 29
+    memorySize: 512
+    events:
+      - http:
+          path: /insights/smart
+          method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+    environment:
+      FUNCTION_NAME: smart-insights
+      # Empty = the chat model (src/agent/models.ts).
+      INSIGHTS_MODEL_ID: ${env:INSIGHTS_MODEL_ID, ''}
+      CHAT_MODEL_ID: ${env:CHAT_MODEL_ID, ''}
+      MODEL_PRICES_JSON: ${env:MODEL_PRICES_JSON, ''}
+      # Same budget as Ask AI: keep these three equal to the chat function's.
+      AI_CAP_CHAT_DAILY_USD: ${env:AI_CAP_CHAT_DAILY_USD, '0.5'}
+      AI_CAP_CHAT_MONTHLY_USD: ${env:AI_CAP_CHAT_MONTHLY_USD, '5'}
+      AI_CAP_ALL_USERS_DAILY_USD: ${env:AI_CAP_ALL_USERS_DAILY_USD, '5'}
+      AI_INSIGHTS_MODE: ${env:AI_INSIGHTS_MODE, 'on'}
+      AI_INSIGHTS_MIN_HOURS: ${env:AI_INSIGHTS_MIN_HOURS, '20'}
 
   # Self-serve data export and account deletion. Deletion removes Plaid items
   # at Plaid, revokes Google tokens, deletes every row of the user and then

@@ -1,3 +1,4 @@
+import type { Effort } from '../models.js';
 import type { BedrockToolSpec } from '../tools/registry.js';
 
 /**
@@ -64,13 +65,15 @@ export interface BedrockClient {
     input: ConverseInput,
     signal: AbortSignal,
   ): AsyncIterable<ModelEvent>;
-  /** One-shot text completion (conversation summaries). No tools. */
+  /** One-shot text completion (conversation summaries, page insights). No tools. */
   complete(
     input: {
       modelId: string;
       system: string;
       userText: string;
       maxTokens: number;
+      /** Defaults to the summary effort. */
+      effort?: Effort;
       signal: AbortSignal;
     },
   ): Promise<{ text: string; inputTokens: number; outputTokens: number }>;

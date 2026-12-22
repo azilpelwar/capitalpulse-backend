@@ -9,7 +9,7 @@ You can show holdings as a table, tiles or a map, search them, sort by any colum
 - **Filters** opens the filter chips. The quick looks, such as the biggest gains, stay in view.
 - When the list is grouped, each group has one row with its value, gain and when it was last updated. Select that row to fold the group away.
 - **Breakdown** beside the list splits your holdings by sector, account or currency. Select a row there to filter the list to it.
-- **What stands out** lists a few insights about your holdings.
+- **What stands out** lists a few insights about your holdings. Insights with a small **AI** mark are worded by AI from numbers the app worked out.
 
 ## Seeing one holding in detail
 

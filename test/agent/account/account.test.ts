@@ -254,6 +254,7 @@ describe('account request validation (no DB)', () => {
         ['history.portfolioSnapshots', doc.history.portfolioSnapshots],
         ['history.holdingSnapshots', doc.history.holdingSnapshots],
         ['history.aiUsage', doc.history.aiUsage],
+        ['history.aiInsightRuns', doc.history.aiInsightRuns],
         ['imports.statements', doc.imports.statements],
         ['imports.positions', doc.imports.positions],
         ['imports.mutualFundFolios', doc.imports.mutualFundFolios],

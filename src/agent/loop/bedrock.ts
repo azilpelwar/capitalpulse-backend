@@ -232,7 +232,7 @@ export function createRealClient(): BedrockClient {
             modelId: input.modelId,
             maxTokens: input.maxTokens,
             temperature: 0.2,
-            effort: ROLE_DEFAULTS.summary.effort,
+            effort: input.effort ?? ROLE_DEFAULTS.summary.effort,
           }),
         }),
         { abortSignal: input.signal },

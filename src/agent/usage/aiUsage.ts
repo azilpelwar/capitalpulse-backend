@@ -13,7 +13,7 @@
  * Resets follow chat: UTC midnight and the 1st of the month.
  */
 import { nextUtcMidnight, nextUtcMonth } from '../loop/caps.js';
-import { costUsd } from '../loop/cost.js';
+import { capFromEnv, costUsd } from '../loop/cost.js';
 import type { ToolDb } from '../tools/registry.js';
 
 /** Feature label for statement reading (PDF read and CSV column suggestions). */
@@ -30,13 +30,6 @@ export type FeatureCapDecision =
 
 function envKey(feature: string, period: 'DAILY' | 'MONTHLY'): string {
   return `AI_CAP_${feature.toUpperCase().replace(/[^A-Z0-9]/g, '_')}_${period}_USD`;
-}
-
-function capFromEnv(key: string, fallback: number): number {
-  const raw = process.env[key];
-  if (raw == null || raw.trim() === '') return fallback;
-  const n = Number(raw);
-  return Number.isFinite(n) && n >= 0 ? n : fallback;
 }
 
 export function featureCaps(feature: string): { dailyUsd: number; monthlyUsd: number } {
