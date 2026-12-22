@@ -3,17 +3,17 @@
  * accounts and rows, with the same rules as summary.ts (spending accounts
  * only, credit rows negative, duplicates flagged).
  *
- * Custom categories arrive with a later migration (`user_categories`). The
- * table is looked up at runtime, so this works before and after it exists.
+ * Custom categories (`user_categories`) come from the same loader the summary
+ * uses, so every spending endpoint lists and accepts the same keys.
  */
-import { isSpendingCategory } from './categories.js';
-import { toIsoOrNull, type SpendingDb } from './db.js';
+export { toCategoryKey } from './categories.js';
+import { loadCustomCategories, toIsoOrNull, type CustomCategory, type SpendingDb } from './db.js';
 import type { SpendKind } from './plaidSync.js';
 import type { SpendingRowSource, SummaryAccount } from './summary.js';
 
 const ROW_SOURCES: readonly SpendingRowSource[] = ['plaid', 'gmail', 'statement', 'shortcut'];
 
-export type CustomCategoryRef = { key: string; label: string };
+export type CustomCategoryRef = CustomCategory;
 
 export type SpendRow = {
   id: string;
@@ -43,31 +43,12 @@ function toRowSource(value: unknown): SpendingRowSource {
   return ROW_SOURCES.includes(value as SpendingRowSource) ? (value as SpendingRowSource) : 'plaid';
 }
 
-/** Built-in key, or one of the user's own keys; anything else is 'other'. */
-export function toCategoryKey(value: string | null, custom: ReadonlySet<string>): string {
-  if (isSpendingCategory(value)) return value;
-  return value !== null && custom.has(value) ? value : 'other';
-}
-
 export function toCents(amount: number): number {
   return Math.round(amount * 100);
 }
 
 export function fromCents(cents: number): number {
   return Math.round(cents) / 100;
-}
-
-export async function loadCustomCategoryRefs(db: SpendingDb, userId: string): Promise<CustomCategoryRef[]> {
-  const exists = await db.query(`SELECT to_regclass('public.user_categories') IS NOT NULL AS present`);
-  if ((exists.rows[0] as { present?: boolean } | undefined)?.present !== true) return [];
-  const result = await db.query(
-    `SELECT key, label FROM user_categories WHERE user_id = $1 ORDER BY label, key`,
-    [userId],
-  );
-  return (result.rows as Array<{ key: string; label: string }>).map((r) => ({
-    key: String(r.key),
-    label: String(r.label),
-  }));
 }
 
 /** Rows dated `from`..`to` (inclusive). Every query is scoped to `userId`. */
@@ -136,5 +117,5 @@ export async function loadSpendData(
   );
   const earliestDate = (earliest.rows[0] as { d: string | null } | undefined)?.d ?? null;
 
-  return { accounts, rows, customCategories: await loadCustomCategoryRefs(db, userId), earliestDate };
+  return { accounts, rows, customCategories: await loadCustomCategories(db, userId), earliestDate };
 }

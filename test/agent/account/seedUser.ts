@@ -17,11 +17,13 @@ export const KNOWN_USER_TABLES = [
   'capture_tokens',
   'cas_imports',
   'cas_positions',
+  'category_keyword_rules',
   'conversations',
   'disconnected_connections',
   'gmail_connections',
   'gmail_messages',
   'gmail_oauth_states',
+  'gmail_parse_templates',
   'gmail_review_rules',
   'holding_snapshots',
   'holdings',
@@ -40,6 +42,7 @@ export const KNOWN_USER_TABLES = [
   'recurring_cancel_plans',
   'statement_jobs',
   'statement_mappings',
+  'user_categories',
   'user_memories',
   'users',
   'watchlist',
@@ -134,6 +137,22 @@ export async function seedFullUser(c: Client, userId: string, tag: string, secur
     [userId, `msg-${tag}`],
   );
   await q(`INSERT INTO gmail_review_rules (user_id, sender, subject_key) VALUES ($1, 'alerts@bank.example.test', 'statement ready')`, [userId]);
+  // What a saved mapping holds: where each field sits and the user's choices.
+  await q(
+    `INSERT INTO gmail_parse_templates (user_id, sender, subject_key, template) VALUES ($1, 'alerts@bank.example.test', 'you spent $# at a store', $2::jsonb)`,
+    [
+      userId,
+      JSON.stringify({
+        amount: { context: 'purchase of', nth: 0, index: 0 },
+        date: null,
+        card: { context: 'card ending in', nth: 0, index: 0 },
+        merchant: { context: 'at', nth: 0, index: 0 },
+        direction: 'debit',
+        accountType: 'credit_card',
+        kind: 'purchase',
+      }),
+    ],
+  );
   await q(
     `INSERT INTO disconnected_connections (user_id, kind, ref, name, purpose) VALUES ($1, 'plaid', 'spending:ins_old', 'Old Bank', 'spending')`,
     [userId],
@@ -151,6 +170,8 @@ export async function seedFullUser(c: Client, userId: string, tag: string, secur
     [`bt_acc_${tag}`, `ba_acc_${tag}`, userId, `ext-${tag}`, mark('raw-email-text')],
   );
   await q(`INSERT INTO merchant_categories (user_id, merchant_key, category) VALUES ($1, 'EXAMPLE GROCER', 'groceries')`, [userId]);
+  await q(`INSERT INTO user_categories (user_id, key, label) VALUES ($1, 'c_pets', 'Pets')`, [userId]);
+  await q(`INSERT INTO category_keyword_rules (user_id, keyword, category, priority) VALUES ($1, 'EXAMPLE PET*', 'c_pets', 5)`, [userId]);
   await q(`INSERT INTO widget_tokens (user_id, label, token_hash) VALUES ($1, 'Kitchen display', $2)`, [userId, hash64('b')]);
   await q(`INSERT INTO capture_tokens (user_id, label, token_hash) VALUES ($1, 'Phone', $2)`, [userId, hash64('c')]);
   await q(

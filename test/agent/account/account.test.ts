@@ -27,6 +27,8 @@ const USER = 'user_account_test_a';
 const OTHER = 'user_account_test_b';
 const SYMBOL = 'ZACCT.TO';
 const FUTURE_TABLE = 'zz_future_user_notes';
+/** A keyword rule that applies to everyone (user_id NULL): shared data, not a user's. */
+const GLOBAL_KEYWORD = 'ZZACCOUNTTEST SHARED';
 
 function dbConfig() {
   return {
@@ -165,6 +167,7 @@ describe('account request validation (no DB)', () => {
     await c.query(`DROP TABLE IF EXISTS ${FUTURE_TABLE}`);
     await c.query(`DELETE FROM users WHERE user_id = ANY($1::text[])`, [[USER, OTHER]]);
     await c.query(`DELETE FROM account_deletion_feedback`);
+    await c.query(`DELETE FROM category_keyword_rules WHERE user_id IS NULL AND keyword = $1`, [GLOBAL_KEYWORD]);
   }
 
   async function reseed(): Promise<void> {
@@ -237,6 +240,8 @@ describe('account request validation (no DB)', () => {
         ['transactions.mutualFund', doc.transactions.mutualFund],
         ['transactions.spending', doc.transactions.spending],
         ['categories.merchantOverrides', doc.categories.merchantOverrides],
+        ['categories.custom', doc.categories.custom],
+        ['categories.keywordRules', doc.categories.keywordRules],
         ['memories', doc.memories],
         ['chat.conversations', doc.chat.conversations],
         ['chat.messages', doc.chat.messages],
@@ -245,6 +250,7 @@ describe('account request validation (no DB)', () => {
         ['settings.recurringCancelPlans', doc.settings.recurringCancelPlans],
         ['settings.statementMappings', doc.settings.statementMappings],
         ['settings.emailReviewRules', doc.settings.emailReviewRules],
+        ['settings.emailParseTemplates', doc.settings.emailParseTemplates],
         ['history.portfolioSnapshots', doc.history.portfolioSnapshots],
         ['history.holdingSnapshots', doc.history.holdingSnapshots],
         ['imports.statements', doc.imports.statements],
@@ -265,6 +271,31 @@ describe('account request validation (no DB)', () => {
       expect(doc.holdings[0]).toMatchObject({ symbol: 'ZACC.TO', shares: 10, security_id: securityId });
       expect(doc.securities).toEqual([expect.objectContaining({ id: securityId, symbol: SYMBOL, currency: 'CAD' })]);
       expect(doc.accounts.investment).toEqual([expect.objectContaining({ account_name: 'TFSA', mask: '4321' })]);
+    });
+
+    it('custom categories, keyword rules and saved email mappings have named sections', async () => {
+      // A rule for everyone (user_id NULL) is not the caller's data.
+      await c.query(`INSERT INTO category_keyword_rules (user_id, keyword, category) VALUES (NULL, $1, 'dining')`, [GLOBAL_KEYWORD]);
+      const { doc, body } = await exportDoc();
+      expect(doc.categories.custom).toEqual([
+        { id: expect.any(Number), user_id: USER, key: 'c_pets', label: 'Pets', created_at: expect.any(String) },
+      ]);
+      expect(doc.categories.keywordRules).toEqual([
+        { id: expect.any(Number), user_id: USER, keyword: 'EXAMPLE PET*', category: 'c_pets', priority: 5, created_at: expect.any(String) },
+      ]);
+      expect(body).not.toContain(GLOBAL_KEYWORD);
+      expect(doc.settings.emailParseTemplates).toEqual([
+        {
+          id: expect.any(Number),
+          user_id: USER,
+          sender: 'alerts@bank.example.test',
+          subject_key: 'you spent $# at a store',
+          template: expect.objectContaining({ amount: { context: 'purchase of', nth: 0, index: 0 }, direction: 'debit', kind: 'purchase' }),
+          created_at: expect.any(String),
+          updated_at: expect.any(String),
+        },
+      ]);
+      expect(doc.other).toEqual({});
     });
 
     it('never contains a token, secret, hash or encrypted value', async () => {
@@ -367,7 +398,11 @@ describe('account request validation (no DB)', () => {
   describe('POST /account/delete', () => {
     it('revokes at the source, deletes every row, stores anonymous feedback, deletes the Clerk user last', async () => {
       const { deps, calls } = fakes();
+      await c.query(`INSERT INTO category_keyword_rules (user_id, keyword, category) VALUES (NULL, $1, 'dining')`, [GLOBAL_KEYWORD]);
       const before = await countUserRows(c, OTHER);
+      for (const table of ['user_categories', 'category_keyword_rules', 'gmail_parse_templates']) {
+        expect([table, (await countUserRows(c, USER))[table], before[table]]).toEqual([table, 1, 1]);
+      }
       const res = await handleAccount(
         del({ confirm: 'DELETE', reason: 'missing_features', comment: 'Write to acct-a@example.test, card 4520 1234 5678 9010. Needs budgets.' }),
         { db: asPool(), deletion: async () => deps },
@@ -392,6 +427,17 @@ describe('account request validation (no DB)', () => {
       expect(accounts.rows).toHaveLength(0);
       // The other user is untouched.
       expect(await countUserRows(c, OTHER)).toEqual(before);
+      // Custom categories, keyword rules and saved email mappings: gone for
+      // this user only; the rule for everyone stays.
+      for (const table of ['user_categories', 'category_keyword_rules', 'gmail_parse_templates']) {
+        const left = await c.query<{ user_id: string | null }>(
+          `SELECT user_id FROM ${table} WHERE user_id = ANY($1::text[]) ORDER BY user_id`,
+          [[USER, OTHER]],
+        );
+        expect([table, left.rows.map((r) => r.user_id)]).toEqual([table, [OTHER]]);
+      }
+      const shared = await c.query(`SELECT 1 FROM category_keyword_rules WHERE user_id IS NULL AND keyword = $1`, [GLOBAL_KEYWORD]);
+      expect(shared.rows).toHaveLength(1);
       // Shared reference data stays.
       expect((await c.query(`SELECT 1 FROM securities WHERE id = $1`, [securityId])).rows).toHaveLength(1);
 

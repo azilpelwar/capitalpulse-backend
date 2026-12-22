@@ -68,8 +68,10 @@ reported apart and is never subtracted from spend.
 nullable field says what its `null` means.
 
 **Categories.** `category` is a built-in key (`groceries`, `dining`, …) or a
-custom key the user made. `customCategories` lists the label of each custom
-key that appears.
+custom key the user made. `customCategories` lists every custom category the
+user has (`key` and `label`, oldest first), the same list as
+`GET /spending/summary`. A row whose custom category was since deleted is
+reported as `other`, on every spending endpoint.
 
 ---
 
@@ -843,7 +845,7 @@ type AccountExport = {
   categories: { merchantOverrides: ExportRow[]; custom: ExportRow[]; keywordRules: ExportRow[] };
   memories: ExportRow[];
   chat: { conversations: ExportRow[]; messages: ExportRow[]; pendingActions: ExportRow[] };
-  settings: { insightPreferences: ExportRow[]; recurringCancelPlans: ExportRow[]; statementMappings: ExportRow[]; emailReviewRules: ExportRow[] };
+  settings: { insightPreferences: ExportRow[]; recurringCancelPlans: ExportRow[]; statementMappings: ExportRow[]; emailReviewRules: ExportRow[]; emailParseTemplates: ExportRow[] };
   history: { portfolioSnapshots: ExportRow[]; holdingSnapshots: ExportRow[] };
   imports: { statements: ExportRow[]; positions: ExportRow[]; mutualFundFolios: ExportRow[]; statementJobs: ExportRow[]; emailAlerts: ExportRow[]; captureEvents: ExportRow[] };
   /** Securities the rows above point at through `security_id`. */
@@ -865,6 +867,15 @@ What is never in it:
 - The raw text of a bank alert email (`raw_text`). The parsed transaction is
   exported.
 - Short-lived OAuth state rows.
+- Keyword rules that apply to everyone (`category_keyword_rules` rows with no
+  user): they are not the user's data. Deleting an account leaves them too.
+
+Custom spending categories are in `categories.custom` and the user's own
+keyword rules in `categories.keywordRules`. Saved field mappings for bank
+alert emails are in `settings.emailParseTemplates`, whole: a mapping holds the
+sender, the subject pattern (numbers replaced by `#`) and, per field, the few
+words that come before it and its position. It never holds an amount, date,
+card number or the email's text, and has no credential.
 
 The rule works on column names and types, not on a list of tables, so a table
 or column added later is covered. A test seeds a row in every per-user table
@@ -900,10 +911,15 @@ Example (shortened):
   "holdings": [{ "id": 310, "symbol": "ZEXM.TO", "shares": 10, "average_price": 9, "current_value": 120, "currency": "CAD", "security_id": 5521 }],
   "watchlist": [],
   "transactions": { "investment": [], "mutualFund": [], "spending": [{ "id": "bt_7c1e", "transaction_date": "2026-12-19", "merchant_name": "Example Cafe", "amount": 42.1, "category": "dining", "source": "plaid" }] },
-  "categories": { "merchantOverrides": [], "custom": [], "keywordRules": [] },
+  "categories": {
+    "merchantOverrides": [],
+    "custom": [{ "id": 3, "user_id": "user_2abcEXAMPLE", "key": "c_pets", "label": "Pets", "created_at": "2026-12-02T09:00:00.000Z" }],
+    "keywordRules": [{ "id": 9, "user_id": "user_2abcEXAMPLE", "keyword": "EXAMPLE PET*", "category": "c_pets", "priority": 0, "created_at": "2026-12-02T09:05:00.000Z" }]
+  },
   "memories": [{ "id": "0d1c…", "text": "Prefers amounts in CAD", "created_at": "2026-11-02T10:00:00.000Z" }],
   "chat": { "conversations": [], "messages": [], "pendingActions": [] },
-  "settings": { "insightPreferences": [{ "kind": "muted", "key": "renewal_due", "created_at": "2026-12-01T09:00:00.000Z" }], "recurringCancelPlans": [], "statementMappings": [], "emailReviewRules": [] },
+  "settings": { "insightPreferences": [{ "kind": "muted", "key": "renewal_due", "created_at": "2026-12-01T09:00:00.000Z" }], "recurringCancelPlans": [], "statementMappings": [], "emailReviewRules": [],
+    "emailParseTemplates": [{ "id": 4, "user_id": "user_2abcEXAMPLE", "sender": "alerts@bank.example.test", "subject_key": "you spent $# at a store", "template": { "amount": { "context": "purchase of", "nth": 0, "index": 0 }, "date": null, "card": null, "merchant": { "context": "at", "nth": 0, "index": 0 }, "direction": "debit", "accountType": "credit_card", "kind": "purchase" }, "created_at": "2026-12-03T09:00:00.000Z", "updated_at": "2026-12-03T09:00:00.000Z" }] },
   "history": { "portfolioSnapshots": [], "holdingSnapshots": [] },
   "imports": { "statements": [], "positions": [], "mutualFundFolios": [], "statementJobs": [], "emailAlerts": [], "captureEvents": [] },
   "securities": [{ "id": 5521, "market": "CA", "symbol": "ZEXM.TO", "exchange": null, "isin": null, "currency": "CAD", "name": "Example Fund" }],
