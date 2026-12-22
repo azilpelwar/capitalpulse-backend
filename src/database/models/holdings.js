@@ -5,9 +5,11 @@
 const db = require('../connection');
 const {
     holdingSectorOrNullSql,
+    holdingSectorChoiceSql,
     holdingAssetTypeSql,
     holdingAccountTypeSql,
     snakeKey,
+    holdingChoiceKey,
 } = require('../../shared/holding-classification');
 
 /**
@@ -123,7 +125,8 @@ async function getHoldingBySymbol(userId, symbol) {
             ${holdingSectorOrNullSql('h')} AS sector,
             ${holdingAssetTypeSql('h', 'sec')} AS asset_type,
             ${holdingAccountTypeSql('h', 'pa')} AS account_type_key,
-            ${FUND_NAME_SQL} AS fund_name
+            ${FUND_NAME_SQL} AS fund_name,
+            ${holdingSectorChoiceSql('h')} AS sector_choice
         FROM holdings h
         LEFT JOIN plaid_accounts pa ON h.plaid_account_id = pa.id
         LEFT JOIN securities sec ON sec.id = h.security_id
@@ -157,6 +160,7 @@ async function getUserHoldings(userId) {
             -- Sector and asset type, classified exactly as the chat tools do
             -- (src/shared/holding-classification.js). NULL = unknown.
             ${holdingSectorOrNullSql('h')} AS sector,
+            ${holdingSectorChoiceSql('h')} AS sector_choice,
             ${holdingAssetTypeSql('h', 'sec')} AS asset_type,
             -- Kind of account the holding sits in, NULL when unknown.
             ${holdingAccountTypeSql('h', 'pa')} AS account_type_key,
@@ -447,8 +451,33 @@ async function getHoldingSparklines(userId, sinceDate) {
 // EXPORTS
 // ============================================================================
 
+/**
+ * Save (or clear, with sector null) the sector the user picked for a holding.
+ * Kept by ISIN, else symbol, so a statement re-import keeps it.
+ * @param {string} userId - User ID
+ * @param {Object} holding - holdings row (isin, symbol)
+ * @param {string|null} sector - one of STANDARD_SECTORS, or null to clear
+ */
+async function setHoldingSectorChoice(userId, holding, sector) {
+    const key = holdingChoiceKey(holding);
+    if (sector == null) {
+        await db.query(
+            'DELETE FROM holding_sector_choices WHERE user_id = $1 AND holding_key = $2',
+            [userId, key]
+        );
+        return;
+    }
+    await db.query(
+        `INSERT INTO holding_sector_choices (user_id, holding_key, sector)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (user_id, holding_key) DO UPDATE SET sector = EXCLUDED.sector, updated_at = now()`,
+        [userId, key, sector]
+    );
+}
+
 module.exports = {
     getHoldingSparklines,
+    setHoldingSectorChoice,
     createHolding,
     getHoldingById,
     getHoldingBySymbol,

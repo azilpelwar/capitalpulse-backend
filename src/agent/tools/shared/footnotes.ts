@@ -10,7 +10,7 @@ export const FOOTNOTE_FX_UNAVAILABLE =
 
 /** Sector allocation has an Unclassified slice (no sector data for those securities yet). */
 export const FOOTNOTE_SECTOR_UNCLASSIFIED =
-  'Unclassified: no sector data yet for some holdings (new holdings get a sector after the next sector job).' as const;
+  'Unclassified: no sector data for some holdings. New holdings get one after the next sector job, or you can set one on the Holdings page.' as const;
 
 /** Per-currency index names for `net_worth_vs_benchmark` (M10 / page 5). */
 export const FOOTNOTE_BENCHMARK_INDEX =

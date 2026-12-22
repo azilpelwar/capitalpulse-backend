@@ -8,8 +8,7 @@ applied on the live database).
 
 ## Upcoming (not in this list yet)
 
-- `022_holding_sector_choices.sql` (its own pull request) takes row 22; it and 023 touch different tables and can be applied in either order.
-- Later migrations continue after `026_`.
+- Later migrations continue after `026_` (024 and 025 belong to open PR 76).
 
 Ankur fills the **Date applied to dev** column when a migration is applied to the
 dev database. CI uses this table as the sole ordered source of files to apply
@@ -42,6 +41,7 @@ Postgres container only — never against a real database).
 | 19 | `019_custom_categories.sql` | 019 | |
 | 20 | `020_gmail_parse_templates.sql` | 020 | |
 | 21 | `021_insights_account.sql` | 021 | |
+| 22 | `022_holding_sector_choices.sql` | 022 | |
 | 23 | `023_holding_account_type_cost.sql` | 023 | |
 | 26 | `026_mf_nav_history.sql` | 026 (024 and 025 belong to open PR 76) | |
 <!-- migration-apply-order:end -->

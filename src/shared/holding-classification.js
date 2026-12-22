@@ -39,28 +39,68 @@ function governmentIsinSql(h) {
     return `${h}.isin ~ '^IN[0-9]'`;
 }
 
+/** The 11 standard sectors a user can pick for a holding (GICS names). */
+const STANDARD_SECTORS = Object.freeze([
+    'Communication Services',
+    'Consumer Discretionary',
+    'Consumer Staples',
+    'Energy',
+    'Financials',
+    'Health Care',
+    'Industrials',
+    'Information Technology',
+    'Materials',
+    'Real Estate',
+    'Utilities',
+]);
+
+/**
+ * Key a user's sector choice is saved under (holding_sector_choices,
+ * migration 022): the ISIN when the holding has one, else its symbol. A
+ * statement re-import rebuilds holdings, and the ISIN is what stays the same.
+ * @param {string} h - alias of the holdings table
+ */
+function holdingChoiceKeySql(h) {
+    return `UPPER(COALESCE(NULLIF(${h}.isin, ''), ${h}.symbol))`;
+}
+
+/** The same key in JavaScript, for writes. */
+function holdingChoiceKey(holding) {
+    const isin = typeof holding.isin === 'string' ? holding.isin.trim() : '';
+    return (isin || String(holding.symbol)).toUpperCase();
+}
+
+/**
+ * The sector the user picked for this holding, or NULL.
+ * @param {string} holdingAlias - alias of the holdings table
+ */
+function holdingSectorChoiceSql(holdingAlias) {
+    const h = alias(holdingAlias);
+    return `(SELECT hsc.sector FROM holding_sector_choices hsc `
+        + `WHERE hsc.user_id = ${h}.user_id AND hsc.holding_key = ${holdingChoiceKeySql(h)})`;
+}
+
 /**
  * Sector label of a holding (never NULL): effective_sector() from migration
  * 003. Funds and ETFs are 'ETF / Fund'; a holding with no securities row, or
  * whose security has no sector yet, is 'Unclassified'.
  *
- * Two kinds of holding have no industry to look up, so they get a fixed label
- * instead of 'Unclassified':
+ * When no sector source covers a holding, these come next, in order:
  * - Statement-imported mutual funds (holdings.product = 'MF') never get a
  *   securities row, because the market-data job does not price them (their
  *   NAV comes from AMFI). They are 'ETF / Fund' whatever the scheme.
- * - Bonds (product 'BOND', or a government ISIN) are 'Bonds' unless their
- *   security already has a sector.
- * Both read product the same way holdingAssetTypeSql does.
+ * - The sector the user picked for it (holding_sector_choices).
+ * - Bonds (product 'BOND', or a government ISIN) are 'Bonds'.
+ * Product is read the same way holdingAssetTypeSql reads it.
  * @param {string} holdingAlias - alias of the holdings table
  */
 function holdingSectorSql(holdingAlias) {
     const h = alias(holdingAlias);
     const sector = `effective_sector(${h}.security_id)`;
     return `CASE WHEN ${h}.security_id IS NULL AND ${h}.product = 'MF' THEN '${FUND_SECTOR}' `
-        + `WHEN (${h}.product = 'BOND' OR ${governmentIsinSql(h)}) AND ${sector} = '${UNCLASSIFIED_SECTOR}' `
-        + `THEN '${BOND_SECTOR}' `
-        + `ELSE ${sector} END`;
+        + `ELSE COALESCE(NULLIF(${sector}, '${UNCLASSIFIED_SECTOR}'), ${holdingSectorChoiceSql(h)}, `
+        + `CASE WHEN ${h}.product = 'BOND' OR ${governmentIsinSql(h)} THEN '${BOND_SECTOR}' `
+        + `ELSE '${UNCLASSIFIED_SECTOR}' END) END`;
 }
 
 /**
@@ -250,6 +290,9 @@ module.exports = {
     UNCLASSIFIED_SECTOR,
     FUND_SECTOR,
     BOND_SECTOR,
+    STANDARD_SECTORS,
+    holdingChoiceKey,
+    holdingSectorChoiceSql,
     ASSET_TYPES,
     ACCOUNT_TYPE_MANUAL,
     ACCOUNT_TYPE_MIXED,
