@@ -418,7 +418,7 @@ routes:
 ```ts
 type SparklinesResponse = {
   days: number;
-  /** One entry per distinct security the user holds, keyed by priceKey. */
+  /** One entry per distinct security or fund the user holds, keyed by priceKey. */
   series: { [priceKey: string]: { currency: string; points: { date: string; close: number }[] } };
   /** Securities the user holds that have no close in the window. */
   unavailable: { [priceKey: string]: 'no_security' | 'no_prices' };
@@ -442,25 +442,36 @@ type SparklinesResponse = {
 }
 ```
 
-- **Join.** `series[row.priceKey]`. `priceKey` is `"sec_<n>"`, the holding's
-  row in the `securities` table, so one security held in several accounts (or
-  through two connections) has one key and one series. Treat it as opaque.
+- **Join.** `series[row.priceKey]`. Treat the key as opaque. It is
+  `"sec_<n>"` for a holding linked to a row of the `securities` table, so one
+  security held in several accounts (or through two connections) has one key
+  and one series, and `"mf_<ISIN>"` for a mutual fund that has no security
+  (funds from an India CAS statement).
 - **Points** are the stored end-of-day closes (`security_prices`), oldest
   first, in the security's trading currency (`currency`), unadjusted. Only
   trading days have a point. The window ends today (UTC); the newest point is
   the last close the nightly job stored, usually the previous trading day.
-- **`priceKey: null`** means the holding is not linked to a security, so it
-  has no line and no entry in either map. That is the "no security" case; the
-  `no_security` value of `unavailable` is reserved and is not sent today.
-- **`unavailable[key] = "no_prices"`**: linked to a security, but nothing was
-  stored for it in the window.
+- **Fund points** (`mf_` keys) are the fund's NAV per unit on each NAV date,
+  in the holding's currency, from `mf_nav_history`. The daily AMFI NAV job
+  writes one row per held fund per NAV date, **starting with the first run
+  after migration 024**: nothing older is backfilled, so a fund's series has
+  one point after the first run and fills in over the following weeks (about
+  21 points after 30 days). A client that needs two points to draw a line
+  shows none until the second business day. A fund bought later starts on the
+  day after it is first imported.
+- **`priceKey: null`** means nothing records a price history for the holding,
+  so it has no line and no entry in either map. The `no_security` value of
+  `unavailable` is reserved and is not sent today.
+- **`unavailable[key] = "no_prices"`**: the holding has a key, but nothing was
+  stored for it in the window (for a fund: the NAV job has not run since
+  migration 024, or AMFI does not list its ISIN).
 - One query for the whole response, whatever the number of holdings.
 
 **Which holdings cannot have a line**, and why:
 
 | Holding | `priceKey` | Why |
 | --- | --- | --- |
-| Mutual funds from an India CAS statement (`MF:<code>`) | `null` | They are priced from AMFI's daily NAV file, which only updates the current NAV; no NAV history is stored, and the market-data job does not create a security for them. |
+| Mutual funds from an India CAS statement (`MF:<code>`) | `mf_<ISIN>`; `null` without an ISIN | They have a line once the daily NAV job has recorded two or more NAVs (see "Fund points"); `no_prices` until the first. |
 | Bonds from a CAS statement (`BOND:<isin>`) | `null` | Valued from the statement; no exchange price is fetched. |
 | Cash positions Plaid reports as a holding (`CUR:<currency>`) | `null` | Always 1 per unit. |
 | A holding in a currency other than USD, CAD or INR | `null` | No market is mapped for it. |
@@ -767,6 +778,29 @@ Notes:
   such rather than as a rise.
 - Transaction ids are the stored row ids and are stable. `merchantKey` is
   stable for the same merchant text.
+- **Merchant grouping.** `merchantKey` (in `byMerchant` and on every
+  transaction) is a read-time grouping key, so one merchant the bank writes
+  several ways is one `byMerchant` row. From the description it leaves out:
+  a payment-processor prefix (`SQ *`, `TST*`, `PAYPAL *`), `http(s)://` and
+  `www.`, a web ending and its path (`NAME.CA`, `NAME.COM/BILL`), store and
+  branch numbers with the word that labels them (`STORE #1234`, `UNIT 7`,
+  `#88`, `CA0009`), a trailing province, state or country code written in
+  capitals (`... ON`, `... ON CA`), the city too when the bank sets the
+  location apart in columns (`NAME    CITY    ON`), punctuation and repeated
+  spaces. Rules look at the shape of the text; no merchant is named. Words
+  stay: `NAME GROCER` and `NAME GARDEN CENTRE` are two merchants, and a city
+  written inline with no province after it is kept, so two branches written
+  `NAME TORONTO` and `NAME OTTAWA` stay apart.
+  - `byMerchant[].merchant` is the most common cleaned form of the group
+    (`NORTHWIND`, not `NORTHWIND STORE #1234`). `transactions[].merchant`
+    is still the row's own description.
+  - Filter the purchase list by `merchantKey` (both sides come from this
+    response); do not build the key in the client.
+  - Stored data is unchanged: category picks and keyword rules
+    (`merchant_categories`, `PUT /spending/merchant-category`) stay keyed on
+    the older per-description key and keep matching as before. A pick sent
+    with a group's display name (`NORTHWIND`) covers its other spellings
+    through the existing whole-word prefix match.
 - A custom range in the future, or with no rows, answers 200 with zeros.
 
 ---
@@ -781,10 +815,11 @@ Query:
 | Name | Value | Default |
 | --- | --- | --- |
 | `tz` | IANA time zone | `America/Toronto` |
-| `include` | `all`: also return dismissed flags (`dismissed: true`), flags of muted kinds and lapsed series | leave out to hide them |
+| `include` | `all`: also return dismissed flags (`dismissed: true`), flags of muted kinds and lapsed series. Series marked "not a subscription" stay in `hidden` either way. | leave out to hide them |
 
-How a series is found (no merchant is named in code): the same normalized
-merchant, in the same currency, charged at a regular gap for a similar amount.
+How a series is found (no merchant is named in code): the same merchant
+(grouped as in `GET /spending/period`, see "Merchant grouping"), in the same
+currency, charged at a regular gap for a similar amount.
 
 | Cadence | Gap between charges | Charges needed |
 | --- | --- | --- |
@@ -827,6 +862,8 @@ type RecurringResponse = {
   /** Newest fact first. */
   flags: InsightFlag[];
   savings: SavingsSummary;
+  /** Series the user marked "not a subscription"; see below. Always present. */
+  hidden: RecurringSeries[];
   /** Rule kinds the user muted. */
   muted: string[];
   customCategories: { key: string; label: string }[];
@@ -1032,19 +1069,54 @@ Example (on 2026-12-21; `recentCharges` shortened):
     }
   ],
   "savings": { "currency": "CAD", "yearly": 135, "oneOff": 42.1, "plannedCancelYearly": 0, "flaggedSeries": 2, "otherCurrencies": [] },
+  "hidden": [],
   "muted": [],
   "customCategories": []
 }
 ```
 
+### Not a subscription
+
+The app marks a series the user says is not a subscription by storing
+`not_subscription:<series id>` with `POST /insights/preferences`
+(`action: "dismiss"`), and removes the mark with `action: "restore"`. This
+endpoint honours the mark at the source:
+
+- the series is left out of `recurring` and `upcoming`;
+- every flag about it (`seriesId` equal to its id) is left out of `flags`,
+  with or without `include=all`;
+- it adds nothing to `savings` (`yearly`, `oneOff`, `plannedCancelYearly`,
+  `flaggedSeries`);
+- it is listed in `hidden`, in the same shape as `recurring`, so the app can
+  show "Show again". `hidden` follows the same rule as `recurring` for lapsed
+  series (only with a cancel plan, or with `include=all`).
+
+Flags that are not about a series (`duplicate_charge`, `fx_fee`,
+`category_high`) are not affected. A mark for a series that is no longer
+detected does nothing. An older client that filters the marked series out of
+`recurring` itself keeps working: there is nothing left to filter.
+
 ### Id stability
 
-- **Series** `rec_<16 hex>` is a hash of the merchant key, currency, cadence
+- **Series** `rec_<16 hex>` is a hash of a merchant key, currency, cadence
   and an ordinal (0, unless the merchant has several series on the same
   cadence; those are numbered by first charge date). It does not change when
   new charges arrive or the price changes. It does change if the cadence
   changes (monthly to yearly is a different series) or if the bank changes how
-  it writes the merchant name enough to alter the normalized key.
+  it writes the merchant name enough to alter the key.
+  - The key in the hash is **not** the `merchantKey` of the response. It is
+    the older per-description key (letters of the description, store numbers
+    dropped, web endings kept as words) that most of the series' charges
+    carry. So widening the merchant grouping changed no id of a series whose
+    description never varies, and ids stored before it (dismissals,
+    `not_subscription` marks, cancel plans) still name the same series.
+  - When one series now holds charges written several ways, its id comes from
+    the most common spelling, and the ids the other spellings would have are
+    still honoured for stored `not_subscription` marks and cancel plans. The
+    id can move if another spelling becomes the most common one. Two series
+    of one merchant that used to be detected apart (one per spelling) and are
+    now one series keep one of the two ids; a dismissed flag stored under the
+    other id shows once more.
 - **Flags** `<kind>:<series id or scope>:<date or month of the fact>`. The
   same fact has the same id on every call, so a dismissal sticks. A new fact
   gets a new id and shows again:
@@ -1136,6 +1208,10 @@ Validation of `key`:
 
 Any id or kind of the right form is accepted, not only today's, so insight
 rules added later (and insights computed in the web app) need no change here.
+
+`dismissed` also holds `not_subscription:<series id>` keys (same id rules):
+`GET /spending/recurring` reads them and hides that series, see
+"Not a subscription" there.
 
 Every action is idempotent. At most 1000 dismissed ids and 100 muted kinds are
 kept per user; the oldest drop off.
@@ -1377,8 +1453,18 @@ and changes no existing table:
 It is listed in the apply-order table of `src/database/migrations/README.md`,
 which CI uses.
 
-`src/database/migrations/023_holding_account_type_cost.sql` (review fixes). No
-new table. Safe to run twice.
+`src/database/migrations/024_mf_nav_history.sql` (review fixes). One new
+table, `mf_nav_history (isin, nav_date, nav)`: the NAV of each held mutual
+fund on each day the AMFI NAV job ran. Market data, no user column. Safe to
+run twice. **Apply it before deploying this code:** `GET /portfolio/sparklines`
+reads the table and answers 500 until it exists (the NAV job itself keeps
+pricing funds without it and logs that the history was not recorded). Size:
+one row per held fund per business day, about 250 rows a fund a year.
+
+`src/database/migrations/023_holding_account_type_cost.sql` (review fixes;
+renumbered from 022, which pull request 75 uses for `holding_sector_choices`,
+a different table; the two can be applied in either order). No new table.
+Safe to run twice.
 
 | Change | What it does |
 | --- | --- |
@@ -1411,7 +1497,8 @@ resource limit (350 of 500 after this change).
 
 ## Owner steps to deploy
 
-0. Review fixes: apply migration `023_holding_account_type_cost.sql` **before**
+0. Review fixes: apply migrations `023_holding_account_type_cost.sql` and
+   `024_mf_nav_history.sql` **before**
    deploying (see [Migration](#migration)), then check `GET /portfolio`,
    `GET /portfolio/sparklines` and, signed out, `GET /public/institutions`.
    One new Lambda function (`publicInstitutions`) and one new route on
