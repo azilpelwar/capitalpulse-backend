@@ -19,5 +19,5 @@ CapitalPulse adds up your investments and cash in US dollars, Canadian dollars a
 - **Holdings**: every position, with sorting, filters, groups and CSV export.
 - **Spending**: purchases by category, merchant and card, recurring charges, and money in.
 - **Connections**: every bank, card and broker you linked, its status, sync and disconnect.
-- **AI Chat**: questions about your own data and about how CapitalPulse works.
+- **Ask AI**: questions about your own data and about how CapitalPulse works. It opens beside the page you are on.
 - **Settings**: profile, theme, currency, saved memories, iPhone capture, display links, data download and account deletion.

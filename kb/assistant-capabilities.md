@@ -1,6 +1,6 @@
 ---
 status: supported
-covers: [src/agent/loop/prompt.ts, src/agent/tools/index.ts]
+covers: [src/agent/loop/prompt.ts, src/agent/tools/index.ts, src/agent/contract.ts]
 ---
 # What the CapitalPulse assistant can and cannot do
 
@@ -19,5 +19,15 @@ covers: [src/agent/loop/prompt.ts, src/agent/tools/index.ts]
 - Connect, sync or disconnect an account, import a file, or change settings for you. It can tell you the steps.
 - Edit holdings or transactions.
 - Answer questions that aren't about finance or CapitalPulse.
+
+## Where to find it
+
+Select **Ask AI** in the top bar, or in the bottom bar on a phone. The assistant opens beside the page you are on, so you can keep looking at the page while you ask. On a phone it fills the screen, and the arrow at the top takes you back to the page.
+
+- The line above the message box starts with "Looking at". It names the page, section, period and filters you have open, so a question like "why is this higher?" is understood. Only these names are shared, not the amounts on screen. Select **Don't use** to leave it out until you start a new chat.
+- Each question you send shows what was open when you asked it.
+- **Ask AI** on an insight card types a question for you. Nothing is sent until you select **Send**.
+- You can move between pages while it answers. The conversation and a half-typed question stay, and a half-typed question is also kept on that device if you reload.
+- The plus button starts a new chat. The expand button opens the full chat page, which also lists your earlier conversations.
 
 Answers can contain mistakes. Check important figures against your broker or bank. If the help library doesn't cover something, the assistant says so.
