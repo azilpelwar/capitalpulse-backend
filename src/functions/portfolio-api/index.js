@@ -9,6 +9,7 @@ const { requestSummary } = require('../../shared/request-log');
 const usersModel = require('../../database/models/users');
 const portfoliosModel = require('../../database/models/portfolios');
 const holdingsModel = require('../../database/models/holdings');
+const { STANDARD_SECTORS } = require('../../shared/holding-classification');
 const { formatCurrency } = require('../../shared/constants/currencies');
 
 // ============================================================================
@@ -133,6 +134,10 @@ function transformHoldingToAPI(holding) {
     // null = unknown (the web words that as "Unclassified").
     if (holding.sector !== undefined) {
         result.sector = holding.sector || null;
+    }
+    // The sector the user picked (shown when no sector source covers it).
+    if (holding.sector_choice !== undefined) {
+        result.sectorChoice = holding.sector_choice || null;
     }
     if (holding.asset_type !== undefined) {
         result.assetType = holding.asset_type || null;
@@ -355,10 +360,22 @@ async function updateHolding(userId, symbol, updateData) {
         if (updateData.tags !== undefined) dbUpdates.tags = updateData.tags;
         if (updateData.broker !== undefined) dbUpdates.broker_source = updateData.broker;
         
-        const updatedHolding = await holdingsModel.updateHolding(userId, currentHolding.id, dbUpdates);
+        // { sector: '<standard sector>' } saves the user's pick for a holding no
+        // sector source covers; { sector: null } clears it.
+        if (updateData.sector !== undefined) {
+            const sector = updateData.sector;
+            if (sector !== null && !STANDARD_SECTORS.includes(sector)) {
+                throw new Error(`Invalid sector. Use one of: ${STANDARD_SECTORS.join(', ')}`);
+            }
+            await holdingsModel.setHoldingSectorChoice(userId, currentHolding, sector);
+        }
+
+        if (Object.keys(dbUpdates).length > 0) {
+            await holdingsModel.updateHolding(userId, currentHolding.id, dbUpdates);
+        }
         
         console.log(`Holding updated: ${symbol} for user ${userId}`);
-        return transformHoldingToAPI(updatedHolding);
+        return transformHoldingToAPI(await holdingsModel.getHoldingBySymbol(userId, symbol));
         
     } catch (error) {
         console.error('Error updating holding:', error);
@@ -564,4 +581,4 @@ exports.handler = async (event) => {
 };
 
 // Exposed for unit tests only.
-exports._internals = { transformHoldingToAPI };
+exports._internals = { transformHoldingToAPI, updateHolding };
