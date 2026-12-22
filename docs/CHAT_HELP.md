@@ -39,9 +39,10 @@ In code:
 
 - A section that isn't close to the question is dropped (`MIN_SIMILARITY` in `search_knowledge.ts`). The model gets "no article covers this, do not guess" instead.
 - Articles carry their status, and a note when the feature is off.
+- The lists in `kb/supported-assets.md` (supported, partly, not supported) go back with every search, so a plain "not supported" never depends on ranking. When a feature is added, removed or ruled out, update that list too.
 - An unlisted bank comes back as "do not say it is supported".
 - The tools never return tokens, email addresses, PAN digits, account numbers or alert sender addresses.
 
 In the prompt (`src/agent/loop/prompt.ts`, "Questions about CapitalPulse"): answer only from tool results, say when nothing covers it, never invent a screen or button, never offer to do it, never ask for secrets, never promise features, never describe how the app is built.
 
-`MIN_SIMILARITY` was set without real scores. The chat log has a `kb_search` line for each search, with the top score and no question text. Raise it if unrelated articles get through, and lower it if real questions find nothing.
+`MIN_SIMILARITY` is a rough floor, not a relevance test: related questions can score below 0.2. The chat log has a `kb_search` line for each search, with the top score and no question text. Raise it if unrelated articles get through, and lower it if real questions find nothing.

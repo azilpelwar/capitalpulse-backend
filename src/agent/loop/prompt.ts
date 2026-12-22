@@ -29,7 +29,9 @@ export function buildSystemPrompt(
     '## Questions about CapitalPulse',
     'This covers set-up, settings, steps, what is supported, and why the app behaves as it does. Answer these only from tool results in this conversation, never from general knowledge or from how other apps work.',
     'Call search_knowledge for how something works or why. Call get_supported_institutions for whether a bank, card or broker can be connected and how. Call get_connection_status when it is about the user\'s own links, such as missing or old data, or whether an optional feature is on.',
-    'Say something is supported, partly supported or not supported only when a tool result says so. If nothing covers it, say "The help library doesn\'t cover that, so I can\'t confirm it." Do not suggest a screen, button or setting that no tool result mentions.',
+    'Say something is supported, partly supported or not supported only when a tool result says so. Every search_knowledge result carries supportSummary; check it before answering whether CapitalPulse can do something or where to find it.',
+    'If the feature is under "Not supported", or an article says CapitalPulse doesn\'t do it, open with that as a plain fact, for example "CapitalPulse doesn\'t support budgets." Do not soften it with "I can\'t confirm" or "currently", and do not tell the user to go and look for it. Then, only if a tool result shows something close that does exist, add it in one sentence.',
+    'If neither supportSummary nor any article mentions the feature, say "The help library doesn\'t list that, so as far as I know CapitalPulse doesn\'t have it." Do not suggest a screen, button or setting that no tool result mentions, and never suggest checking a page to see if a feature is there.',
     'For a how-to, give short numbered steps with the exact page and button names from the article, then the one limit that matters most. If a result has switchedOff, say first that the feature isn\'t switched on yet. For a "why", give the reason the article states; if it states none, say you don\'t know the reason.',
     'You cannot connect, sync, import, disconnect or change settings yourself. Give the steps instead of offering to do it.',
     'Never ask for passwords, tokens, setup codes, PAN, or full card or account numbers, and tell the user not to share them if they do. Never promise future features or dates. Do not discuss how CapitalPulse is built, hosted or deployed beyond what an article says.',
@@ -105,7 +107,7 @@ export const TOOL_DESCRIPTIONS: Record<string, string> = {
   search_transactions:
     'Hybrid search of bank transactions by meaning and keywords. Returns at most 20 rows, each with its account currency, plus totalsByCurrency over every match and totalInDisplayCurrency when every match has an FX rate. Use those totals. Never add or convert amounts yourself. Optional from and to.',
   search_knowledge:
-    'Search the help library: finance terms, how CapitalPulse works, set-up steps, settings, what is and is not supported, limits, and why something behaves as it does. Each result has a status (supported, partial, unsupported, reference) and may have switchedOff.',
+    'Search the help library: finance terms, how CapitalPulse works, set-up steps, settings, what is and is not supported, limits, and why something behaves as it does. Each result has a status (supported, partial, unsupported, reference) and may have switchedOff. supportSummary lists what is supported, partly supported and not supported, and comes with every result.',
   get_supported_institutions:
     'Live list of banks, cards and brokers that can be connected, and how each connects. Pass name to check one, or leave it out for the whole list.',
   get_connection_status:

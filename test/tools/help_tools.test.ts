@@ -71,13 +71,17 @@ describe('get_supported_institutions', () => {
 describe('search_knowledge guardrails', () => {
   const run = (row: Record<string, unknown>) => {
     setEmbedderForTests(async () => new Array<number>(EMBEDDING_DIMS).fill(0));
-    const ctx = mockCtx({ db: { query: async (sql: string) => ({ rows: /kb_chunks/.test(sql) ? [row] : [] }) } });
+    const ctx = mockCtx({ db: { query: async (sql: string) => ({ rows: /similarity/.test(sql) ? [row] : /chunk_index/.test(sql) ? [{ content: 'Lists' }] : [] }) } });
     return searchKnowledgeTool.handler({ query: 'q' }, ctx);
   };
   const row = { title: 'Connecting Questrade', status: 'supported', feature: 'questrade', content: 'Steps' };
 
   it('returns nothing, with an instruction, when the closest article is unrelated', async () => {
-    expect(await run({ ...row, similarity: 0.05 })).toEqual({ chunks: [], message: NO_ARTICLE_MESSAGE });
+    expect(await run({ ...row, similarity: 0.05 })).toEqual({
+      chunks: [],
+      message: NO_ARTICLE_MESSAGE,
+      supportSummary: 'Lists',
+    });
   });
 
   it('says when a documented feature is switched off', async () => {
@@ -115,6 +119,30 @@ describe('search_knowledge guardrails', () => {
     );
     expect(result.optionalFeatures).toContainEqual({ feature: 'Questrade API connection', switchedOn: false });
     expect(JSON.stringify(result)).not.toMatch(/Theirs|secret-token|ITEM_LOGIN_REQUIRED/);
+  });
+
+  it('returns the not-supported list for any question, whatever ranks', async () => {
+    const client = getToolsClient();
+    const db = { query: (sql: string, values?: unknown[]) => client.query(sql, values) };
+    // Every section but the Spending ones points away from the question.
+    const embed = async (text: string) => {
+      const vector = new Array<number>(EMBEDDING_DIMS).fill(0);
+      vector[/spending page|QUESTION/i.test(text) ? 0 : 1] = 1;
+      return vector;
+    };
+    // Unchanged articles are skipped, so drop any left by another suite's embedder.
+    await client.query(`DELETE FROM kb_documents`);
+    await ingestKnowledge(db, path.join(__dirname, '../../kb'), embed);
+    setEmbedderForTests(embed);
+    const result = (await searchKnowledgeTool.handler({ query: 'QUESTION' }, ctxFor('A'))) as {
+      chunks: Array<{ title: string }>;
+      supportSummary: string;
+    };
+    expect(result.chunks.length).toBeGreaterThan(0);
+    expect(result.supportSummary).toMatch(/## Not supported[\s\S]*Budgets/);
+    expect(result.supportSummary).toContain('## Partly supported');
+    expect(result.chunks.map((chunk) => chunk.title)).not.toContain('What CapitalPulse supports and does not support');
+    await client.query(`DELETE FROM kb_documents`);
   });
 
   it('embeds only changed articles and removes deleted ones', async () => {

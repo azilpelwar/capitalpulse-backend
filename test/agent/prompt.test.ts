@@ -15,8 +15,14 @@ describe('buildSystemPrompt product-help guardrails', () => {
 
   it('allows CapitalPulse answers only from tool results', () => {
     expect(prompt).toContain('Answer these only from tool results in this conversation, never from general knowledge');
-    expect(prompt).toContain("The help library doesn't cover that, so I can't confirm it.");
-    expect(prompt).toContain('Do not suggest a screen, button or setting that no tool result mentions.');
+    expect(prompt).toContain("The help library doesn't list that, so as far as I know CapitalPulse doesn't have it.");
+    expect(prompt).toContain('Do not suggest a screen, button or setting that no tool result mentions');
+  });
+
+  it('says an unsupported feature is unsupported, with no hedge and no wild goose chase', () => {
+    expect(prompt).toContain('open with that as a plain fact');
+    expect(prompt).toContain('never suggest checking a page to see if a feature is there');
+    expect(prompt).not.toContain("so I can't confirm it");
   });
 
   it('names the live lookups, never asks for secrets and never promises features', () => {
