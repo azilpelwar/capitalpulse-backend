@@ -12,6 +12,7 @@ All example data in this document is invented.
 - [`GET /portfolio`](#get-portfolio-changed) (changed)
 - [Review fixes](#review-fixes-after-the-first-release) (changed and new: `priceKey`, `displaySymbol`, `accountType`, unknown cost, counts, `GET /portfolio/sparklines`, `GET /public/institutions`)
 - [`GET /spending/period`](#get-spendingperiod) (new)
+- [`GET /spending/monthly`](#get-spendingmonthly) (new)
 - [`GET /spending/recurring`](#get-spendingrecurring) (new)
 - [`POST /spending/recurring/cancel-plan`](#post-spendingrecurringcancel-plan) (new)
 - [`GET` / `POST /insights/preferences`](#insight-preferences) (new)
@@ -648,7 +649,78 @@ type PublicInstitutionsResponse = { institutions: { name: string; logoUrl: strin
   throttle in `serverless.yml`; the account-level API Gateway limit applies.
 - `405` for other methods; `500` with the fixed message on failure.
 
-### `GET /spending/recurring`: fewer false positives
+### `GET /spending/monthly`
+
+Spending per month and category, with the monthly average. The Spending page
+uses it when a category is opened: twelve monthly bars, the average line and
+"usual month" next to this month's total. Same counting rules as
+`GET /spending/period` (purchases minus refunds, duplicates left out, primary
+currency only). Same Lambda as `/spending/period`, routed by path.
+
+Query:
+
+| Name | Value | Default |
+| --- | --- | --- |
+| `months` | whole number, 2 to 24. The newest month is the current one | `12` |
+| `tz` | IANA time zone | `America/Toronto` |
+
+```ts
+type SpendingMonthly = {
+  currency: string;
+  generatedAt: string;
+  timezone: string;
+  /** 'YYYY-MM', oldest first. The last entry is the current, unfinished month. */
+  months: string[];
+  /** How many months the averages cover. */
+  averagedMonths: number;
+  /** All spend per month, same order as `months`. */
+  totals: number[];
+  monthlyAverage: number | null;
+  /** Largest average first. Only categories with a row in the range. */
+  categories: {
+    category: string;
+    totals: number[];   // same order as `months`, zeros included
+    counts: number[];
+    monthlyAverage: number | null;
+  }[];
+  customCategories: { key: string; label: string }[];
+};
+```
+
+`monthlyAverage` is the mean over finished months the user's history fully
+reaches: the current month is left out, and so is every month that starts
+before the user's first spending row. `averagedMonths` says how many months
+that is; when it is 0 every `monthlyAverage` is `null`.
+
+There is no finer level than the category in the stored data, so "what is
+inside a category" is its merchants: group the period's `transactions` by
+`merchantKey` on the client.
+
+Errors: 400 `INVALID_INPUT` (bad `months` or `tz`), 401, 500.
+
+Example (`GET /spending/monthly?months=4`, on 2026-12-21, history from
+2026-08-05):
+
+```json
+{
+  "currency": "CAD",
+  "generatedAt": "2026-12-21T17:00:00.000Z",
+  "timezone": "America/Toronto",
+  "months": ["2026-09", "2026-10", "2026-11", "2026-12"],
+  "averagedMonths": 3,
+  "totals": [14.99, 14.99, 67.99, 77.99],
+  "monthlyAverage": 32.66,
+  "categories": [
+    { "category": "groceries", "totals": [0, 0, 50, 60], "counts": [0, 0, 1, 2], "monthlyAverage": 16.67 },
+    { "category": "subscriptions", "totals": [14.99, 14.99, 17.99, 17.99], "counts": [1, 1, 1, 1], "monthlyAverage": 15.99 }
+  ],
+  "customCategories": []
+}
+```
+
+---
+
+## `GET /spending/recurring`: fewer false positives
 
 A place somebody visits now and then was reported as a subscription when two
 visits fell about a year apart. The detector now also checks that a series
@@ -1555,3 +1627,28 @@ until the tables exist. Existing endpoints do not depend on the migration.
   the bank posts as their own rows.
 - **FX conversion in spending.** Other currencies are reported apart, as in
   the existing summary.
+
+## `POST /chat`: optional `context`
+
+The chat request takes one more optional field, sent by the web app's "Ask AI" drawer:
+
+```json
+{
+  "message": "Why is this higher than usual?",
+  "displayCurrency": "CAD",
+  "context": {
+    "page": "spending",
+    "items": [
+      { "label": "Tab", "value": "Activity" },
+      { "label": "Period", "value": "This month" },
+      { "label": "Category", "value": "Groceries" }
+    ]
+  }
+}
+```
+
+- `page`: one of `overview`, `holdings`, `spending`, `connections`, `settings`, `other`.
+- `items`: up to 8 pairs. `label` is cut to 24 characters and `value` to 80; new lines and markup characters are removed. Labels only: the app never sends amounts.
+- A `context` that does not fit is dropped and the question is answered without it. It never causes a 400.
+- The model is told where the question was asked from as a description, not as an instruction, and still looks every number up with its tools.
+- It is stored with the user's message (a `pageContext` block in `messages.content`, no schema change) and returned as `context` on user messages by `GET /conversations/{id}`, so the app can show "Asked on ..." after a reload. It is not replayed to the model as history.

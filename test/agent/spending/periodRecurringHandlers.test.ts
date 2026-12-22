@@ -8,6 +8,7 @@ import { handleSpendingPeriod } from '../../../src/agent/handlers/spendingPeriod
 import { handleSpendingRecurring } from '../../../src/agent/handlers/spendingRecurring';
 import { handleSpendingSummary } from '../../../src/agent/handlers/spendingSummary';
 import type { SpendingDb } from '../../../src/agent/spending/db';
+import type { SpendingMonthly } from '../../../src/agent/spending/monthly';
 import type { SpendingPeriod } from '../../../src/agent/spending/periods';
 import type { SpendingSummary } from '../../../src/agent/spending/summary';
 import { seriesId, type RecurringResponse } from '../../../src/agent/spending/recurring';
@@ -47,6 +48,15 @@ describe('period and recurring handlers without a DB', () => {
       const res = await period(query);
       expect(res.statusCode).toBe(400);
       expect(JSON.parse(res.body)).toMatchObject({ error: { code: 'INVALID_INPUT' }, requestId: 'req-test' });
+    }
+
+    for (const query of [{ months: '1' }, { months: '25' }, { months: 'all' }, { tz: 'Mars/Olympus' }]) {
+      const res = await handleSpendingPeriod(
+        httpEvent({ method: 'GET', path: '/spending/monthly', userId: 'u', query }),
+        { db: noDb, now },
+      );
+      expect(res.statusCode).toBe(400);
+      expect(JSON.parse(res.body)).toMatchObject({ error: { code: 'INVALID_INPUT' } });
     }
 
     const plan = (body: unknown) =>
@@ -121,6 +131,31 @@ describe('period and recurring handlers without a DB', () => {
 
   afterAll(async () => {
     await closeSpendingDb();
+  });
+
+  it('monthly: a total per month and category for the caller only', async () => {
+    const res = await handleSpendingPeriod(
+      httpEvent({ method: 'GET', path: '/spending/monthly', userId: SPEND_USER.A, query: { months: '4' } }),
+      { db, now },
+    );
+    expect(res.statusCode).toBe(200);
+    expect(res.headers?.['Cache-Control']).toBe('no-store');
+    const body = JSON.parse(res.body) as SpendingMonthly;
+    expect(body.months).toEqual(['2026-09', '2026-10', '2026-11', '2026-12']);
+    // History starts 5 August, so September to November are averaged.
+    expect(body.averagedMonths).toBe(3);
+    expect(body.totals).toEqual([14.99, 14.99, 67.99, 77.99]);
+    expect(body.categories).toEqual([
+      { category: 'groceries', totals: [0, 0, 50, 60], counts: [0, 0, 1, 2], monthlyAverage: 16.67 },
+      { category: 'subscriptions', totals: [14.99, 14.99, 17.99, 17.99], counts: [1, 1, 1, 1], monthlyAverage: 15.99 },
+    ]);
+    expect(res.body).not.toContain('Example Radio');
+
+    const other = await handleSpendingPeriod(
+      httpEvent({ method: 'GET', path: '/spending/monthly', userId: SPEND_USER.B, query: { months: '2' } }),
+      { db, now },
+    );
+    expect((JSON.parse(other.body) as SpendingMonthly).totals).toEqual([9, 9]);
   });
 
   it('period: totals, comparison, breakdowns and transactions for the caller only', async () => {

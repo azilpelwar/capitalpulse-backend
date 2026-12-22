@@ -9,6 +9,7 @@ import type {
   DisplayCurrency,
   StopReason,
   StreamEvent,
+  PageContext,
 } from '../contract.js';
 import { ActionTypeSchema } from '../contract.js';
 import { writeNdjsonLine } from '../ndjson.js';
@@ -143,6 +144,8 @@ export async function runChatTurn(args: {
   message: string;
   conversationId?: string;
   displayCurrency: DisplayCurrency;
+  /** What the user had open when they asked (already validated and bounded). */
+  pageContext?: PageContext;
   deps: ChatDeps;
   openStream: (stream: Writable) => Writable;
   writeJsonError: (status: number, body: ApiError) => void;
@@ -288,7 +291,11 @@ export async function runChatTurn(args: {
         conversationId,
         userId: args.userId,
         role: 'user',
-        content: userContent,
+        // Kept beside the text so the app can show "Asked on ..." after a reload.
+        // It is never replayed to the model as part of the history.
+        content: args.pageContext
+          ? [...userContent, { pageContext: args.pageContext }]
+          : userContent,
       });
       appendUserMessage(messages, userContent);
 
@@ -319,7 +326,7 @@ export async function runChatTurn(args: {
       heartbeat.unref?.();
 
       const memories = await loadUserMemories(deps.db, args.userId);
-      const system = buildSystemPrompt(args.displayCurrency, memories);
+      const system = buildSystemPrompt(args.displayCurrency, memories, args.pageContext);
       let round = 0;
       let escalatedForMaxTokens = false;
       const maxRounds = MAX_TOOL_CALLS + 2;

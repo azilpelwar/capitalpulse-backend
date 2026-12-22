@@ -2,12 +2,16 @@
  * GET /spending/period?preset=…&from=…&to=…&compare=…&tz=…
  * Spending for any date range plus the previous comparable period
  * (docs/UI_REDESIGN_API.md). GET /spending/summary is unchanged.
+ *
+ * GET /spending/monthly?months=…&tz=…
+ * Month-by-month spending per category with the monthly average.
  * userId comes only from the clerkAuthorizer context.
  */
 import type { APIGatewayProxyEvent, APIGatewayProxyResult } from 'aws-lambda';
 import { getAgentPool } from '../db.js';
 import type { SpendingDb } from '../spending/db.js';
 import { corsHeaders, errorBody, INTERNAL_MESSAGE, json } from '../spending/http.js';
+import { loadSpendingMonthly } from '../spending/monthly.js';
 import { loadSpendingPeriod } from '../spending/periods.js';
 import { DEFAULT_TIMEZONE, isValidTimeZone } from '../spending/summary.js';
 import { getAuthorizerUserId } from './auth.js';
@@ -31,11 +35,18 @@ export async function handleSpendingPeriod(
   }
   try {
     const db = deps.db ?? getAgentPool();
+    const clock = deps.now ?? (() => new Date());
+    const path = event.resource || event.path || '';
+    if (path.endsWith('/spending/monthly')) {
+      const monthly = await loadSpendingMonthly(db, userId, { months: query.months }, clock(), tz);
+      if (!monthly.ok) return json(CORS, 400, errorBody(event, 'INVALID_INPUT', monthly.message));
+      return json(CORS, 200, monthly.value);
+    }
     const result = await loadSpendingPeriod(
       db,
       userId,
       { preset: query.preset, from: query.from, to: query.to, compare: query.compare },
-      (deps.now ?? (() => new Date()))(),
+      clock(),
       tz,
     );
     if (!result.ok) return json(CORS, 400, errorBody(event, 'INVALID_INPUT', result.message));

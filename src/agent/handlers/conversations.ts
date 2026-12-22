@@ -4,7 +4,12 @@
  */
 import type { APIGatewayProxyEvent, APIGatewayProxyResult } from 'aws-lambda';
 import { z } from 'zod';
-import { ChartPayloadSchema, type ChartPayload } from '../contract.js';
+import {
+  ChartPayloadSchema,
+  PageContextSchema,
+  type ChartPayload,
+  type PageContext,
+} from '../contract.js';
 import { getAgentPool } from '../db.js';
 import { TOOL_LABELS, type ToolName } from '../tools/labels.js';
 import { getAuthorizerUserId } from './auth.js';
@@ -27,6 +32,8 @@ type ProjectedMessage = {
   text: string;
   charts: ChartPayload[];
   toolTrace: ToolTrace[];
+  /** User messages only: what the user had open when they asked. */
+  context?: PageContext;
   pendingAction?: {
     pendingActionId: string;
     actionType: string;
@@ -82,6 +89,18 @@ function textOf(content: unknown): string {
     })
     .filter((part) => part.length > 0)
     .join('');
+}
+
+/** The stored page context of a user message, validated again on the way out. */
+function contextOf(content: unknown): PageContext | undefined {
+  if (!Array.isArray(content)) return undefined;
+  for (const block of content) {
+    const raw = (block as { pageContext?: unknown } | null)?.pageContext;
+    if (!raw) continue;
+    const parsed = PageContextSchema.safeParse(raw);
+    return parsed.success ? parsed.data : undefined;
+  }
+  return undefined;
 }
 
 function toolUses(content: unknown): Map<string, string> {
@@ -145,12 +164,14 @@ export function projectMessages(
         ? row.created_at.toISOString()
         : new Date(row.created_at).toISOString();
     if (row.role === 'user') {
+      const context = contextOf(row.content);
       items.push({
         id: row.id,
         role: 'user',
         text: textOf(row.content),
         charts: [],
         toolTrace: [],
+        ...(context ? { context } : {}),
         createdAt,
       });
       continue;
