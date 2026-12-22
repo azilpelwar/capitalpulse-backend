@@ -2,10 +2,10 @@
  * Statement import (docs/GMAIL.md, "Statement import"). Clerk authorizer on
  * every HTTP route; every query scoped by userId.
  *
- *   GET  /spending/accounts                 -> {accounts:[...]}  spending accounts to import into
+ *   GET  /spending/accounts                 -> {accounts:[...]}  spending accounts to import into, each with a review of its statement rows
  *   POST /spending/statements/pdf   {fileName, dataBase64}  -> 202 {jobId}
  *   GET  /spending/statements/pdf/{id}       -> {status, statement?, error?}
- *   POST /spending/statements/import {account, rows}         -> {imported, skipped, duplicatesFlagged}
+ *   POST /spending/statements/import {account, rows}         -> {imported, skipped, duplicatesFlagged, accountId}
  *   GET  /spending/statements/mappings       -> {mappings:[{formatKey, bankName, mapping}]}
  *   PUT  /spending/statements/mappings {formatKey, bankName, mapping} -> {saved:true}
  *   POST /spending/statements/map-columns {headers, shapes} -> {mapping}  (masked shapes only, see csvMapping.ts)
@@ -30,6 +30,7 @@ import {
   importStatementRows,
   parseModelStatement,
   pdfLooksEncrypted,
+  reviewStatements,
   STATEMENT_SYSTEM_PROMPT,
   STATEMENT_TOOL_NAME,
   STATEMENT_TOOL_SCHEMA,
@@ -99,6 +100,11 @@ async function defaultStartJob(jobId: string): Promise<void> {
   );
 }
 
+/** The statement has more transactions than one read can return. */
+export class StatementTooLongError extends Error {
+  override name = 'StatementTooLongError';
+}
+
 function bedrockModel(): StatementModel {
   const client = new BedrockRuntimeClient({ region: process.env.REGION || process.env.AWS_REGION || 'us-east-1' });
   const modelId = process.env.STATEMENT_MODEL_ID?.trim() || DEFAULT_CHAT_MODEL_ID;
@@ -131,6 +137,8 @@ function bedrockModel(): StatementModel {
         inferenceConfig: { maxTokens: 16_000, temperature: 0 },
       }),
     );
+    // A cut-off answer would silently drop the last transactions.
+    if (response.stopReason === 'max_tokens') throw new StatementTooLongError();
     for (const block of response.output?.message?.content ?? []) {
       if ('toolUse' in block && block.toolUse?.name === STATEMENT_TOOL_NAME) return block.toolUse.input;
     }
@@ -199,8 +207,8 @@ export async function processStatementJob(
   } catch (error) {
     console.error('statement job failed', { jobId, name: (error as Error)?.name });
     await db.query(
-      `UPDATE statement_jobs SET status = 'error', error_code = 'READ_FAILED', pdf = NULL, updated_at = now() WHERE id = $1::uuid`,
-      [jobId],
+      `UPDATE statement_jobs SET status = 'error', error_code = $2, pdf = NULL, updated_at = now() WHERE id = $1::uuid`,
+      [jobId, error instanceof StatementTooLongError ? 'TOO_LONG' : 'READ_FAILED'],
     );
   }
 }
@@ -208,6 +216,7 @@ export async function processStatementJob(
 const ERROR_MESSAGES: Record<string, string> = {
   NO_TRANSACTIONS: 'No transactions were found in this PDF.',
   READ_FAILED: 'The PDF could not be read. Try a CSV export instead.',
+  TOO_LONG: 'This PDF has too many transactions to read at once. Upload one statement period at a time, or use a CSV export.',
   START_FAILED: 'The PDF could not be queued. Try again.',
 };
 
@@ -232,6 +241,7 @@ export async function handleStatements(
           ORDER BY bank_name, account_number_last4`,
         [userId],
       );
+      const reviews = await reviewStatements(db, userId);
       return json(CORS, 200, {
         accounts: (result.rows as Array<Record<string, unknown>>).map((r) => ({
           id: String(r.id),
@@ -241,6 +251,7 @@ export async function handleStatements(
           last4: r.account_number_last4 == null ? null : String(r.account_number_last4),
           currency: String(r.currency),
           source: String(r.source),
+          statement: reviews.get(String(r.id)) ?? null,
         })),
       });
     }
