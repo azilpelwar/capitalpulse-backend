@@ -9,6 +9,7 @@ All example data in this document is invented.
 
 - [Common rules](#common-rules)
 - [`GET /analytics?action=history`](#get-analyticsactionhistory-changed) (changed)
+- [`GET /portfolio`](#get-portfolio-changed) (changed)
 - [`GET /spending/period`](#get-spendingperiod) (new)
 - [`GET /spending/recurring`](#get-spendingrecurring) (new)
 - [`POST /spending/recurring/cancel-plan`](#post-spendingrecurringcancel-plan) (new)
@@ -132,6 +133,187 @@ Notes:
 - A day whose snapshot was taken before a connection was linked is completed
   with that connection's current positions and is marked `estimated`.
 - Rules in full: `docs/PLAID_INTEGRATION.md`, "history rules".
+
+---
+
+## `GET /portfolio` (changed)
+
+Each holding row gained two fields, `sector` and `assetType`. Nothing else in
+the response changed: every existing field keeps its name, type and rules, and
+the envelope is the same (a bare array, or `{ holdings, summary }` with
+`?summary=true`). `GET /portfolio/{symbol}` returns one row with the same two
+fields.
+
+```ts
+type AssetType = 'stock' | 'etf' | 'mutual_fund' | 'bond' | 'other';
+
+type HoldingRow = {
+  // ...every existing field, unchanged...
+  sector: string | null;        // new
+  assetType: AssetType | null;  // new
+  dayChange: number | null;         // existing
+  dayChangePercent: number | null;  // existing
+  accountName?: string;             // existing, Plaid rows only
+  institutionName?: string;         // existing, Plaid rows only
+};
+```
+
+Both new keys are present on every row of `GET /portfolio` and
+`GET /portfolio/{symbol}`. The row that `POST /portfolio` and
+`PUT /portfolio/{symbol}` answer with does not carry them (it is the written
+row, read without its security); read the list again after a write.
+
+### `sector`
+
+The same value the chat agent reports for the holding: both read it through
+one helper (`src/shared/holding-classification.js`, which calls the database
+function `effective_sector`), so a sector total built from these rows has the
+same groups as the chat's sector allocation.
+
+| Value | When |
+| --- | --- |
+| `"ETF / Fund"` | the holding's security is an ETF or a fund (this wins over any sector) |
+| a sector name, e.g. `"Financials"` | the holding's security has a sector (a manual correction wins over the sector job's value) |
+| `null` | unknown: the holding is not linked to a security, or the security has no sector yet |
+
+`null` is what the chat agent words as "Unclassified"; the string
+`"Unclassified"` is never sent. Sector names are the sector job's standard
+set (Information Technology, Health Care, Financials, Consumer Discretionary,
+Consumer Staples, Industrials, Energy, Materials, Utilities, Real Estate,
+Communication Services), but treat the field as free text: a manual correction
+may hold any label.
+
+A holding is `null` here when nothing links it to a security, which today
+includes mutual funds and bonds imported from an India CAS statement, and any
+new holding until the next market-data sync links it. Such a fund still has
+`assetType: "mutual_fund"`.
+
+### `assetType`
+
+A lower-case key, decided by the first rule that matches:
+
+| # | Rule | `assetType` |
+| --- | --- | --- |
+| 1 | security typed as a share | `"stock"` |
+| 2 | security typed as an ETF | `"etf"` |
+| 3 | security typed as a fund | `"mutual_fund"` |
+| 4 | statement import stored the holding as a mutual fund | `"mutual_fund"` |
+| 5 | statement import stored the holding as a bond | `"bond"` |
+| 6 | statement import stored the holding as a share | `"stock"` |
+| 7 | security typed as "other" | `"other"` |
+| 8 | none of the above | `null` |
+
+"Security typed as" is the security's asset type (a manual correction wins
+over the job's value), the same pair `sector` reads, so rows 2 and 3 are
+exactly the rows whose `sector` is `"ETF / Fund"`. Rules 4 to 6 use the kind a
+statement import wrote on the holding itself (`holdings.product` = `MF`,
+`BOND`, `EQ`), which is what classifies a holding with no security row.
+
+`null` means nothing stored says what the holding is: not linked to a
+security (or linked to one the job has not typed yet) and no statement kind.
+Manual holdings and broker-synced holdings are `null` until they are linked
+and typed.
+
+`"cash"` and `"crypto"` are not sent: cash balances are not holdings rows (see
+the cash accounts in `GET /analytics`), and no table records that a holding
+is crypto. New keys may be added later; show an unknown key as "other".
+
+### `dayChange`, `dayChangePercent` (existing, unchanged)
+
+Stored on the holding by the market-data job after each price sync; not
+computed per request.
+
+- `dayChange`: the holding's value change over the latest session, in the
+  holding's own `currency` (shares x (latest close - previous close)). Not
+  converted to a display currency.
+- `dayChangePercent`: the price change over that session, in percent
+  (`1.25` means +1.25%).
+
+Each is `null` when nothing has been stored for the holding: it is not linked
+to a priced security in its own currency, or the job has not run since it was
+added. Each is `0` when the job ran but had no move to report: the security's
+latest price is older than its market's latest session, or it has no previous
+close (and `dayChangePercent` also when the previous close is not above zero),
+or the price did not move. So `0` cannot be told apart from "flat"; `null`
+always means "not available".
+
+The chat agent computes day change live from the price table and converts it
+to the chat's display currency, so its figure can differ from this stored one
+by conversion and by timing between two job runs.
+
+### `accountName`, `institutionName` (existing, unchanged)
+
+Never `null`: the key is either a non-empty string or absent.
+
+- Present when the row's `broker` is `"plaid"` and the linked Plaid account
+  has a name (`accountName`) or its institution has one (`institutionName`).
+- Absent on every other row: manual, Kite, Questrade and CAS-imported
+  holdings do not send them, even where the holding's notes say where it is
+  held.
+
+### Example
+
+`GET /portfolio`
+
+```json
+[
+  {
+    "userId": "user_2abcEXAMPLE",
+    "symbol": "NORTHB",
+    "shares": 12,
+    "averagePurchasePrice": 80,
+    "currentPrice": 95.5,
+    "totalInvested": 960,
+    "currentValue": 1146,
+    "currency": "CAD",
+    "broker": "plaid",
+    "companyName": "Northbank Example Corp",
+    "logoUrl": null,
+    "notes": null,
+    "tags": [],
+    "lastUpdated": "2026-11-20T02:10:00.000Z",
+    "createdAt": "2026-06-01T15:00:00.000Z",
+    "exchange": null,
+    "isin": null,
+    "instrumentToken": null,
+    "product": null,
+    "pnl": 186,
+    "dayChange": -6,
+    "dayChangePercent": -0.5208,
+    "sector": "Financials",
+    "assetType": "stock",
+    "accountName": "TFSA 1234",
+    "institutionName": "Example Bank",
+    "plaidAccountId": 41
+  },
+  {
+    "userId": "user_2abcEXAMPLE",
+    "symbol": "MF:100001",
+    "shares": 250.125,
+    "averagePurchasePrice": 40,
+    "currentPrice": 52.3,
+    "totalInvested": 10005,
+    "currentValue": 13081.54,
+    "currency": "INR",
+    "broker": "cas",
+    "companyName": "Example Flexi Cap Fund - Direct Growth",
+    "logoUrl": null,
+    "notes": "Folio 1234567",
+    "tags": [],
+    "lastUpdated": "2026-11-19T18:30:00.000Z",
+    "createdAt": "2026-09-10T09:00:00.000Z",
+    "exchange": null,
+    "isin": "INF000X01AB1",
+    "instrumentToken": null,
+    "product": "MF",
+    "pnl": 3076.54,
+    "dayChange": null,
+    "dayChangePercent": null,
+    "sector": null,
+    "assetType": "mutual_fund"
+  }
+]
+```
 
 ---
 
