@@ -84,7 +84,8 @@ The Connections card shows what to do. The cases it covers:
 | `POST /cas/sync` | 202; read new CAS emails now |
 
 Scheduled: `{casJob: 'sync'}` daily 01:30 UTC (all users with a PAN and an
-active Gmail connection), `{casJob: 'nav'}` 18:30 UTC Mon–Sat.
+active Gmail connection), `{casJob: 'nav'}` 18:30 UTC Mon–Sat. The `nav` job also fills a year of missing NAV
+history for the funds held (only adds rows; `{casJob: 'navBackfill'}` runs that part alone; needs migration 029).
 
 ## Owner steps
 

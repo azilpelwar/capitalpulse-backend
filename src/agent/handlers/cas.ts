@@ -14,7 +14,8 @@
  * Parsing runs longer than API Gateway's 29 s, so uploads and syncs invoke
  * this Lambda asynchronously ({casImportId} / {casSyncUserId}). Scheduled
  * events: {casJob: 'sync'} reads every user's Gmail, {casJob: 'nav'} prices
- * mutual funds from AMFI.
+ * mutual funds from AMFI and then fills any missing year of NAV history for
+ * the funds held ({casJob: 'navBackfill'} runs only that second part).
  *
  * Never logged or returned: the PAN, DOB, passwords, PDFs, holdings.
  */
@@ -35,6 +36,7 @@ import {
   setCamsPassword,
 } from '../cas/identity.js';
 import { applyNavs, fetchNavFile } from '../cas/nav.js';
+import { backfillNavHistory, type NavBackfillResult } from '../cas/navBackfill.js';
 import { lambdaCasParser, type CasParser } from '../cas/parserClient.js';
 import { MAX_CAS_PDF_BYTES, processCasPdf } from '../cas/process.js';
 import type { SpendingPool } from '../spending/db.js';
@@ -56,6 +58,8 @@ export type CasDeps = {
   startAsync?: (payload: { casImportId: string } | { casSyncUserId: string }) => Promise<void>;
   gmail?: GmailSyncDeps;
   now?: () => number;
+  /** The NAV history backfill (default: the real one, which downloads from AMFI). */
+  navBackfill?: (db: SpendingPool) => Promise<NavBackfillResult>;
 };
 
 async function defaultStartAsync(payload: Record<string, string>): Promise<void> {
@@ -393,6 +397,17 @@ export async function handleCas(event: APIGatewayProxyEvent, deps: CasDeps = {})
 
 type AsyncEvent = { casImportId?: unknown; casSyncUserId?: unknown; casJob?: unknown };
 
+async function runNavBackfill(db: SpendingPool, deps: CasDeps): Promise<NavBackfillResult | { failed: true }> {
+  try {
+    const r = await (deps.navBackfill ?? backfillNavHistory)(db);
+    console.log('cas nav backfill done', r);
+    return r;
+  } catch (err) {
+    console.error('cas nav backfill failed', { name: err instanceof Error ? err.name : 'unknown' });
+    return { failed: true };
+  }
+}
+
 export async function runCasEvent(event: AsyncEvent, deps: CasDeps = {}): Promise<unknown> {
   if (!casImportEnabled(deps.env ?? process.env)) return { skipped: 'disabled' };
   const db = deps.db ?? getAgentPool();
@@ -412,7 +427,11 @@ export async function runCasEvent(event: AsyncEvent, deps: CasDeps = {}): Promis
   if (event.casJob === 'nav') {
     const r = await applyNavs(db, await fetchNavFile());
     console.log('cas nav done', r);
-    return r;
+    // Today's prices are in. The history backfill is extra: its failure never fails the job.
+    return { ...r, backfill: await runNavBackfill(db, deps) };
+  }
+  if (event.casJob === 'navBackfill') {
+    return runNavBackfill(db, deps);
   }
   return { skipped: 'unknown event' };
 }
