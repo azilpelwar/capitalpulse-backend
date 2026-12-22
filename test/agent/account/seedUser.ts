@@ -10,6 +10,7 @@ export const SECRET_MARK = 'SECRETMARK';
 
 /** Every table that holds per-user rows as of migration 022. */
 export const KNOWN_USER_TABLES = [
+  'ai_usage',
   'bank_accounts',
   'bank_transactions',
   'broker_connections',
@@ -178,6 +179,10 @@ export async function seedFullUser(c: Client, userId: string, tag: string, secur
   await q(`INSERT INTO merchant_categories (user_id, merchant_key, category) VALUES ($1, 'EXAMPLE GROCER', 'groceries')`, [userId]);
   await q(`INSERT INTO user_categories (user_id, key, label) VALUES ($1, 'c_pets', 'Pets')`, [userId]);
   await q(`INSERT INTO category_keyword_rules (user_id, keyword, category, priority) VALUES ($1, 'EXAMPLE PET*', 'c_pets', 5)`, [userId]);
+  await q(
+    `INSERT INTO ai_usage (user_id, feature, model_id, input_tokens, output_tokens, cost_usd) VALUES ($1, 'statements', 'example-model', 1000, 500, 0.0105)`,
+    [userId],
+  );
   await q(`INSERT INTO match_decisions (user_id, row_a, decision) VALUES ($1, 'bt_example', 'separate')`, [userId]);
   await q(`INSERT INTO payee_rules (user_id, payee_key, direction, treat_as) VALUES ($1, 'EXAMPLE PERSON', 'debit', 'leave_out')`, [userId]);
   await q(`INSERT INTO widget_tokens (user_id, label, token_hash) VALUES ($1, 'Kitchen display', $2)`, [userId, hash64('b')]);
