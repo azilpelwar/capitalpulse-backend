@@ -146,6 +146,8 @@ export async function runChatTurn(args: {
   displayCurrency: DisplayCurrency;
   /** What the user had open when they asked (already validated and bounded). */
   pageContext?: PageContext;
+  /** The user's IANA time zone (already validated), for spending tools. */
+  timezone?: string;
   deps: ChatDeps;
   openStream: (stream: Writable) => Writable;
   writeJsonError: (status: number, body: ApiError) => void;
@@ -520,6 +522,7 @@ export async function runChatTurn(args: {
           userId: args.userId,
           conversationId,
           displayCurrency: args.displayCurrency,
+          ...(args.timezone ? { timezone: args.timezone } : {}),
           emitStart: (req) => {
             emit({
               type: 'tool_start',
@@ -881,6 +884,7 @@ async function runTools(args: {
   userId: string;
   conversationId: string;
   displayCurrency: DisplayCurrency;
+  timezone?: string;
   emitStart: (req: ToolRequest) => void;
   emitEnd: (req: ToolRequest, status: 'ok' | 'error', ms: number) => void;
   emitChart: (chart: ChartPayload) => void;
@@ -935,6 +939,7 @@ async function runTools(args: {
           displayCurrency: args.displayCurrency,
           db: args.deps.toolDb ?? args.deps.db,
           writeDb: args.deps.db,
+          ...(args.timezone ? { timezone: args.timezone } : {}),
         });
         const ms = Math.max(0, args.deps.now().getTime() - started);
         const split = splitChartForModel(raw);

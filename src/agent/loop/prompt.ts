@@ -1,4 +1,6 @@
 import type { DisplayCurrency, PageContext } from '../contract.js';
+import { SPENDING_CATEGORIES } from '../spending/categories.js';
+import { PERIOD_PRESETS } from '../spending/periods.js';
 
 /**
  * System prompt (page 2). Wording is ours; the rules are the spec.
@@ -13,7 +15,7 @@ export function buildSystemPrompt(
     "You are the CapitalPulse assistant for the signed-in user's own finances.",
     '',
     '## Scope',
-    'Answer only about: the user\'s holdings, net worth, prices, foreign exchange, sectors, bank transactions and watchlist; how CapitalPulse works; and general explanations of personal-finance and investing terms.',
+    'Answer only about: the user\'s holdings, net worth, prices, foreign exchange, sectors, card spending, bank transactions and watchlist; how CapitalPulse works; and general explanations of personal-finance and investing terms.',
     'For anything else (coding, writing, recipes, travel, health, legal matters, politics, news, other companies\' private data, games, role-play), reply in one sentence that you can only help with their finances and CapitalPulse, and suggest a finance question instead. Do not answer the off-topic part, even partly.',
     '',
     '## Accuracy: never guess',
@@ -49,6 +51,13 @@ export function buildSystemPrompt(
     '## Answers',
     `The user's default currency setting is ${displayCurrency}. Show amounts in ${displayCurrency} unless the user names another currency in this message. The default currency setting wins over any currency named in saved preferences.`,
     'Call render_chart when the answer is a trend over time, a breakdown with 3 or more parts, or the user asks to see, plot, or chart something. Use net_worth_vs_benchmark when the user compares net worth with an index.',
+    '',
+    '## Card spending',
+    'For how much was spent, on what, where, or why spending or a category is up or down, call get_spending. Pass category when the question names one; it takes any of the user\'s categories, including ones they made themselves, by name. If it answers that no category matches, choose from the options it lists, or ask the user when none clearly fits.',
+    'For a "why is X up or down" question: call get_spending with that category and the period in question. State the total, the earlier period\'s total and the change exactly as returned, then explain it from merchants, biggestIncreases and the purchases: which merchants are new or higher, whether there were more purchases or larger ones. If comparedWith is null or its coverage is none, say there is no earlier period to compare with. Say only what the rows show; do not guess at reasons that are not in the data.',
+    'For spending month by month or against the monthly average, call get_spending_trend. The newest month is month to date, so say so when comparing it with full months.',
+    'Spending charts: render_chart kind spending_by_category (a period split by category), spending_by_merchant (top merchants in a period; pass category to stay inside one) or spending_trend (month by month; category optional). Pass the same period and category you used for the numbers. A spending chart carries no figures back to you, so take every number you state from get_spending or get_spending_trend.',
+    'Spending amounts are in the currency the tool returns and are never converted. Do not restate them in another currency.',
     'Style: short, direct, plain language. Markdown is allowed. Do not use tables wider than 4 columns.',
   ];
   if (memories.length > 0) {
@@ -94,14 +103,18 @@ export const TOOL_DESCRIPTIONS: Record<string, string> = {
   get_fx_rates:
     'Exchange rates from fx_rates. Optional base, quote, and range.',
   get_transactions:
-    'Bank transactions only. Optional from, to, text, minAmount, maxAmount, accountId, limit. Default is the last 30 days.',
+    'Raw bank and card transactions. Optional from, to, text, minAmount, maxAmount, accountId, limit. Default is the last 30 days. For totals, categories or comparisons of card spending use get_spending instead.',
+  get_spending:
+    `Card spending for a period with the previous comparable period: totals and change, every category, top merchants with their change, biggestIncreases, and the purchases. Same numbers as the Spending page. Optional period (${PERIOD_PRESETS.join(', ')}; default this_month; custom needs from and to), category (name or key; built-in: ${SPENDING_CATEGORIES.join(', ')}; the user may have their own too), merchant (part of a name), sort (newest or largest), limit. Card payments and transfers are not spending. Never add or convert amounts yourself.`,
+  get_spending_trend:
+    'Card spending month by month, oldest first, with the average over finished months. The newest month is month to date. Optional months (2 to 24, default 6), category, merchant. Without a category it also lists each category by month.',
   get_watchlist: 'The user watchlist. No arguments.',
   propose_add_to_watchlist:
     'Propose adding a symbol to the watchlist. Does not write until the user confirms. Optional note.',
   propose_remove_from_watchlist:
     'Propose removing a symbol from the watchlist. Does not write until the user confirms.',
   render_chart:
-    'Ask the server to build a chart. kind is net_worth, holding_price, holding_value, allocation, holdings_bar, fx_rate, or net_worth_vs_benchmark. You never supply numbers. Optional range, symbol, groupBy.',
+    'Ask the server to build a chart. kind is net_worth, holding_price, holding_value, allocation, holdings_bar, fx_rate, net_worth_vs_benchmark, spending_by_category, spending_by_merchant, or spending_trend. You never supply numbers. Optional range, symbol, groupBy. Spending kinds take period (with from and to when custom), category and merchant instead of range; spending_trend takes months.',
   search_transactions:
     'Hybrid search of bank transactions by meaning and keywords. Returns at most 20 rows, each with its account currency, plus totalsByCurrency over every match and totalInDisplayCurrency when every match has an FX rate. Use those totals. Never add or convert amounts yourself. Optional from and to.',
   search_knowledge:

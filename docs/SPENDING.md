@@ -4,6 +4,15 @@ Daily credit-card spend for the Spending page and the home-screen widget. Card
 spend is stored in `bank_accounts` / `bank_transactions`, so the chat agent's
 `get_transactions` and `search_transactions` tools see it too.
 
+The chat answers spending questions ("Why is Dining up?") with `get_spending`
+and `get_spending_trend`, and draws the `spending_by_category`,
+`spending_by_merchant` and `spending_trend` charts. All of them go through
+`spending/chatSpending.ts`, which filters the loaded rows by category and/or
+merchant and then runs the Spending page's own builders (`periods.ts`,
+`monthly.ts`), so chat and page cannot disagree. A category is matched by key
+or name against the built-in list plus `user_categories`
+(`spending/categoryLookup.ts`); a new category needs no code change.
+
 Code: `src/agent/spending/` (logic), `src/agent/handlers/spending*.ts` and
 `widgetTokens.ts` (Lambda entry points), `src/functions/plaid-integration/index.js`
 (Plaid Link for `purpose: 'spending'`). Migration: `007_card_spending.sql`.

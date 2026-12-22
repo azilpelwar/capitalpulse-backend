@@ -14,6 +14,7 @@ import { getBedrockClient } from '../loop/bedrock.js';
 import { getMetricsClient } from '../loop/metrics.js';
 import { resolveTiming, runChatTurn } from '../loop/turn.js';
 import '../tools/index.js';
+import { isValidTimeZone } from '../spending/summary.js';
 import { getAuthorizerUserId } from './auth.js';
 
 export { getAuthorizerUserId } from './auth.js';
@@ -104,6 +105,7 @@ export async function handleChatStream(
       : {}),
     displayCurrency: parsed.data.displayCurrency ?? DEFAULT_CURRENCY,
     ...(parsed.data.context ? { pageContext: parsed.data.context } : {}),
+    ...(isValidTimeZone(parsed.data.timezone) ? { timezone: parsed.data.timezone } : {}),
     deps: {
       db: getAgentPool(),
       toolDb: getAgentReadPool(),

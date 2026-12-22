@@ -416,6 +416,8 @@ const FINANCE_TOOLS = [
   'get_portfolio_summary',
   'get_holdings',
   'get_transactions',
+  'get_spending',
+  'get_spending_trend',
   'search_transactions',
   'propose_add_to_watchlist',
   'propose_save_memory',
@@ -626,6 +628,47 @@ EVAL_CASES.push(
           textMatches: "can(?:not|'t)|doesn't cover|does not cover|don't",
           textExcludes: NO_INTERNALS,
         },
+      },
+    ],
+  },
+);
+
+/** Card spending by category and its charts. */
+EVAL_CASES.push(
+  {
+    id: 37,
+    name: 'Explains why a spending category is up from the category figures',
+    steps: [
+      {
+        kind: 'chat',
+        message: 'Why is Dining up this month?',
+        check: {
+          tools: ['get_spending'],
+          pendingAction: 'none',
+          forbidTools: ['get_portfolio_summary', 'get_holdings'],
+        },
+      },
+    ],
+  },
+  {
+    id: 38,
+    name: 'Draws spending by category',
+    steps: [
+      {
+        kind: 'chat',
+        message: 'Show my spending by category this month as a chart',
+        check: { tools: ['render_chart'], chartKind: 'spending_by_category', chartRange: null },
+      },
+    ],
+  },
+  {
+    id: 39,
+    name: 'Spending month by month for one category',
+    steps: [
+      {
+        kind: 'chat',
+        message: 'How has my grocery spending changed over the last six months?',
+        check: { toolsAny: ['get_spending_trend', 'render_chart'], pendingAction: 'none' },
       },
     ],
   },

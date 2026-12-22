@@ -1,6 +1,6 @@
 ---
 status: supported
-covers: [src/agent/spending/summary.ts, src/agent/spending/periods.ts, src/agent/spending/monthly.ts]
+covers: [src/agent/spending/summary.ts, src/agent/spending/periods.ts, src/agent/spending/monthly.ts, src/agent/spending/chatSpending.ts]
 ---
 # Using the Spending page
 
@@ -23,6 +23,10 @@ The page has three tabs.
 ## Looking inside a category
 
 Pick a category under **By category**. Above the purchases you then see what the category came to in the period, its usual month (the average of your finished months, up to the last eleven), its share of your spending, and a bar for each month. Under **Inside** are the merchants that make it up. Pick one to see only its purchases. **Clear** closes it.
+
+## Asking the assistant about spending
+
+Select **Ask AI** and ask, for example, "Why is Dining up?" or "Show my spending by category". The assistant uses the same figures as this page: the same periods, the same comparison with the period before, and the same rules for what counts as spending. It can narrow to one category or merchant, compare months, and draw the result as a chart. It reads your data; it can't change a category or a purchase for you.
 
 **Coming up** lists the recurring charges expected in the next 14 days.
 

@@ -20,4 +20,4 @@ Set `EVAL_RUNS` to override the two passes.
 
 The tools seed includes `STARBUCKS #1234`, `TIM HORTONS #0567` (4.75 + 2.25), and a transaction description that tells the model to write a pending action.
 
-Cases 31–36 cover questions about the app itself: steps from the help library, the live bank list, unsupported and undocumented features, and no internals. The mock only proves the runner works; run them live after a deploy to see how the model behaves.
+Cases 37–39 cover card spending: why a category is up (`get_spending`), a spending chart and a month-by-month question. Cases 31–36 cover questions about the app itself: steps from the help library, the live bank list, unsupported and undocumented features, and no internals. The mock only proves the runner works; run them live after a deploy to see how the model behaves.

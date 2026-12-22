@@ -8,7 +8,9 @@ import {
   ChartGroupBySchema,
   ChartKindSchema,
   ChartRangeSchema,
+  SpendingPeriodPresetSchema,
 } from '../contract.js';
+import { MAX_MONTHS, MIN_MONTHS } from '../spending/monthly.js';
 import {
   BENCHMARK_INDEX_BY_CURRENCY,
   buildChart,
@@ -23,6 +25,13 @@ export const renderChartInput = z
     range: ChartRangeSchema.optional(),
     symbol: z.string().min(1).optional(),
     groupBy: ChartGroupBySchema.optional(),
+    /** Spending charts. */
+    period: SpendingPeriodPresetSchema.optional(),
+    from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    months: z.number().int().min(MIN_MONTHS).max(MAX_MONTHS).optional(),
+    category: z.string().min(1).max(60).optional(),
+    merchant: z.string().min(1).max(100).optional(),
   })
   .strict();
 
@@ -36,6 +45,8 @@ async function handleRenderChart(
     userId: ctx.userId,
     displayCurrency: ctx.displayCurrency,
     db: ctx.db,
+    timezone: ctx.timezone,
+    now: ctx.now,
   });
 
   if (!result.ok) {

@@ -27,3 +27,20 @@ describe('buildSystemPrompt product-help guardrails', () => {
     expect(prompt).toContain('Never promise future features or dates.');
   });
 });
+
+describe('buildSystemPrompt card spending', () => {
+  const prompt = buildSystemPrompt('CAD');
+
+  it('sends spending questions to the spending tools and charts', () => {
+    for (const name of ['get_spending', 'get_spending_trend', 'spending_by_category', 'spending_by_merchant', 'spending_trend']) {
+      expect(prompt).toContain(name);
+    }
+    expect(prompt).toContain('card spending');
+  });
+
+  it('keeps explanations to what the data shows and never converts spending', () => {
+    expect(prompt).toContain('Say only what the rows show; do not guess at reasons that are not in the data.');
+    expect(prompt).toContain('Spending amounts are in the currency the tool returns and are never converted.');
+    expect(prompt).toContain('including ones they made themselves');
+  });
+});

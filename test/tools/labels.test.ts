@@ -13,6 +13,8 @@ describe('tool labels (page 3 verbatim)', () => {
       get_net_worth_history: 'Loading net worth history',
       get_fx_rates: 'Checking exchange rates',
       get_transactions: 'Reading transactions',
+      get_spending: 'Reading your spending',
+      get_spending_trend: 'Reading spending by month',
       get_watchlist: 'Reading your watchlist',
       propose_add_to_watchlist: 'Preparing a change for you to confirm',
       propose_remove_from_watchlist: 'Preparing a change for you to confirm',

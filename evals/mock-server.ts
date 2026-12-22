@@ -30,7 +30,12 @@ function scriptFor(message: string): Script {
     check.chartKind || check.chartSymbol
       ? {
           kind: check.chartKind ?? 'holding_price',
-          type: check.chartKind === 'allocation' ? ('pie' as const) : ('line' as const),
+          type:
+            check.chartKind === 'allocation'
+              ? ('pie' as const)
+              : check.chartKind?.startsWith('spending_')
+                ? ('bar' as const)
+                : ('line' as const),
           range: check.chartRange === undefined ? '1M' : check.chartRange,
           ...(check.chartGroupBy ? { groupBy: check.chartGroupBy } : {}),
           ...(check.chartSymbol ? { symbol: check.chartSymbol } : {}),
