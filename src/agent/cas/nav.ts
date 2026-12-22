@@ -148,7 +148,8 @@ export async function applyNavs(db: SpendingDb, navs: Map<string, NavEntry>): Pr
     `UPDATE holdings h
         SET current_price = n.nav,
             current_value = round(h.shares * n.nav, 2),
-            pnl = round(h.shares * n.nav, 2) - COALESCE(h.total_invested, 0),
+            -- NULL total_invested = unknown cost: pnl stays NULL, never "all gain".
+            pnl = round(h.shares * n.nav, 2) - h.total_invested,
             -- AMFI's scheme name replaces the statement's (which carries an RTA code).
             company_name = COALESCE(n.name, h.company_name),
             updated_at = now()

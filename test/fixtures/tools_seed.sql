@@ -34,7 +34,7 @@ INSERT INTO conversations (user_id, title) VALUES
 --   TVTI             → ETF
 --   TINEUNC          → India (INE) with fake ISIN, sector stored as 'Unclassified'
 --   TNOPRICE         → security with no security_prices rows
---   TFLAT            → used for cost-basis = price holding
+--   TFLAT            → holding whose cost is unknown (stored as average_price 0, total_invested NULL)
 --   BONLY            → user-B-only holding (scoping marker)
 -- -----------------------------------------------------------------------------
 INSERT INTO securities (
@@ -191,7 +191,7 @@ SELECT
   h.currency,
   h.broker_source,
   s.id,
-  h.shares * h.average_price,
+  NULLIF(h.shares * h.average_price, 0),
   CASE WHEN h.current_price IS NULL THEN NULL ELSE h.shares * h.current_price END
 FROM portfolios p
 CROSS JOIN (
@@ -204,7 +204,7 @@ CROSS JOIN (
     ('TINFY',   'Tools Infy Stand-in',    50::numeric,1200.00::numeric,1500.00::numeric, 'INR', 'manual', 'IN', 'TINFY'),
     ('TVTI',    'Tools Vanguard ETF',      5::numeric, 240.00::numeric, 250.00::numeric, 'USD', 'manual', 'US', 'TVTI'),
     ('TINEUNC', 'Unclassified India Co', 100::numeric,  80.00::numeric, 100.00::numeric, 'INR', 'manual', 'IN', 'TINEUNC'),
-    ('TFLAT',   'Flat Gain Corp',         10::numeric,  50.00::numeric,  50.00::numeric, 'USD', 'manual', 'US', 'TFLAT'),
+    ('TFLAT',   'Flat Gain Corp',         10::numeric,   0.00::numeric,  50.00::numeric, 'USD', 'manual', 'US', 'TFLAT'),
     ('TNOPRICE','No Price Yet Inc',        8::numeric,  40.00::numeric, NULL::numeric,   'USD', 'manual', 'US', 'TNOPRICE')
 ) AS h(symbol, company_name, shares, average_price, current_price, currency, broker_source, market, sec_symbol)
 JOIN securities s ON s.market = h.market AND s.symbol = h.sec_symbol
@@ -232,6 +232,11 @@ SELECT
 FROM portfolios p
 JOIN securities s ON s.market = 'US' AND s.symbol = 'TAAPL'
 WHERE p.user_id = 'user_tools_a';
+
+-- Holdings typed in by hand carry account_type 'manual' (migration 022);
+-- the 'manual_us' lot is left with none, so it reads as "Other accounts".
+UPDATE holdings SET account_type = 'manual'
+WHERE user_id = 'user_tools_a' AND broker_source = 'manual';
 
 -- User B holdings (must never appear in A's tool results)
 INSERT INTO holdings (

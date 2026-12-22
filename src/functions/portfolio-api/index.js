@@ -10,6 +10,11 @@ const usersModel = require('../../database/models/users');
 const portfoliosModel = require('../../database/models/portfolios');
 const holdingsModel = require('../../database/models/holdings');
 const { formatCurrency } = require('../../shared/constants/currencies');
+const {
+    ACCOUNT_TYPE_MANUAL,
+    displaySymbol,
+    isSyntheticSymbol,
+} = require('../../shared/holding-classification');
 
 // ============================================================================
 // HELPER FUNCTIONS
@@ -101,17 +106,45 @@ function validateHoldingData(holdingData) {
 function transformHoldingToAPI(holding) {
     if (!holding) return null;
     
+    // Unknown cost is stored as average_price 0 with total_invested and pnl
+    // NULL (statement imports and Plaid holdings whose source reports no
+    // cost). It is unknown, not a gain of zero: the cost fields are null.
+    const averagePrice = parseFloat(holding.average_price);
+    const costKnown = Number.isFinite(averagePrice) && averagePrice > 0;
+    const shares = parseFloat(holding.shares);
+    const totalInvested = !costKnown ? null
+        : holding.total_invested != null ? parseFloat(holding.total_invested)
+        : Math.round(shares * averagePrice * 100) / 100;
+    const currentValue = holding.current_value ? parseFloat(holding.current_value) : null;
+    const pnl = !costKnown ? null
+        : holding.pnl != null ? parseFloat(holding.pnl)
+        : currentValue != null && totalInvested != null ? Math.round((currentValue - totalInvested) * 100) / 100
+        : null;
+    const pnlPercent = pnl != null && totalInvested > 0
+        ? Math.round((pnl / totalInvested) * 10000) / 100
+        : null;
+
+    // Name: the exchange's name, the name the source gave, else (funds) the
+    // scheme name from AMFI's list or the user's folio.
+    const name = holding.display_name || holding.company_name || holding.fund_name || null;
+
     const result = {
         userId: holding.user_id,
         symbol: holding.symbol,
-        shares: parseFloat(holding.shares),
-        averagePurchasePrice: parseFloat(holding.average_price),
+        // What to show as the headline: the ticker, or a short name when the
+        // symbol is an internal code (MF:<code>, BOND:<isin>, a bare ISIN).
+        displaySymbol: displaySymbol(holding.symbol, name),
+        symbolIsSynthetic: isSyntheticSymbol(holding.symbol),
+        name,
+        shares,
+        costKnown,
+        averagePurchasePrice: costKnown ? averagePrice : null,
         currentPrice: holding.current_price ? parseFloat(holding.current_price) : null,
-        totalInvested: holding.total_invested ? parseFloat(holding.total_invested) : null,
-        currentValue: holding.current_value ? parseFloat(holding.current_value) : null,
+        totalInvested,
+        currentValue,
         currency: holding.currency,
         broker: holding.broker_source,
-        companyName: holding.display_name || holding.company_name,
+        companyName: name,
         // Company logo from the nightly logos job; null until it finds one.
         logoUrl: holding.logo_url || null,
         notes: holding.notes,
@@ -123,10 +156,21 @@ function transformHoldingToAPI(holding) {
         isin: holding.isin,
         instrumentToken: holding.instrument_token,
         product: holding.product,
-        pnl: holding.pnl ? parseFloat(holding.pnl) : null,
+        pnl,
+        pnlPercent,
         dayChange: holding.day_change ? parseFloat(holding.day_change) : null,
-        dayChangePercent: holding.day_change_percent ? parseFloat(holding.day_change_percent) : null
+        dayChangePercent: holding.day_change_percent ? parseFloat(holding.day_change_percent) : null,
+        // Key of this security's series in GET /portfolio/sparklines; null
+        // when the holding is not linked to a priced security.
+        priceKey: holding.security_id != null ? `sec_${holding.security_id}` : null,
+        // The same value for the same security in every account.
+        securityKey: securityKey(holding)
     };
+
+    // Kind of account, lower snake case; null = not known. Rows a write
+    // returns carry only the stored column.
+    const accountType = holding.account_type_key !== undefined ? holding.account_type_key : holding.account_type;
+    result.accountType = accountType || null;
 
     // Sector and asset type are on rows that were read with their security
     // (the GET queries); the row a write returns does not carry them.
@@ -154,6 +198,14 @@ function transformHoldingToAPI(holding) {
     return result;
 }
 
+/** Same rule as holdingSecurityKeySql in src/shared/holding-classification.js. */
+function securityKey(holding) {
+    if (holding.security_id != null) return `sec_${holding.security_id}`;
+    const isin = String(holding.isin || '').trim().toUpperCase();
+    if (isin) return `isin_${isin}`;
+    return `sym_${String(holding.symbol || '').trim().toUpperCase()}`;
+}
+
 /**
  * Transform API request to database format
  * @param {Object} apiData - API request data
@@ -175,7 +227,9 @@ function transformAPIToHolding(apiData) {
         exchange: apiData.exchange || null,
         product: apiData.product || null,
         notes: apiData.notes || null,
-        tags: apiData.tags || []
+        tags: apiData.tags || [],
+        // POST /portfolio is the hand-entry path: the only writer of 'manual'.
+        accountType: ACCOUNT_TYPE_MANUAL
     };
 }
 
@@ -188,6 +242,9 @@ function calculatePortfolioSummary(holdings) {
     if (!Array.isArray(holdings) || holdings.length === 0) {
         return {
             totalHoldings: 0,
+            positionsCount: 0,
+            securitiesCount: 0,
+            costUnknownCount: 0,
             currencies: {},
             totalValue: 0,
             totalInvested: 0,
@@ -196,8 +253,16 @@ function calculatePortfolioSummary(holdings) {
         };
     }
     
+    // totalValue / totalInvested / totalUnrealizedGainLoss below add native
+    // amounts across currencies (kept for older clients only); use the
+    // per-currency groups or GET /analytics?action=summary for real totals.
     const summary = {
+        // Rows in `holdings`: one per security per account.
         totalHoldings: holdings.length,
+        positionsCount: holdings.length,
+        // Distinct securities: the same security in two accounts counts once.
+        securitiesCount: new Set(holdings.map(h => h.securityKey)).size,
+        costUnknownCount: 0,
         currencies: {},
         totalValue: 0,
         totalInvested: 0,
@@ -207,9 +272,13 @@ function calculatePortfolioSummary(holdings) {
     
     holdings.forEach(holding => {
         const currency = holding.currency;
-        const totalInvested = parseFloat(holding.totalInvested || 0);
-        const currentValue = parseFloat(holding.currentValue || holding.totalInvested || 0);
-        const unrealizedGainLoss = currentValue - totalInvested;
+        // A holding whose cost is unknown counts in the value only: it is left
+        // out of invested and gain (numerator and denominator), never added as
+        // a gain of zero.
+        const costKnown = holding.costKnown !== false && holding.totalInvested != null;
+        const totalInvested = costKnown ? parseFloat(holding.totalInvested) || 0 : 0;
+        const currentValue = parseFloat(holding.currentValue || (costKnown ? holding.totalInvested : 0) || 0);
+        const unrealizedGainLoss = costKnown ? currentValue - totalInvested : 0;
         
         // Initialize currency group if not exists
         if (!summary.currencies[currency]) {
@@ -218,17 +287,26 @@ function calculatePortfolioSummary(holdings) {
                 totalShares: 0,
                 totalInvested: 0,
                 totalValue: 0,
+                costKnownValue: 0,
+                costUnknownCount: 0,
                 unrealizedGainLoss: 0,
                 averagePurchasePrice: 0
             };
         }
         
         // Add to currency group
-        summary.currencies[currency].holdings.push(holding);
-        summary.currencies[currency].totalShares += parseFloat(holding.shares);
-        summary.currencies[currency].totalInvested += totalInvested;
-        summary.currencies[currency].totalValue += currentValue;
-        summary.currencies[currency].unrealizedGainLoss += unrealizedGainLoss;
+        const group = summary.currencies[currency];
+        group.holdings.push(holding);
+        group.totalShares += parseFloat(holding.shares);
+        group.totalInvested += totalInvested;
+        group.totalValue += currentValue;
+        group.unrealizedGainLoss += unrealizedGainLoss;
+        if (costKnown) {
+            group.costKnownValue += currentValue;
+        } else {
+            group.costUnknownCount += 1;
+            summary.costUnknownCount += 1;
+        }
         
         // Update totals
         summary.totalInvested += totalInvested;
@@ -249,6 +327,52 @@ function calculatePortfolioSummary(holdings) {
         (summary.totalUnrealizedGainLoss / summary.totalInvested) * 100 : 0;
     
     return summary;
+}
+
+// ============================================================================
+// SPARKLINES
+// ============================================================================
+
+const SPARKLINE_DEFAULT_DAYS = 30;
+const SPARKLINE_MIN_DAYS = 7;
+const SPARKLINE_MAX_DAYS = 90;
+
+/** `days` query parameter: 7 to 90, default 30; null when invalid. */
+function parseSparklineDays(raw) {
+    if (raw == null || raw === '') return SPARKLINE_DEFAULT_DAYS;
+    if (!/^\d{1,3}$/.test(String(raw))) return null;
+    const days = parseInt(raw, 10);
+    return days >= SPARKLINE_MIN_DAYS && days <= SPARKLINE_MAX_DAYS ? days : null;
+}
+
+function isoDaysAgo(days, now = new Date()) {
+    const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+    d.setUTCDate(d.getUTCDate() - days);
+    return d.toISOString().slice(0, 10);
+}
+
+/**
+ * Daily closes of the last `days` calendar days for every security the user
+ * holds, keyed by the `priceKey` of the GET /portfolio rows. One query.
+ * @returns {Promise<{days: number, series: Object, unavailable: Object}>}
+ */
+async function getSparklines(userId, days) {
+    const rows = await holdingsModel.getHoldingSparklines(userId, isoDaysAgo(days));
+    const series = {};
+    const unavailable = {};
+    for (const row of rows) {
+        const key = `sec_${row.security_id}`;
+        const close = parseFloat(row.close);
+        if (row.price_date == null || !Number.isFinite(close)) {
+            unavailable[key] = 'no_prices';
+            continue;
+        }
+        if (!series[key]) {
+            series[key] = { currency: row.currency, points: [] };
+        }
+        series[key].points.push({ date: String(row.price_date).slice(0, 10), close });
+    }
+    return { days, series, unavailable };
 }
 
 // ============================================================================
@@ -421,6 +545,17 @@ async function getHolding(userId, symbol) {
 // MAIN HANDLER
 // ============================================================================
 
+/**
+ * GET /portfolio/sparklines has its own API Gateway resource. The path is
+ * checked too, so the route also works where only /portfolio/{symbol} is
+ * mapped (no holding can be named "sparklines": symbols are upper-cased).
+ */
+function isSparklinesRequest(event) {
+    if (event.resource === '/portfolio/sparklines') return true;
+    const path = String(event.path || event.rawPath || '');
+    return /\/portfolio\/sparklines\/?$/.test(path) || event.pathParameters?.symbol === 'sparklines';
+}
+
 exports.handler = async (event) => {
     console.log('Received event (summary):', JSON.stringify(requestSummary(event)));
     
@@ -469,7 +604,18 @@ exports.handler = async (event) => {
         
         switch (httpMethod) {
             case 'GET':
-                if (pathParameters.symbol) {
+                if (isSparklinesRequest(event)) {
+                    // GET /portfolio/sparklines?days=30
+                    const days = parseSparklineDays(event.queryStringParameters?.days);
+                    if (days == null) {
+                        return createResponse(400, {
+                            error: 'Bad Request',
+                            message: `days must be a whole number from ${SPARKLINE_MIN_DAYS} to ${SPARKLINE_MAX_DAYS}`
+                        });
+                    }
+                    // The contract's own shape, not the { success, data } envelope.
+                    return createResponse(200, await getSparklines(userId, days));
+                } else if (pathParameters.symbol) {
                     // GET /portfolio/{symbol}
                     result = await getHolding(userId, pathParameters.symbol);
                     if (!result) {
@@ -564,4 +710,4 @@ exports.handler = async (event) => {
 };
 
 // Exposed for unit tests only.
-exports._internals = { transformHoldingToAPI };
+exports._internals = { transformHoldingToAPI, calculatePortfolioSummary, parseSparklineDays };

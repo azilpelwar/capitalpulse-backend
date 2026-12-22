@@ -5,6 +5,35 @@
 
 const db = require('../connection');
 const { fxRateSql, DEFAULT_DISPLAY_CURRENCY } = require('./fx-sql');
+const {
+    currentHoldingsSql,
+    holdingAccountTypeSql,
+    holdingCostKnownSql,
+    holdingSecurityKeySql,
+} = require('../../shared/holding-classification');
+
+/**
+ * The rows GET /portfolio lists (shares > 0, newest row per symbol, Plaid
+ * account and source), aliased `holdings`, so every count and total here is
+ * over exactly the rows the holdings table shows. $1 = user id.
+ */
+const CURRENT_HOLDINGS = `${currentHoldingsSql('$1')} AS holdings`;
+const COST_KNOWN = holdingCostKnownSql('holdings');
+
+/**
+ * Counts shared by the summary queries (FROM a set of holdings rows):
+ *  - holdings_count / positions_count: rows, one per security per account;
+ *  - securities_count: distinct securities (one security held in two
+ *    accounts counts once);
+ *  - cost_unknown_count: rows whose cost is unknown. They count in the value
+ *    and are left out of invested, gain and return (both sides of the ratio).
+ */
+const COUNT_COLUMNS = `
+            COUNT(*) as holdings_count,
+            COUNT(*) as positions_count,
+            COUNT(DISTINCT ${holdingSecurityKeySql('h')}) as securities_count,
+            COUNT(*) FILTER (WHERE NOT ${holdingCostKnownSql('h')}) as cost_unknown_count,
+            SUM(current_value * fx) FILTER (WHERE ${holdingCostKnownSql('h')}) as cost_known_value,`;
 
 // ============================================================================
 // ALLOCATION ANALYTICS
@@ -23,11 +52,9 @@ async function getCurrencyAllocation(userId) {
             COUNT(*) as holdings_count,
             ROUND(SUM(current_value) / NULLIF((
                 SELECT SUM(current_value) 
-                FROM holdings 
-                WHERE user_id = $1 AND shares > 0
+                FROM ${CURRENT_HOLDINGS}
             ), 0) * 100, 2) as percentage
-        FROM holdings
-        WHERE user_id = $1 AND shares > 0
+        FROM ${CURRENT_HOLDINGS}
         GROUP BY currency
         ORDER BY value DESC
     `;
@@ -49,8 +76,7 @@ async function getBrokerAllocation(userId) {
             currency,
             SUM(current_value) as value,
             COUNT(*) as holdings_count
-        FROM holdings
-        WHERE user_id = $1 AND shares > 0
+        FROM ${CURRENT_HOLDINGS}
         GROUP BY COALESCE(institution_name, broker_source, 'Unknown'), currency
         ORDER BY broker, currency
     `;
@@ -65,17 +91,19 @@ async function getBrokerAllocation(userId) {
  */
 async function getAccountTypeAllocation(userId) {
     // One row per account type and currency (see getBrokerAllocation).
+    // type is a lower snake case key (tfsa, demat, mutual_fund_folio, manual
+    // ...), NULL when nothing stored says what kind of account it is.
+    // 'manual' is only a holding typed in by hand (migration 022).
     const query = `
         SELECT 
-            COALESCE(pa.account_type, 'Manual') as type,
+            ${holdingAccountTypeSql('h', 'pa')} as type,
             h.currency,
             SUM(h.current_value) as value,
             COUNT(DISTINCT h.id) as holdings_count
-        FROM holdings h
+        FROM ${currentHoldingsSql('$1')} AS h
         LEFT JOIN plaid_accounts pa ON h.plaid_account_id = pa.id
-        WHERE h.user_id = $1 AND h.shares > 0
-        GROUP BY COALESCE(pa.account_type, 'Manual'), h.currency
-        ORDER BY type, h.currency
+        GROUP BY 1, h.currency
+        ORDER BY type NULLS LAST, h.currency
     `;
     
     return await db.queryRows(query, [userId]);
@@ -95,15 +123,14 @@ async function getTopHoldings(userId, limit = 10) {
             current_value as value,
             ROUND(current_value / NULLIF((
                 SELECT SUM(current_value) 
-                FROM holdings 
-                WHERE user_id = $1 AND shares > 0
+                FROM ${CURRENT_HOLDINGS}
             ), 0) * 100, 2) as percentage,
-            pnl,
-            ROUND(pnl / NULLIF(total_invested, 0) * 100, 2) as pnl_percentage,
+            CASE WHEN ${COST_KNOWN} THEN pnl END as pnl,
+            CASE WHEN ${COST_KNOWN} THEN ROUND(pnl / NULLIF(total_invested, 0) * 100, 2) END as pnl_percentage,
+            ${COST_KNOWN} as cost_known,
             currency,
             shares
-        FROM holdings
-        WHERE user_id = $1 AND shares > 0
+        FROM ${CURRENT_HOLDINGS}
         ORDER BY current_value DESC
         LIMIT $2
     `;
@@ -188,6 +215,17 @@ async function getCashAccounts(userId) {
 // ============================================================================
 
 /**
+ * Invested, gain and return over the holdings whose cost is known only. An
+ * unknown-cost holding is in neither the gain nor the invested amount, so it
+ * does not pull the return toward zero.
+ */
+const COST_SUMS = `
+            SUM(total_invested * fx) FILTER (WHERE ${holdingCostKnownSql('h')}) as total_invested,
+            SUM(pnl * fx) FILTER (WHERE ${holdingCostKnownSql('h')}) as total_pnl,
+            ROUND(SUM(pnl * fx) FILTER (WHERE ${holdingCostKnownSql('h')})
+                  / NULLIF(SUM(total_invested * fx) FILTER (WHERE ${holdingCostKnownSql('h')}), 0) * 100, 2) as return_percentage,`;
+
+/**
  * Holdings with a per-row FX rate into `$2` (display currency) as of `$3`.
  * Shared by the two summary queries so totals are never summed across currencies.
  * Rows whose rate is NULL (no fx_rates row within the lookback) drop out of the
@@ -199,8 +237,7 @@ function convertedHoldingsCte() {
             SELECT
                 holdings.*,
                 ${fxRateSql('holdings.currency', '$2::text', '$3::date')} AS fx
-            FROM holdings
-            WHERE holdings.user_id = $1 AND holdings.shares > 0
+            FROM ${CURRENT_HOLDINGS}
         )`;
 }
 
@@ -214,13 +251,11 @@ function convertedHoldingsCte() {
 async function getPerformanceSummary(userId, currency = DEFAULT_DISPLAY_CURRENCY, asOfDate = torontoToday()) {
     const query = `${convertedHoldingsCte()}
         SELECT 
-            SUM(total_invested * fx) as total_invested,
+            ${COST_SUMS}
             SUM(current_value * fx) as total_value,
-            SUM(pnl * fx) as total_pnl,
-            ROUND(SUM(pnl * fx) / NULLIF(SUM(total_invested * fx), 0) * 100, 2) as return_percentage,
             SUM(day_change * fx) as total_day_change,
             ROUND(SUM(day_change * fx) / NULLIF(SUM(current_value * fx) - SUM(day_change * fx), 0) * 100, 2) as day_change_percentage,
-            COUNT(*) as holdings_count,
+            ${COUNT_COLUMNS}
             COUNT(*) FILTER (WHERE fx IS NULL) as missing_fx_count
         FROM h
     `;
@@ -244,8 +279,8 @@ async function getTopWinners(userId, limit = 5) {
             ROUND(pnl / NULLIF(total_invested, 0) * 100, 2) as pnl_percentage,
             current_value,
             currency
-        FROM holdings
-        WHERE user_id = $1 AND shares > 0 AND pnl > 0
+        FROM ${CURRENT_HOLDINGS}
+        WHERE ${COST_KNOWN} AND pnl > 0
         ORDER BY pnl DESC
         LIMIT $2
     `;
@@ -268,8 +303,8 @@ async function getTopLosers(userId, limit = 5) {
             ROUND(pnl / NULLIF(total_invested, 0) * 100, 2) as pnl_percentage,
             current_value,
             currency
-        FROM holdings
-        WHERE user_id = $1 AND shares > 0 AND pnl < 0
+        FROM ${CURRENT_HOLDINGS}
+        WHERE ${COST_KNOWN} AND pnl < 0
         ORDER BY pnl ASC
         LIMIT $2
     `;
@@ -286,16 +321,18 @@ async function getPnlByCurrency(userId) {
     const query = `
         SELECT 
             currency,
-            SUM(pnl) as pnl,
-            SUM(total_invested) as invested,
-            ROUND(SUM(pnl) / NULLIF(SUM(total_invested), 0) * 100, 2) as return_percentage,
+            SUM(pnl) FILTER (WHERE ${COST_KNOWN}) as pnl,
+            SUM(total_invested) FILTER (WHERE ${COST_KNOWN}) as invested,
+            ROUND(SUM(pnl) FILTER (WHERE ${COST_KNOWN})
+                  / NULLIF(SUM(total_invested) FILTER (WHERE ${COST_KNOWN}), 0) * 100, 2) as return_percentage,
             SUM(current_value) AS value,
+            SUM(current_value) FILTER (WHERE ${COST_KNOWN}) AS cost_known_value,
             SUM(day_change) AS day_change,
-            COUNT(*) AS holdings_count
-        FROM holdings
-        WHERE user_id = $1 AND shares > 0
+            COUNT(*) AS holdings_count,
+            COUNT(*) FILTER (WHERE NOT ${COST_KNOWN}) AS cost_unknown_count
+        FROM ${CURRENT_HOLDINGS}
         GROUP BY currency
-        ORDER BY pnl DESC
+        ORDER BY pnl DESC NULLS LAST
     `;
     
     return await db.queryRows(query, [userId]);
@@ -316,10 +353,8 @@ async function getOverallSummary(userId, currency = DEFAULT_DISPLAY_CURRENCY, as
     const query = `${convertedHoldingsCte()}
         SELECT 
             SUM(current_value * fx) as total_value,
-            SUM(total_invested * fx) as total_invested,
-            SUM(pnl * fx) as total_pnl,
-            ROUND(SUM(pnl * fx) / NULLIF(SUM(total_invested * fx), 0) * 100, 2) as return_percentage,
-            COUNT(*) as holdings_count,
+            ${COST_SUMS}
+            ${COUNT_COLUMNS}
             SUM(day_change * fx) as day_change,
             ROUND(SUM(day_change * fx) / NULLIF(SUM(current_value * fx) - SUM(day_change * fx), 0) * 100, 2) as day_change_percentage,
             COUNT(DISTINCT currency) as currencies_count,
@@ -340,8 +375,7 @@ async function getOverallSummary(userId, currency = DEFAULT_DISPLAY_CURRENCY, as
 async function getCurrencies(userId) {
     const query = `
         SELECT DISTINCT currency
-        FROM holdings
-        WHERE user_id = $1 AND shares > 0
+        FROM ${CURRENT_HOLDINGS}
         ORDER BY currency
     `;
     
@@ -357,8 +391,7 @@ async function getCurrencies(userId) {
 async function getBrokers(userId) {
     const query = `
         SELECT DISTINCT COALESCE(institution_name, broker_source, 'Unknown') as broker
-        FROM holdings
-        WHERE user_id = $1 AND shares > 0
+        FROM ${CURRENT_HOLDINGS}
         ORDER BY broker
     `;
     
