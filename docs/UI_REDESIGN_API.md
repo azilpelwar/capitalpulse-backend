@@ -10,6 +10,7 @@ All example data in this document is invented.
 - [Common rules](#common-rules)
 - [`GET /analytics?action=history`](#get-analyticsactionhistory-changed) (changed)
 - [`GET /portfolio`](#get-portfolio-changed) (changed)
+- [Review fixes](#review-fixes-after-the-first-release) (changed and new: `priceKey`, `displaySymbol`, `accountType`, unknown cost, counts, `GET /portfolio/sparklines`, `GET /public/institutions`)
 - [`GET /spending/period`](#get-spendingperiod) (new)
 - [`GET /spending/recurring`](#get-spendingrecurring) (new)
 - [`POST /spending/recurring/cancel-plan`](#post-spendingrecurringcancel-plan) (new)
@@ -23,7 +24,9 @@ All example data in this document is invented.
 
 Unchanged: `GET /spending/summary`, the kiosk and the widget endpoints
 (`/widget/*`), and every other existing route. No existing response lost a
-field.
+field. The review fixes changed the meaning of a few values (cost fields can
+now be `null`, account type values are keys); each is listed under
+[Review fixes](#review-fixes-after-the-first-release).
 
 ## Common rules
 
@@ -262,7 +265,11 @@ Never `null`: the key is either a non-empty string or absent.
   {
     "userId": "user_2abcEXAMPLE",
     "symbol": "NORTHB",
+    "displaySymbol": "NORTHB",
+    "symbolIsSynthetic": false,
+    "name": "Northbank Example Corp",
     "shares": 12,
+    "costKnown": true,
     "averagePurchasePrice": 80,
     "currentPrice": 95.5,
     "totalInvested": 960,
@@ -280,8 +287,12 @@ Never `null`: the key is either a non-empty string or absent.
     "instrumentToken": null,
     "product": null,
     "pnl": 186,
+    "pnlPercent": 19.38,
     "dayChange": -6,
     "dayChangePercent": -0.5208,
+    "priceKey": "sec_812",
+    "securityKey": "sec_812",
+    "accountType": "tfsa",
     "sector": "Financials",
     "assetType": "stock",
     "accountName": "TFSA 1234",
@@ -291,7 +302,11 @@ Never `null`: the key is either a non-empty string or absent.
   {
     "userId": "user_2abcEXAMPLE",
     "symbol": "MF:100001",
+    "displaySymbol": "Example Flexi Cap Fund",
+    "symbolIsSynthetic": true,
+    "name": "Example Flexi Cap Fund - Direct Growth",
     "shares": 250.125,
+    "costKnown": true,
     "averagePurchasePrice": 40,
     "currentPrice": 52.3,
     "totalInvested": 10005,
@@ -309,13 +324,316 @@ Never `null`: the key is either a non-empty string or absent.
     "instrumentToken": null,
     "product": "MF",
     "pnl": 3076.54,
+    "pnlPercent": 30.75,
     "dayChange": null,
     "dayChangePercent": null,
+    "priceKey": null,
+    "securityKey": "isin_INF000X01AB1",
+    "accountType": "mutual_fund_folio",
     "sector": null,
     "assetType": "mutual_fund"
+  },
+  {
+    "userId": "user_2abcEXAMPLE",
+    "symbol": "EXAMPLECO.NS",
+    "displaySymbol": "EXAMPLECO.NS",
+    "symbolIsSynthetic": false,
+    "name": "Example Industries Ltd",
+    "shares": 40,
+    "costKnown": false,
+    "averagePurchasePrice": null,
+    "currentPrice": 512.4,
+    "totalInvested": null,
+    "currentValue": 20496,
+    "currency": "INR",
+    "broker": "cas",
+    "companyName": "Example Industries Ltd",
+    "logoUrl": null,
+    "notes": null,
+    "tags": [],
+    "lastUpdated": "2026-11-19T18:30:00.000Z",
+    "createdAt": "2026-09-10T09:00:00.000Z",
+    "exchange": "NSE",
+    "isin": "INE000X01011",
+    "instrumentToken": null,
+    "product": "EQ",
+    "pnl": null,
+    "pnlPercent": null,
+    "dayChange": 120,
+    "dayChangePercent": 0.589,
+    "priceKey": "sec_977",
+    "securityKey": "sec_977",
+    "accountType": "demat",
+    "sector": "Industrials",
+    "assetType": "stock"
   }
 ]
 ```
+
+---
+
+## Review fixes (after the first release)
+
+Changes made after the owner reviewed the released redesign. Same rules as the
+rest of this document: rule-based, no model, invented examples.
+
+```ts
+type HoldingRow = {
+  // ...every field documented above...
+  displaySymbol: string;            // new: what to show as the headline
+  symbolIsSynthetic: boolean;       // new: `symbol` is an internal code, not a ticker
+  name: string | null;              // new: company or scheme name (companyName now equals it)
+  costKnown: boolean;               // new
+  averagePurchasePrice: number | null;  // changed: null when the cost is unknown
+  totalInvested: number | null;         // changed: null when the cost is unknown
+  pnl: number | null;                   // changed: null when the cost is unknown
+  pnlPercent: number | null;        // new: pnl / totalInvested * 100, 2 decimals
+  priceKey: string | null;          // new: key into GET /portfolio/sparklines
+  securityKey: string;              // new: the same for one security in every account
+  accountType: string | null;       // new: lower snake case key, null = unknown
+};
+```
+
+All of these are on every row of `GET /portfolio` and `GET /portfolio/{symbol}`.
+The row a `POST` or `PUT` answers with has them too, except that its `name`
+has no fund-list lookup and its `accountType` is the stored value only.
+
+### `priceKey` and `GET /portfolio/sparklines`
+
+The 30-day price line of each holding.
+
+```
+GET /portfolio/sparklines?days=30
+Authorization: Bearer <Clerk session token>
+```
+
+| Query | Value | Default |
+| --- | --- | --- |
+| `days` | whole number, 7 to 90: the last N calendar days (so about 21 closes for 30) | `30` |
+
+`400` when `days` is anything else. `401` without a user. The body is the
+object below, not the `{ success, data }` envelope of the other `/portfolio`
+routes:
+
+```ts
+type SparklinesResponse = {
+  days: number;
+  /** One entry per distinct security the user holds, keyed by priceKey. */
+  series: { [priceKey: string]: { currency: string; points: { date: string; close: number }[] } };
+  /** Securities the user holds that have no close in the window. */
+  unavailable: { [priceKey: string]: 'no_security' | 'no_prices' };
+};
+```
+
+```json
+{
+  "days": 30,
+  "series": {
+    "sec_812": {
+      "currency": "CAD",
+      "points": [
+        { "date": "2026-11-18", "close": 94.1 },
+        { "date": "2026-11-19", "close": 96.05 },
+        { "date": "2026-11-20", "close": 95.5 }
+      ]
+    }
+  },
+  "unavailable": { "sec_1033": "no_prices" }
+}
+```
+
+- **Join.** `series[row.priceKey]`. `priceKey` is `"sec_<n>"`, the holding's
+  row in the `securities` table, so one security held in several accounts (or
+  through two connections) has one key and one series. Treat it as opaque.
+- **Points** are the stored end-of-day closes (`security_prices`), oldest
+  first, in the security's trading currency (`currency`), unadjusted. Only
+  trading days have a point. The window ends today (UTC); the newest point is
+  the last close the nightly job stored, usually the previous trading day.
+- **`priceKey: null`** means the holding is not linked to a security, so it
+  has no line and no entry in either map. That is the "no security" case; the
+  `no_security` value of `unavailable` is reserved and is not sent today.
+- **`unavailable[key] = "no_prices"`**: linked to a security, but nothing was
+  stored for it in the window.
+- One query for the whole response, whatever the number of holdings.
+
+**Which holdings cannot have a line**, and why:
+
+| Holding | `priceKey` | Why |
+| --- | --- | --- |
+| Mutual funds from an India CAS statement (`MF:<code>`) | `null` | They are priced from AMFI's daily NAV file, which only updates the current NAV; no NAV history is stored, and the market-data job does not create a security for them. |
+| Bonds from a CAS statement (`BOND:<isin>`) | `null` | Valued from the statement; no exchange price is fetched. |
+| Cash positions Plaid reports as a holding (`CUR:<currency>`) | `null` | Always 1 per unit. |
+| A holding in a currency other than USD, CAD or INR | `null` | No market is mapped for it. |
+| Any new holding, until the next nightly market-data run | `null` | The nightly job is what links a holding to its security. A CAS share whose ISIN is already known is linked at import. |
+| US options, and US symbols longer than 6 characters that contain a digit | set, `no_prices` | The security exists but is marked unsupported; no price is fetched. |
+| A security the price sources do not know (delisted, a typo in a hand-typed symbol) or whose first price has not been fetched yet | set, `no_prices` | Nothing stored. |
+
+Shares and ETFs on US, Canadian and Indian (NSE and BSE) exchanges have daily
+closes, whatever brought the holding in: Plaid, Kite, Questrade, a CAS
+statement or hand entry. So a share imported from a CAS statement does get a
+line once it is linked; funds and bonds from the same statement do not.
+
+### `displaySymbol`, `symbolIsSynthetic`, `name`
+
+Some symbols are internal codes that this backend makes itself, not tickers.
+`symbolIsSynthetic` is true for exactly two shapes, decided from the text of
+the symbol (no list of funds or securities):
+
+| Shape | Made by | Example |
+| --- | --- | --- |
+| `<SCHEME>:<code>`: letters and digits, a colon, a code | the CAS import (`MF:<AMFI code or ISIN>`, `BOND:<ISIN>`, `src/agent/cas/apply.ts` `holdingSymbol`) and Plaid cash (`CUR:<currency>`). No exchange ticker contains a colon. | `MF:100001` |
+| a bare ISIN (2 letters, 9 letters or digits, 1 digit) | the CAS import, for a share whose ticker it does not know | `INE000X01011` |
+
+`displaySymbol` is never empty:
+
+1. a real ticker: the symbol unchanged (`NORTHB`, `EXAMPLECO.NS`);
+2. a synthetic symbol with a name: the name up to its first `" - "` part, cut
+   at a word to at most 28 characters with `…`
+   (`Example Flexi Cap Fund - Direct Growth` gives `Example Flexi Cap Fund`);
+3. a synthetic symbol with no name: the code without its prefix (`100001`).
+
+`symbol` itself is unchanged and is still the id to use in
+`/portfolio/{symbol}`.
+
+`name` is the first of: the exchange's name for an Indian share, the name the
+source gave (`company_name`), and for funds the scheme name from AMFI's scheme
+list (by ISIN, then by the AMFI code in the symbol) or from the user's own
+folio. `null` only when no table holds a name. `companyName` now carries the
+same value.
+
+### `accountType`
+
+The kind of account the holding sits in: a lower snake case key, or `null`
+when nothing stored says. The web app turns the key into words and words
+`null` itself ("Other accounts").
+
+| Holding | `accountType` |
+| --- | --- |
+| Plaid | the Plaid account's type, snake-cased: `tfsa`, `rrsp`, `fhsa`, `brokerage`, `ira`, `401k`, ... (whatever the institution reports) |
+| India CAS statement, held in a demat account | `demat` |
+| India CAS statement, held in a mutual fund folio | `mutual_fund_folio` |
+| Kite | `demat` |
+| Questrade | the account type Questrade reports, snake-cased: `tfsa`, `rrsp`, `margin`, `cash`, ... |
+| One row that adds up units held in accounts of different types (CAS and Questrade merge a security across accounts) | `mixed` |
+| Typed in by hand (`POST /portfolio`) | `manual` |
+| Anything else | `null` |
+
+`manual` now means only "the user typed this holding in". Before, every
+holding without a Plaid account (statement imports, Kite, Questrade) was
+reported as account type `"Manual"`, because the type was read from the Plaid
+account alone. The type is now stored on the holding by whatever writes it
+(`holdings.account_type`, migration 022) and the set is open: a new source
+stores its own key and needs no change here.
+
+The same key is the `type` of `byAccountType` in
+`GET /analytics?action=allocation` (it was a display string; it is now the key
+or `null`, and `"Manual"` is gone). The chat tools and charts use the key with
+spaces and "Other accounts" for unknown.
+
+### Unknown cost: `costKnown`
+
+A statement of holdings does not always carry what was paid. Shares and bonds
+in an India CAS statement never do; a fund lot sometimes does not; Plaid and
+broker APIs can leave it out. That is an unknown cost, not a gain of zero.
+
+When the cost is unknown: `costKnown` is `false` and `averagePurchasePrice`,
+`totalInvested`, `pnl` and `pnlPercent` are `null`. `currentValue`,
+`currentPrice` and the day change are unaffected. When it is known, a `pnl` of
+`0` is a real zero.
+
+Totals leave unknown-cost holdings out of both sides of every ratio, and say
+how much they left out:
+
+| Where | Field | Meaning |
+| --- | --- | --- |
+| `GET /analytics?action=summary`, and `summary` of `action=performance` | `totalInvested`, `totalPnl`, `returnPercentage` | over holdings with a known cost only |
+| same | `totalValue` | every holding |
+| same | `costKnownValue` | value of the holdings with a known cost (what the gain is a gain on) |
+| same | `costUnknownCount` | positions with no known cost |
+| `byCurrency[]` of `action=performance` | `invested`, `pnl`, `returnPercentage`, plus `costKnownValue`, `costUnknownCount` | the same, per currency |
+| `topHoldings[]` of `action=allocation` | `pnl`, `pnlPercentage` are `null` and `costKnown` is `false` | per holding |
+| `summary` of `GET /portfolio?summary=true` | `costUnknownCount`; each currency group has `costKnownValue` and `costUnknownCount`, and its `totalInvested`, `unrealizedGainLoss` and `gainLossPercentage` cover known cost only | |
+| chat tools | `get_holdings` returns `costBasis`, `unrealizedGain` and `unrealizedGainPct` as `null` with the footnote `cost basis unavailable` | |
+
+How it is stored: `holdings.average_price = 0` with `total_invested` and `pnl`
+`NULL` (the column is `NOT NULL`; Plaid holdings already used this). It is set
+by the writer, from what the source said. It is never worked out when reading
+by comparing the cost with the price: a holding bought at today's price has a
+real gain of zero.
+
+### Holdings counts
+
+A page that says "N holdings" and a list or map next to it must add up. The
+definitions, used by every endpoint:
+
+| Field | Counts |
+| --- | --- |
+| `positionsCount` | rows of `GET /portfolio`: one per security per account (a Plaid holding per account; other sources per symbol and source). Shares greater than zero only: closed positions are never listed or counted. |
+| `holdingsCount` | the same number as `positionsCount` (the existing name, kept) |
+| `securitiesCount` | distinct securities among those rows: distinct `securityKey`. A security held in two accounts, or through two connections, counts once. |
+
+`GET /analytics?action=summary` and the `summary` of `action=performance`
+send all three; `GET /portfolio?summary=true` sends `positionsCount`,
+`securitiesCount` and `totalHoldings` (= `positionsCount`). Analytics totals
+are computed over exactly the rows `GET /portfolio` returns.
+
+`securityKey` is on every row so the web app can merge the same way the count
+does: `"sec_<n>"` when the holding is linked to a security, else
+`"isin_<ISIN>"`, else `"sym_<SYMBOL>"`. A view that merges rows by
+`securityKey` has `securitiesCount` items; a view with one item per row has
+`positionsCount`. The numbers differed on the Overview page because the map
+merged rows by symbol while the heading used the row count.
+
+Known limit: a security that is linked on one row and not yet on another (a
+new holding before the nightly run) counts twice until it is linked.
+
+### `GET /public/institutions`
+
+The logos for the marketing page's "Connects to" row.
+
+```
+GET /public/institutions
+```
+
+**No auth.** This is a deliberate, flagged exception to the Clerk authorizer
+rule (like the widget and capture routes), because the signed-out landing
+page calls it. It reads no user data and no input from the request.
+
+```ts
+type PublicInstitutionsResponse = { institutions: { name: string; logoUrl: string }[] };
+```
+
+```json
+{
+  "institutions": [
+    { "name": "Example Bank", "logoUrl": "https://logos.example.test/example-bank.png" },
+    { "name": "Example Brokerage", "logoUrl": "https://logos.example.test/example-brokerage.png" }
+  ]
+}
+```
+
+- Rows of the `institutions` table that are `enabled` and have an `https`
+  logo URL, in the "Add connection" order (`sort_order`, then name), one per
+  name, **at most 24**. The list may be empty (before the logos job has run).
+- Nothing else is exposed: no ids, groups, aliases, sender addresses or
+  counts.
+- `Cache-Control: public, max-age=86400, stale-while-revalidate=604800` on
+  200; errors are `no-store`. CORS allows any origin, as the other routes do.
+- Load: the list is cached in the Lambda container for five minutes (shared
+  with `GET /connections/catalog`), so any number of requests costs at most
+  one small query per container per five minutes. There is no per-route
+  throttle in `serverless.yml`; the account-level API Gateway limit applies.
+- `405` for other methods; `500` with the fixed message on failure.
+
+### `GET /spending/recurring`: fewer false positives
+
+A place somebody visits now and then was reported as a subscription when two
+visits fell about a year apart. The detector now also checks that a series
+looks like a charge somebody else schedules; the rules are in the
+[`GET /spending/recurring`](#get-spendingrecurring) section. The response
+shape did not change. Series that no longer qualify disappear from
+`recurring`, `upcoming` and the flags built on them; ids of the remaining
+series are unchanged.
 
 ---
 
@@ -474,6 +792,24 @@ merchant, in the same currency, charged at a regular gap for a similar amount.
 | `monthly` | 26 to 35 days | 3 |
 | `quarterly` | 80 to 102 days | 3 |
 | `yearly` | 350 to 380 days | 2 |
+
+A rhythm in the dates is not enough: occasional visits to the same place fit
+a cadence by chance, most easily a long one. So a series must also pass these
+checks, which are arithmetic on the merchant's own charges (no merchant or
+category is named):
+
+| Check | Rule |
+| --- | --- |
+| Two charges only (a yearly series can be that short) | the same price (within 2%), and the second lands within 10 days of a year after the first |
+| A bill whose amount moves (`amountType: "variable"`) | one charge more than the table above (4 monthly, 4 quarterly, 3 yearly); every gap within 4 days of 30 (monthly) or within 10 days of the cadence's length (quarterly, yearly), a skipped bill allowed; every amount between 0.4 and 2.5 times the median |
+| Quarterly or yearly series at a merchant that has other charges too | the merchant's other charges must be fewer than the charges in the series: a few same-priced visits among many irregular ones are visits |
+| Weekly | amounts must be the same price (unchanged) |
+
+A subscription inside a shop (a monthly plan at a merchant with many one-off
+purchases) is still found: weekly and monthly series need several same-priced
+charges in a row. What is no longer reported until there is more evidence: a
+yearly charge seen twice whose price changed between the two, and a variable
+bill with only three charges.
 
 Charges are read from the last 760 days (`since`). A merchant can have more
 than one series (two plans at different prices).
@@ -1041,6 +1377,23 @@ and changes no existing table:
 It is listed in the apply-order table of `src/database/migrations/README.md`,
 which CI uses.
 
+`src/database/migrations/022_holding_account_type_cost.sql` (review fixes). No
+new table. Safe to run twice.
+
+| Change | What it does |
+| --- | --- |
+| `holdings.account_type VARCHAR(40)` (new, nullable) | the kind of account, written by whatever creates the row |
+| backfill of `account_type` | CAS rows from their statement account (`demat`, `mutual_fund_folio`), Kite rows `demat`, Questrade rows from the account type in their account name, hand-typed rows `manual` |
+| backfill of unknown cost | CAS rows whose statement has no cost (every share and bond; a fund lot with no cost in `mf_folios` or the newest `cas_positions`) get `average_price = 0`, `total_invested` and `pnl` `NULL`. Found from the import's own tables, not by comparing cost with price. No re-import is needed. |
+| backfill of zero-cost rows | any row with `average_price = 0` gets `total_invested` and `pnl` `NULL` (a broker sync with no cost had stored "invested 0") |
+
+**Order: apply 022 before deploying this code.** `GET /portfolio` and
+`GET /analytics` read `holdings.account_type` and answer 500 until the column
+exists. The migration is safe under the old code. If a statement is imported
+between the migration and the deploy, the old code writes that import's rows
+the old way; run the migration once more after the deploy (it is idempotent),
+or import any statement again.
+
 ## Parameters and environment
 
 | Name | Where | Change |
@@ -1058,6 +1411,12 @@ resource limit (350 of 500 after this change).
 
 ## Owner steps to deploy
 
+0. Review fixes: apply migration `022_holding_account_type_cost.sql` **before**
+   deploying (see [Migration](#migration)), then check `GET /portfolio`,
+   `GET /portfolio/sparklines` and, signed out, `GET /public/institutions`.
+   One new Lambda function (`publicInstitutions`) and one new route on
+   `portfolioApi` (381 of 500 CloudFormation resources); no new environment
+   variable or SSM parameter.
 1. Apply migration `021_insights_account.sql` to the database (as the app's
    database user; no superuser needed). Fill in the date in
    `src/database/migrations/README.md`.
