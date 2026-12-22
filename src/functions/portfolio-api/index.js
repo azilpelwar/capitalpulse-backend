@@ -111,7 +111,7 @@ function transformHoldingToAPI(holding) {
         currentValue: holding.current_value ? parseFloat(holding.current_value) : null,
         currency: holding.currency,
         broker: holding.broker_source,
-        companyName: holding.company_name,
+        companyName: holding.display_name || holding.company_name,
         // Company logo from the nightly logos job; null until it finds one.
         logoUrl: holding.logo_url || null,
         notes: holding.notes,

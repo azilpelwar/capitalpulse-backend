@@ -66,6 +66,8 @@ export interface SectorClassificationUpdate {
   classificationSource: string;
   /** When true (rule 1), leave securities.asset_type unchanged. */
   skipAssetTypeWrite?: boolean;
+  /** Exchange-published company name; replaces securities.name when set. */
+  officialName?: string | null;
 }
 
 export interface FetchSourcesOptions {

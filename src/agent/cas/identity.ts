@@ -119,21 +119,26 @@ export async function saveIdentity(
   return { panChanged };
 }
 
-const LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz';
 const DIGITS = '23456789';
-const SPECIALS = '@#$*_';
+const LOWER = 'abcdefghjkmnpqrstuvwxyz';
+const UPPER = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+/**
+ * CAMS blocks paste, so the password is typed by hand: no look-alikes
+ * (I/l/i/1, O/o/0). Specials only @ and #, the plainest of the ones CAMS allows.
+ */
+const GEN_SPECIALS = '@#';
 
 /**
  * A password CAMS accepts: 8-15 characters, starts with a letter, at least one
- * capital, one digit and one of @ # $ * _ (checked on camsonline.com, Dec 2026).
+ * capital, one digit and one of @ # $ * _ (camsonline.com form hint, Dec 2026).
+ * Shape: capital, 3 lowercase, special, 2 digits, 3 lowercase/digits = 10 chars,
+ * so it also has a lowercase letter and never ends in a special.
  */
 export function generateCamsPassword(rand: (max: number) => number = randomInt): string {
-  const pick = (set: string) => set[rand(set.length)];
-  const upper = LETTERS.slice(0, 24);
-  const body: string[] = [];
-  for (let i = 0; i < 7; i += 1) body.push(pick(LETTERS + DIGITS));
-  body.push(pick(DIGITS), pick(DIGITS));
-  return `${pick(upper)}${body.join('')}${pick(SPECIALS)}`;
+  const pick = (set: string) => set[rand(set.length)] as string;
+  const out = [pick(UPPER), pick(LOWER), pick(LOWER), pick(LOWER), pick(GEN_SPECIALS), pick(DIGITS), pick(DIGITS)];
+  for (let i = 0; i < 3; i += 1) out.push(pick(LOWER + DIGITS));
+  return out.join('');
 }
 
 export function isValidCamsPassword(p: string): boolean {

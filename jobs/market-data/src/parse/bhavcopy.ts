@@ -40,6 +40,7 @@ export function parseBhavcopyCsv(csvText: string): BhavRow[] {
       isin: (record.ISIN ?? '').trim(),
       ticker: (record.TckrSymb ?? '').trim().toUpperCase(),
       series: (record.SctySrs ?? '').trim().toUpperCase(),
+      ...(record.FinInstrmNm?.trim() ? { name: record.FinInstrmNm.trim().slice(0, 255) } : {}),
       open: num(record.OpnPric),
       high: num(record.HghPric),
       low: num(record.LwPric),

@@ -1,5 +1,5 @@
 import type { APIGatewayProxyEvent } from 'aws-lambda';
-import { holdingSymbol, accountKey, MF_FOLIOS_KEY } from '../../../src/agent/cas/apply';
+import { holdingSymbol, accountKey, cleanCasName, MF_FOLIOS_KEY } from '../../../src/agent/cas/apply';
 import { buildCasQuery, casSenders, CAS_SENDERS, findPdf } from '../../../src/agent/cas/gmail';
 import {
   generateCamsPassword,
@@ -9,7 +9,7 @@ import {
   passwordCandidates,
   type IndiaIdentity,
 } from '../../../src/agent/cas/identity';
-import { parseAmfiDate, parseNavFile } from '../../../src/agent/cas/nav';
+import { amcId, parseAmfiDate, parseNavFile } from '../../../src/agent/cas/nav';
 import { processCasPdf } from '../../../src/agent/cas/process';
 import type { CasParser } from '../../../src/agent/cas/parserClient';
 import type { ParsedCas } from '../../../src/agent/cas/types';
@@ -54,7 +54,14 @@ describe('identity helpers', () => {
   });
 
   it('generates passwords CAMS accepts', () => {
-    for (let i = 0; i < 200; i += 1) expect(isValidCamsPassword(generateCamsPassword())).toBe(true);
+    for (let i = 0; i < 500; i += 1) {
+      const p = generateCamsPassword();
+      expect(isValidCamsPassword(p)).toBe(true);
+      // Only @ or #, never at the end; always a lowercase letter too.
+      expect(p).toMatch(/^[A-Z][a-z]{3}[@#][0-9]{2}[a-z0-9]{3}$/);
+      // Typed by hand (CAMS blocks paste): no look-alike characters.
+      expect(p).not.toMatch(/[IliOo01]/);
+    }
     expect(isValidCamsPassword('short1#')).toBe(false);
     expect(isValidCamsPassword('1Abcdefg#')).toBe(false);
     expect(isValidCamsPassword('Abcdefgh1')).toBe(false);
@@ -100,6 +107,24 @@ describe('holding keys and symbols', () => {
   });
 });
 
+describe('cleanCasName', () => {
+  it('drops the RTA scheme code from fund names only', () => {
+    expect(cleanCasName('MF', 'ACG1G - HDFC Flexi Cap Fund - Direct Growth')).toBe('HDFC Flexi Cap Fund - Direct Growth');
+    expect(cleanCasName('MF', 'LEAG - NIPPON INDIA LARGE CAP FUND')).toBe('NIPPON INDIA LARGE CAP FUND');
+    expect(cleanCasName('MF', 'HDFC Flexi Cap Fund - Growth')).toBe('HDFC Flexi Cap Fund - Growth');
+    expect(cleanCasName('EQ', 'ABC - XYZ')).toBe('ABC - XYZ');
+    expect(cleanCasName('MF', null)).toBeNull();
+  });
+});
+
+describe('amcId', () => {
+  it('slugs AMFI fund house names', () => {
+    expect(amcId('HDFC Mutual Fund')).toBe('hdfc-mutual-fund');
+    expect(amcId('Baroda BNP Paribas Mutual Fund')).toBe('baroda-bnp-paribas-mutual-fund');
+    expect(amcId('  quant Mutual Fund ')).toBe('quant-mutual-fund');
+  });
+});
+
 describe('AMFI NAV file', () => {
   it('parses dates and NAV lines, skipping headings and N.A.', () => {
     expect(parseAmfiDate('19-Dec-2026')).toBe('2026-12-19');
@@ -114,7 +139,10 @@ describe('AMFI NAV file', () => {
       '119553;INF209K01ZB4;-;Example Closed;N.A.;19-Dec-2026',
     ].join('\r\n');
     const navs = parseNavFile(text);
-    expect(navs.get('INF209K01YY7')).toEqual({ amfiCode: '119551', isin: 'INF209K01YY7', nav: 105.1234, date: '2026-12-19' });
+    expect(navs.get('INF209K01YY7')).toEqual({
+      amfiCode: '119551', isin: 'INF209K01YY7', nav: 105.1234, date: '2026-12-19',
+      name: 'Example Growth', amc: 'Example Mutual Fund',
+    });
     expect(navs.get('INF209K01ZA6')?.nav).toBe(12.5);
     expect(navs.has('INF209K01ZB4')).toBe(false);
     expect(navs.size).toBe(3);
@@ -201,6 +229,24 @@ describe('cas handler', () => {
     const badDob = await handleCas(event('PUT', '/cas/identity', { pan: PAN, dob: '1990-13-01' }), { env, db });
     expect(JSON.parse(badDob.body).error.code).toBe('INVALID_DOB');
     expect(db.calls).toHaveLength(0);
+  });
+
+  it('stores the user’s own CAMS password only when CAMS would accept it, and never returns it', async () => {
+    const db = recordingDb((text) =>
+      text.includes('FROM india_identities')
+        ? [{ pan_encrypted: 'x', pan_last4: '234F', dob_encrypted: null, cams_password_encrypted: null, holds: 'unknown', gmail_backfill_done: false }]
+        : [],
+    );
+    const decrypt = jest.spyOn(await import('../../../src/agent/tokenCrypto'), 'decryptToken').mockResolvedValue(PAN);
+    const bad = await handleCas(event('POST', '/cas/cams-password', { password: 'nodigits#' }), { env, db });
+    expect(JSON.parse(bad.body).error.code).toBe('INVALID_PASSWORD');
+    const ok = await handleCas(event('POST', '/cas/cams-password', { password: ' Mine2026# ' }), { env, db });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.body).not.toContain('Mine2026#');
+    expect(db.calls.some((c) => c.text.includes('SET cams_password_encrypted') && c.values?.[0] === 'user_cas')).toBe(true);
+    // Retry CAMS emails that did not open, for this user only.
+    expect(db.calls.some((c) => c.text.includes("status = 'wrong_password'") && c.values?.[0] === 'user_cas')).toBe(true);
+    decrypt.mockRestore();
   });
 
   it('rejects account coverage values other than cas / kite', async () => {

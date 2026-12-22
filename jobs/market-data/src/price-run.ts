@@ -52,6 +52,30 @@ function toPriceBars(securityId: number, source: PriceSource, bars: DailyBar[]):
   return bars.map((bar) => ({ ...bar, securityId, source }));
 }
 
+/**
+ * The exchange's own name for an Indian security, from the bhavcopy row that
+ * priced it. Covers every traded NSE/BSE stock, new listings included. Never
+ * replaces a name from the NSE company list (classify) or a manual one.
+ */
+async function rememberExchangeName(
+  pool: DbPool,
+  securityId: number,
+  name: string | undefined,
+  dryRun: boolean,
+): Promise<void> {
+  if (dryRun || !name) {
+    return;
+  }
+  await pool.query(
+    `UPDATE securities
+     SET name = $2, name_source = 'bhavcopy', updated_at = now()
+     WHERE id = $1
+       AND COALESCE(name_source, 'bhavcopy') = 'bhavcopy'
+       AND name IS DISTINCT FROM $2`,
+    [securityId, name],
+  );
+}
+
 async function remember(
   pool: DbPool,
   stats: JobStats,
@@ -266,6 +290,7 @@ export async function indiaWindow(
         dryRun,
       );
       if (written > 0) {
+        await rememberExchangeName(pool, security.id, matched.name, dryRun);
         dates.delete(date);
         filled.add(security.id);
       } else {
@@ -312,6 +337,7 @@ export async function indiaWindow(
         dryRun,
       );
       if (written > 0) {
+        await rememberExchangeName(pool, security.id, matched.name, dryRun);
         missing.get(security.id)?.delete(date);
         filled.add(security.id);
       }
