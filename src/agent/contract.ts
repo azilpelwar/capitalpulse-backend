@@ -81,10 +81,40 @@ export type DisplayCurrency = z.infer<typeof DisplayCurrencySchema>;
  * message is trimmed; empty/whitespace-only and length over 4000 → INVALID_INPUT
  * before streaming (page 5).
  */
+/** Collapse whitespace and drop characters that could pass for markup or a new prompt section. */
+const contextText = (max: number) =>
+  z
+    .string()
+    .transform((value) =>
+      value
+        .replace(/[\u0000-\u001f\u007f`<>{}\[\]#*|\\]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, max),
+    )
+    .pipe(z.string().min(1));
+
+/**
+ * What the user had open when they asked, as the app describes it: the page
+ * and a few labelled facts (tab, period, filters, the selected item). Labels
+ * only, never amounts. It is untrusted text typed by nobody: the prompt
+ * presents it as a description, and the model looks numbers up with tools.
+ */
+export const PageContextSchema = z.object({
+  page: z.enum(['overview', 'holdings', 'spending', 'connections', 'settings', 'other']),
+  items: z
+    .array(z.object({ label: contextText(24), value: contextText(80) }))
+    .max(8)
+    .default([]),
+});
+export type PageContext = z.infer<typeof PageContextSchema>;
+
 export const ChatRequestSchema = z.object({
   conversationId: z.string().uuid().optional(),
   message: z.string().trim().min(1).max(4000),
   displayCurrency: DisplayCurrencySchema.optional(),
+  /** Optional. A context that does not fit the schema is dropped; it never fails the request. */
+  context: PageContextSchema.optional().catch(undefined),
 });
 export type ChatRequest = z.infer<typeof ChatRequestSchema>;
 

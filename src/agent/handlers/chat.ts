@@ -103,6 +103,7 @@ export async function handleChatStream(
       ? { conversationId: parsed.data.conversationId }
       : {}),
     displayCurrency: parsed.data.displayCurrency ?? DEFAULT_CURRENCY,
+    ...(parsed.data.context ? { pageContext: parsed.data.context } : {}),
     deps: {
       db: getAgentPool(),
       toolDb: getAgentReadPool(),

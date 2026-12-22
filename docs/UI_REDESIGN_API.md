@@ -1627,3 +1627,28 @@ until the tables exist. Existing endpoints do not depend on the migration.
   the bank posts as their own rows.
 - **FX conversion in spending.** Other currencies are reported apart, as in
   the existing summary.
+
+## `POST /chat`: optional `context`
+
+The chat request takes one more optional field, sent by the web app's "Ask AI" drawer:
+
+```json
+{
+  "message": "Why is this higher than usual?",
+  "displayCurrency": "CAD",
+  "context": {
+    "page": "spending",
+    "items": [
+      { "label": "Tab", "value": "Activity" },
+      { "label": "Period", "value": "This month" },
+      { "label": "Category", "value": "Groceries" }
+    ]
+  }
+}
+```
+
+- `page`: one of `overview`, `holdings`, `spending`, `connections`, `settings`, `other`.
+- `items`: up to 8 pairs. `label` is cut to 24 characters and `value` to 80; new lines and markup characters are removed. Labels only: the app never sends amounts.
+- A `context` that does not fit is dropped and the question is answered without it. It never causes a 400.
+- The model is told where the question was asked from as a description, not as an instruction, and still looks every number up with its tools.
+- It is stored with the user's message (a `pageContext` block in `messages.content`, no schema change) and returned as `context` on user messages by `GET /conversations/{id}`, so the app can show "Asked on ..." after a reload. It is not replayed to the model as history.

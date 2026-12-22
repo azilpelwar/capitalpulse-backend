@@ -150,6 +150,8 @@ export function blocksFromContent(content: unknown): ChatContentBlock[] | null {
   for (const item of content) {
     if (!item || typeof item !== 'object') return null;
     const rec = item as Record<string, unknown>;
+    // The page the user asked from, kept for the app's own display: not model content.
+    if (rec.pageContext && typeof rec.pageContext === 'object') continue;
     if (typeof rec.text === 'string') {
       blocks.push({ text: rec.text });
       continue;
