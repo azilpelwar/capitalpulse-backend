@@ -27,14 +27,18 @@ const shouldRun = process.env.CI === 'true' || process.env.RUN_DB_SMOKE === '1';
         // Overrides win: typed EQUITY/Energy by the job, corrected by hand.
         ZCLSOVR: ['Utilities', 'stock'],
         // No securities row: the statement's own kind is all there is.
-        'MF:ZCLS1': [null, 'mutual_fund'],
-        ZCLSBOND: [null, 'bond'],
+        // A statement mutual fund is a fund whatever the scheme.
+        'MF:ZCLS1': ['ETF / Fund', 'mutual_fund'],
+        ZCLSBOND: ['Bonds', 'bond'],
         'ZCLSCASEQ.NS': [null, 'stock'],
         // An order product from a broker says nothing about the asset.
         'ZCLSKITE.NS': [null, null],
         ZCLSMANUAL: [null, null],
         // A bond the statement names, linked to a security typed OTHER.
-        ZCLSLINKEDBOND: [null, 'bond'],
+        ZCLSLINKEDBOND: ['Bonds', 'bond'],
+        // A government security (sovereign gold bond, G-Sec) the statement
+        // typed as an equity, linked to a security typed OTHER.
+        ZCLSGSEC: ['Bonds', 'bond'],
     };
 
     beforeAll(async () => {
@@ -72,6 +76,11 @@ const shouldRun = process.env.CI === 'true' || process.env.RUN_DB_SMOKE === '1';
                     ($1, 'ZCLSLINKEDBOND', 5, 10, 12, 'INR', 'cas',    'BOND', $2,   50, 60)`,
             [userId, ids.ZCLSOTHER]
         );
+        await db.query(
+            `INSERT INTO holdings (user_id, symbol, shares, average_price, current_price, currency, broker_source, product, security_id, isin, total_invested, current_value)
+             VALUES ($1, 'ZCLSGSEC', 5, 10, 12, 'INR', 'cas', 'EQ', $2, 'IN0020230168', 50, 60)`,
+            [userId, ids.ZCLSOTHER]
+        );
     });
 
     afterAll(async () => {
@@ -100,7 +109,7 @@ const shouldRun = process.env.CI === 'true' || process.env.RUN_DB_SMOKE === '1';
         expect(one.sector).toBe('ETF / Fund');
         expect(one.assetType).toBe('etf');
         const unlinked = _internals.transformHoldingToAPI(await holdingsModel.getHoldingBySymbol(userId, 'MF:ZCLS1'));
-        expect(unlinked.sector).toBeNull();
+        expect(unlinked.sector).toBe('ETF / Fund');
         expect(unlinked.assetType).toBe('mutual_fund');
     });
 
@@ -119,7 +128,11 @@ const shouldRun = process.env.CI === 'true' || process.env.RUN_DB_SMOKE === '1';
         const ctx = { userId, conversationId: '00000000-0000-4000-8000-0000000000c1', displayCurrency: 'USD', db: db.getPool() };
         const summary = await getPortfolioSummaryTool.handler({ currency: 'USD' }, ctx);
         const chatKeys = summary.allocationBySector.map((a) => a.key).sort();
-        const apiKeys = [...new Set((await apiRows()).map((r) => r.sector ?? 'Unclassified'))].sort();
+        // The test database has no fx_rates, so the summary can only value the
+        // USD holdings; compare those.
+        const apiKeys = [...new Set((await apiRows())
+            .filter((r) => r.currency === 'USD')
+            .map((r) => r.sector ?? 'Unclassified'))].sort();
         expect(apiKeys).toEqual(chatKeys);
         expect(apiKeys).toEqual(['ETF / Fund', 'Financials', 'Unclassified', 'Utilities']);
     });

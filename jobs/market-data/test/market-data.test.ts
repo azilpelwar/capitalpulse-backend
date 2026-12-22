@@ -575,6 +575,58 @@ describe('unsupported instruments', () => {
   });
 });
 
+describe('ISIN-only holdings', () => {
+  function poolFor(holdings: unknown[], listed: Array<{ symbol: string; exchange: string | null }>) {
+    const calls: Array<{ sql: string; params?: unknown[] }> = [];
+    const pool = {
+      query: async (sql: string, params?: unknown[]) => {
+        calls.push({ sql, params });
+        if (sql.includes('to_regclass')) return { rows: [{ t: null }], rowCount: 1 };
+        if (sql.includes('WHERE isin = $1 AND market = $2')) return { rows: listed, rowCount: listed.length };
+        if (sql.includes('INSERT INTO securities')) return { rows: [{ id: 7, inserted: true }], rowCount: 1 };
+        if (sql.includes('symbol_overrides')) return { rows: [{ symbol_overrides: {}, first_price_date: null }], rowCount: 1 };
+        if (sql.includes('UPDATE holdings')) return { rows: [], rowCount: 1 };
+        if (sql.includes('FROM securities s')) return { rows: [], rowCount: 0 };
+        if (sql.includes('FROM holdings')) return { rows: holdings, rowCount: holdings.length };
+        throw new Error(sql);
+      },
+    } as unknown as DbPool;
+    return { pool, calls };
+  }
+
+  it('uses the security already listed under its ticker for the same ISIN', async () => {
+    const isin = 'INE009A01021';
+    const { pool, calls } = poolFor(
+      [{ id: 1, symbol: isin, currency: 'INR', exchange: 'NSE', company_name: 'Infosys', isin }],
+      [{ symbol: 'INFY', exchange: 'NSE' }],
+    );
+    await syncSecurities(pool, emptyStats(), false);
+    const inserts = calls.filter((c) => c.sql.includes('INSERT INTO securities') && c.params?.[0] === 'IN' && c.params?.[3] != null);
+    expect(inserts.map((c) => c.params?.[1])).toEqual(['INFY']);
+    expect(inserts[0]?.params?.[3]).toBe(isin);
+  });
+
+  it('keeps the ISIN as the symbol when no listed security has it', async () => {
+    const isin = 'INE000X01011';
+    const { pool, calls } = poolFor(
+      [{ id: 1, symbol: isin, currency: 'INR', exchange: 'NSE', company_name: 'New Co', isin }],
+      [],
+    );
+    await syncSecurities(pool, emptyStats(), false);
+    const inserts = calls.filter((c) => c.sql.includes('INSERT INTO securities') && c.params?.[0] === 'IN' && c.params?.[3] != null);
+    expect(inserts.map((c) => c.params?.[1])).toEqual([isin]);
+  });
+
+  it('does not look up ISINs for holdings that have a ticker', async () => {
+    const { pool, calls } = poolFor(
+      [{ id: 1, symbol: 'TCS.NS', currency: 'INR', exchange: null, company_name: 'TCS', isin: 'INE467B01029' }],
+      [{ symbol: 'OLDTCS', exchange: 'NSE' }],
+    );
+    await syncSecurities(pool, emptyStats(), false);
+    expect(calls.some((c) => c.sql.includes('WHERE isin = $1 AND market = $2'))).toBe(false);
+  });
+});
+
 describe('investment transaction securities', () => {
   it('creates and links securities for positions sold since, and prices them', async () => {
     const sqls: Array<{ sql: string; params?: unknown[] }> = [];
