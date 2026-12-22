@@ -331,6 +331,10 @@ functions:
       FUNCTION_NAME: user-sync
       # CLERK_WEBHOOK_SECRET, CLERK_SECRET_KEY: SSM (docs/SECRETS.md). The
       # handler rejects every webhook when CLERK_WEBHOOK_SECRET is missing.
+      # user.deleted removes the user's Plaid items at Plaid before deleting rows.
+      PLAID_CLIENT_ID: ${env:PLAID_CLIENT_ID}
+      # PLAID_SECRET, TOKEN_ENCRYPTION_KEY: SSM (docs/SECRETS.md)
+      PLAID_ENV: ${env:PLAID_ENV}
 
   # Plaid Integration for Investment Account Connections
   plaidIntegration:
@@ -1386,6 +1390,143 @@ functions:
       artifact: .build/cas-parser.zip
     environment:
       FUNCTION_NAME: cas-parser
+
+  # UI redesign data (docs/UI_REDESIGN_API.md). Rule-based, no model calls.
+  # Spending for any date range with the previous comparable period.
+  spendingPeriod:
+    handler: dist/handlers/spendingPeriod.handler
+    timeout: 30
+    events:
+      - http:
+          path: /spending/period
+          method: get
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+    environment:
+      FUNCTION_NAME: spending-period
+
+  # Recurring charges, upcoming renewals, insight flags, "plan to cancel".
+  spendingRecurring:
+    handler: dist/handlers/spendingRecurring.handler
+    timeout: 30
+    events:
+      - http:
+          path: /spending/recurring
+          method: get
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /spending/recurring/cancel-plan
+          method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+    environment:
+      FUNCTION_NAME: spending-recurring
+
+  # Dismissed insight ids and muted rule kinds, per user.
+  insightPreferences:
+    handler: dist/handlers/insightPreferences.handler
+    timeout: 30
+    events:
+      - http:
+          path: /insights/preferences
+          method: get
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /insights/preferences
+          method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+    environment:
+      FUNCTION_NAME: insight-preferences
+
+  # Self-serve data export and account deletion. Deletion removes Plaid items
+  # at Plaid, revokes Google tokens, deletes every row of the user and then
+  # the Clerk user (needs the CLERK_SECRET_KEY parameter, docs/SECRETS.md).
+  account:
+    handler: dist/handlers/account.handler
+    timeout: 30
+    memorySize: 1024
+    events:
+      - http:
+          path: /account/export
+          method: get
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /account/delete
+          method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+    environment:
+      FUNCTION_NAME: account
+      PLAID_CLIENT_ID: ${env:PLAID_CLIENT_ID}
+      # PLAID_SECRET, CLERK_SECRET_KEY, TOKEN_ENCRYPTION_KEY: SSM (docs/SECRETS.md)
+      PLAID_ENV: ${env:PLAID_ENV}
 
 plugins:
   - serverless-offline

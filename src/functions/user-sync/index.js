@@ -264,35 +264,17 @@ async function handleUserDeleted(userData) {
             return;
         }
         
-        console.log('User found in database:', {
-            userId: existingUser.user_id,
-            email: existingUser.email,
-            name: `${existingUser.first_name} ${existingUser.last_name}`
-        });
-        
-        // TODO: Implement soft delete instead of hard delete
-        // Reasons:
-        // 1. Preserve audit trail and historical data
-        // 2. Allow data recovery if user deletion was accidental
-        // 3. Keep portfolio/holdings history for analytics
-        // 4. Comply with data retention requirements
-        // 
-        // Implementation:
-        // - Add 'deleted_at' TIMESTAMP column to users table
-        // - Set deleted_at = CURRENT_TIMESTAMP instead of DELETE
-        // - Update queries to filter WHERE deleted_at IS NULL
-        // - Create cleanup job to permanently delete after retention period
-        
-        // Delete user and all related records explicitly
-        // This deletes records from:
-        // - broker_connections (broker integrations)
-        // - holdings (portfolio holdings)
-        // - portfolios (user portfolios)
-        // - users (main user record)
-        // Note: Sessions are managed by Clerk JWT system, not stored in database
+        // Hard delete, on purpose: the user asked for their account to go.
+        // Ends the links at the source (Plaid items, Google grants) and
+        // deletes every row the user owns (src/shared/user-data.js). After a
+        // self-serve deletion (POST /account/delete) the user row is already
+        // gone and this handler returned above.
         const deletionSummary = await usersModel.deleteUserWithRelatedRecords(userData.id);
         
-        console.log('User and related records deleted successfully:', deletionSummary);
+        console.log('User and related records deleted:', {
+            sources: deletionSummary.sources,
+            user: deletionSummary.deletedRecords.user
+        });
         
     } catch (error) {
         console.error('Error deleting user:', error);

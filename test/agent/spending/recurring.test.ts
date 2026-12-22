@@ -1,0 +1,430 @@
+/**
+ * Recurring charge detector and insight flags: pure rules, no database.
+ * Merchants are invented; nothing in the detector knows a real one.
+ */
+import {
+  buildInsights,
+  detectRecurring,
+  fitCadence,
+  seriesId,
+  type CancelPlan,
+  type InsightFlag,
+} from '../../../src/agent/spending/recurring';
+import type { SpendData, SpendRow } from '../../../src/agent/spending/rows';
+
+const NOW = new Date('2026-12-21T17:00:00Z');
+const TODAY = '2026-12-21';
+const TZ = 'America/Toronto';
+
+let seq = 0;
+function row(date: string, amount: number, merchant: string, partial: Partial<SpendRow> = {}): SpendRow {
+  seq += 1;
+  return {
+    id: `bt_${String(seq).padStart(5, '0')}`,
+    date,
+    amount,
+    kind: amount < 0 ? 'refund' : 'purchase',
+    category: 'subscriptions',
+    merchant,
+    accountId: 'card_cad',
+    pending: false,
+    source: 'plaid',
+    isDuplicate: false,
+    createdAt: null,
+    ...partial,
+  };
+}
+
+function dataOf(rows: SpendRow[], earliestDate: string | null = '2024-12-01'): SpendData {
+  return {
+    accounts: [
+      { id: 'card_cad', institution: 'Example Bank', last4: '1234', currency: 'CAD', source: 'plaid' },
+      { id: 'card_cad_2', institution: 'Example Bank', last4: '5678', currency: 'CAD', source: 'plaid' },
+      { id: 'card_usd', institution: 'Other Bank', last4: '4321', currency: 'USD', source: 'plaid' },
+    ],
+    rows,
+    customCategories: [],
+    earliestDate,
+  };
+}
+
+/** `count` charges ending at `last`, `stepDays` apart, with small drift. */
+function every(stepDays: number, last: string, count: number, amount: number | ((i: number) => number), merchant: string, partial: Partial<SpendRow> = {}): SpendRow[] {
+  const out: SpendRow[] = [];
+  const end = new Date(`${last}T00:00:00Z`).getTime();
+  for (let i = count - 1; i >= 0; i -= 1) {
+    const drift = [0, 1, -1, 1][i % 4] as number;
+    const d = new Date(end - i * stepDays * 86_400_000 + (i === 0 ? 0 : drift) * 86_400_000).toISOString().slice(0, 10);
+    out.push(row(d, typeof amount === 'function' ? amount(count - 1 - i) : amount, merchant, partial));
+  }
+  return out;
+}
+
+function flagsOf(out: { flags: InsightFlag[] }, kind: string): InsightFlag[] {
+  return out.flags.filter((f) => f.kind === kind);
+}
+
+describe('fitCadence', () => {
+  it('accepts drift of a few days and one skipped charge', () => {
+    expect(fitCadence(['2026-01-05', '2026-02-04', '2026-03-07', '2026-04-05'])).toBe('monthly');
+    expect(fitCadence(['2026-01-05', '2026-02-04', '2026-04-05', '2026-05-05', '2026-06-04', '2026-07-05'])).toBe('monthly');
+    expect(fitCadence(['2026-11-23', '2026-11-30', '2026-12-08', '2026-12-14'])).toBe('weekly');
+    expect(fitCadence(['2026-03-01', '2026-06-02', '2026-09-01'])).toBe('quarterly');
+    expect(fitCadence(['2025-12-10', '2026-12-08'])).toBe('yearly');
+  });
+
+  it('rejects too few charges and irregular gaps', () => {
+    expect(fitCadence(['2026-11-01', '2026-12-01'])).toBeNull();
+    expect(fitCadence(['2026-01-05', '2026-01-19', '2026-03-02', '2026-03-09'])).toBeNull();
+    expect(fitCadence(['2026-11-30', '2026-12-08', '2026-12-14'])).toBeNull();
+  });
+});
+
+describe('detectRecurring', () => {
+  it('finds a monthly series and projects its cost', () => {
+    const data = dataOf(every(30, '2026-12-05', 6, 14.99, 'Example Stream'));
+    const [s, ...rest] = detectRecurring(data, TODAY);
+    expect(rest).toEqual([]);
+    expect(s).toMatchObject({
+      id: seriesId('EXAMPLE STREAM', 'CAD', 'monthly', 0),
+      merchantKey: 'EXAMPLE STREAM',
+      merchant: 'Example Stream',
+      category: 'subscriptions',
+      currency: 'CAD',
+      cadence: 'monthly',
+      amountType: 'fixed',
+      typicalAmount: 14.99,
+      monthlyEquivalent: 14.99,
+      yearlyCost: 179.88,
+      chargeCount: 6,
+      lastCharge: { date: '2026-12-05', amount: 14.99 },
+      expectedNextDate: '2027-01-05',
+      status: 'active',
+      cardLabel: 'Example Bank ••1234',
+    });
+    expect(s?.recentCharges).toHaveLength(6);
+    expect(s?.recentCharges[0]?.date).toBe('2026-12-05');
+  });
+
+  it('handles weekly, quarterly and yearly cadences', () => {
+    const data = dataOf([
+      ...every(7, '2026-12-18', 8, 12, 'Example Meal Box'),
+      ...every(91, '2026-11-02', 4, 45, 'Example Water Utility', { category: 'bills' }),
+      ...every(365, '2026-06-10', 2, 120, 'Example Domain Host'),
+    ]);
+    const byMerchant = new Map(detectRecurring(data, TODAY).map((s) => [s.merchantKey, s]));
+    expect(byMerchant.get('EXAMPLE MEAL BOX')).toMatchObject({ cadence: 'weekly', monthlyEquivalent: 52, yearlyCost: 624, expectedNextDate: '2026-12-25' });
+    expect(byMerchant.get('EXAMPLE WATER UTILITY')).toMatchObject({ cadence: 'quarterly', monthlyEquivalent: 15, yearlyCost: 180, expectedNextDate: '2027-02-02' });
+    expect(byMerchant.get('EXAMPLE DOMAIN HOST')).toMatchObject({ cadence: 'yearly', monthlyEquivalent: 10, yearlyCost: 120, expectedNextDate: '2027-06-10' });
+  });
+
+  it('treats a monthly bill that moves as variable, and ignores shopping habits', () => {
+    const bill = every(30, '2026-12-02', 6, (i) => [80, 95, 70, 110, 88, 92][i] as number, 'Example Power Co', { category: 'bills' });
+    const groceries = [
+      row('2026-11-02', 61.2, 'Example Grocer'),
+      row('2026-11-06', 18.4, 'Example Grocer'),
+      row('2026-11-19', 95.1, 'Example Grocer'),
+      row('2026-12-01', 33.3, 'Example Grocer'),
+      row('2026-12-15', 71.9, 'Example Grocer'),
+    ];
+    const weeklyHabit = every(7, '2026-12-19', 8, (i) => 20 + i * 7, 'Example Market');
+    const out = detectRecurring(dataOf([...bill, ...groceries, ...weeklyHabit]), TODAY);
+    expect(out.map((s) => s.merchantKey)).toEqual(['EXAMPLE POWER CO']);
+    expect(out[0]).toMatchObject({ amountType: 'variable', cadence: 'monthly', typicalAmount: 90 });
+  });
+
+  it('finds a subscription inside a merchant that also has one-off purchases', () => {
+    const data = dataOf([
+      ...every(30, '2026-12-10', 5, 9.99, 'Example Marketplace'),
+      row('2026-10-03', 54.2, 'Example Marketplace', { category: 'shopping' }),
+      row('2026-11-21', 130, 'Example Marketplace', { category: 'shopping' }),
+      row('2026-12-12', 18.75, 'Example Marketplace', { category: 'shopping' }),
+    ]);
+    const out = detectRecurring(data, TODAY);
+    expect(out).toHaveLength(1);
+    expect(out[0]).toMatchObject({ cadence: 'monthly', typicalAmount: 9.99, chargeCount: 5, id: seriesId('EXAMPLE MARKETPLACE', 'CAD', 'monthly', 0) });
+  });
+
+  it('keeps currencies apart and marks a series lapsed once the charge is overdue', () => {
+    const data = dataOf([
+      ...every(30, '2026-12-05', 4, 10, 'Example Cloud'),
+      ...every(30, '2026-12-06', 4, 8, 'Example Cloud', { accountId: 'card_usd' }),
+      ...every(30, '2026-09-01', 5, 20, 'Example Gym', { category: 'personal' }),
+    ]);
+    const out = detectRecurring(data, TODAY);
+    expect(out.filter((s) => s.merchantKey === 'EXAMPLE CLOUD').map((s) => s.currency).sort()).toEqual(['CAD', 'USD']);
+    expect(new Set(out.map((s) => s.id)).size).toBe(3);
+    expect(out.find((s) => s.merchantKey === 'EXAMPLE GYM')?.status).toBe('lapsed');
+  });
+
+  it('ignores duplicates, refunds, payments and future rows', () => {
+    const base = every(30, '2026-12-05', 4, 10, 'Example Cloud');
+    const data = dataOf([
+      ...base,
+      row('2026-12-05', 10, 'Example Cloud', { isDuplicate: true }),
+      row('2026-12-07', -10, 'Example Cloud'),
+      row('2026-12-09', 10, 'Example Cloud', { kind: 'payment' }),
+      row('2027-01-05', 10, 'Example Cloud'),
+    ]);
+    expect(detectRecurring(data, TODAY)[0]).toMatchObject({ chargeCount: 4, lastCharge: { date: '2026-12-05' } });
+  });
+});
+
+describe('buildInsights flags', () => {
+  it('price increase: old, new, since, yearly impact; id survives later calls', () => {
+    const rows = every(30, '2026-12-05', 6, (i) => (i >= 4 ? 17.99 : 14.99), 'Example Stream');
+    const out = buildInsights(dataOf(rows), NOW, TZ);
+    const [flag] = flagsOf(out, 'price_increase');
+    const id = seriesId('EXAMPLE STREAM', 'CAD', 'monthly', 0);
+    expect(flag).toMatchObject({
+      id: `price_increase:${id}:${rows[4]?.date}`,
+      seriesId: id,
+      merchant: 'Example Stream',
+      currency: 'CAD',
+      facts: { kind: 'price_increase', oldAmount: 14.99, newAmount: 17.99, since: rows[4]?.date, increase: 3, increasePercent: 20.01, yearlyImpact: 36, cadence: 'monthly' },
+    });
+    expect(out.recurring[0]).toMatchObject({ typicalAmount: 17.99, yearlyCost: 215.88 });
+
+    // Three days later, with an unrelated purchase at the same merchant: same ids.
+    const later = buildInsights(
+      dataOf([...rows, row('2026-12-22', 3.5, 'Example Stream', { category: 'shopping' })]),
+      new Date('2026-12-24T17:00:00Z'),
+      TZ,
+    );
+    expect(flagsOf(later, 'price_increase')[0]?.id).toBe(flag?.id);
+    expect(later.recurring[0]?.id).toBe(id);
+  });
+
+  it('a price increase right at the newest charge is caught in a mixed merchant too', () => {
+    const rows = [
+      ...every(30, '2026-11-10', 5, 9.99, 'Example Marketplace'),
+      row('2026-12-10', 11.99, 'Example Marketplace'),
+      row('2026-11-21', 130, 'Example Marketplace', { category: 'shopping' }),
+      row('2026-10-02', 47, 'Example Marketplace', { category: 'shopping' }),
+    ];
+    const out = buildInsights(dataOf(rows), NOW, TZ);
+    expect(flagsOf(out, 'price_increase')[0]?.facts).toMatchObject({ oldAmount: 9.99, newAmount: 11.99, since: '2026-12-10' });
+  });
+
+  it('an old price change and a price drop are not flagged', () => {
+    const old = every(30, '2026-12-05', 12, (i) => (i >= 2 ? 12 : 10), 'Example Stream');
+    expect(flagsOf(buildInsights(dataOf(old), NOW, TZ), 'price_increase')).toEqual([]);
+    const drop = every(30, '2026-12-05', 6, (i) => (i >= 4 ? 8 : 10), 'Example Stream');
+    expect(flagsOf(buildInsights(dataOf(drop), NOW, TZ), 'price_increase')).toEqual([]);
+  });
+
+  it('bill above its usual amount', () => {
+    const rows = every(30, '2026-12-02', 7, (i) => [80, 95, 70, 110, 88, 92, 150][i] as number, 'Example Power Co', { category: 'bills' });
+    const out = buildInsights(dataOf(rows), NOW, TZ);
+    const [flag] = flagsOf(out, 'bill_above_usual');
+    expect(flag?.id).toBe(`bill_above_usual:${seriesId('EXAMPLE POWER CO', 'CAD', 'monthly', 0)}:2026-12-02`);
+    expect(flag?.facts).toEqual({ kind: 'bill_above_usual', amount: 150, usualAmount: 90, date: '2026-12-02', percentAbove: 66.67, cadence: 'monthly' });
+    expect(out.savings.oneOff).toBe(60);
+  });
+
+  it('possible duplicate: same merchant, card and amount within three days', () => {
+    const out = buildInsights(
+      dataOf([
+        row('2026-12-15', 42.1, 'Example Hardware', { category: 'home' }),
+        row('2026-12-16', 42.1, 'Example Hardware', { category: 'home' }),
+        // different card, different amount, too far apart: not duplicates
+        row('2026-12-16', 42.1, 'Example Hardware', { accountId: 'card_cad_2' }),
+        row('2026-12-16', 42.11, 'Example Hardware'),
+        row('2026-12-01', 42.1, 'Example Hardware'),
+      ]),
+      NOW,
+      TZ,
+    );
+    const flags = flagsOf(out, 'duplicate_charge');
+    expect(flags).toHaveLength(1);
+    expect(flags[0]).toMatchObject({
+      seriesId: null,
+      merchantKey: 'EXAMPLE HARDWARE',
+      facts: { kind: 'duplicate_charge', amount: 42.1, dates: ['2026-12-15', '2026-12-16'], cardLabel: 'Example Bank ••1234' },
+    });
+    expect(flags[0]?.id).toMatch(/^duplicate_charge:[a-f0-9]{12}:2026-12-15:4210$/);
+    expect(out.savings.oneOff).toBe(42.1);
+  });
+
+  it('no duplicate flag for a habit, a refunded charge, or a pending row and its posted twin', () => {
+    const habit = [
+      ...['2026-11-20', '2026-11-27', '2026-12-04', '2026-12-11'].map((d) => row(d, 3.4, 'Example Transit', { category: 'transport' })),
+      row('2026-12-18', 3.4, 'Example Transit', { category: 'transport' }),
+      row('2026-12-18', 3.4, 'Example Transit', { category: 'transport' }),
+    ];
+    const refunded = [
+      row('2026-12-10', 25, 'Example Books'),
+      row('2026-12-10', 25, 'Example Books'),
+      row('2026-12-12', -25, 'Example Books'),
+    ];
+    const pending = [row('2026-12-19', 60, 'Example Fuel', { pending: true }), row('2026-12-19', 60, 'Example Fuel')];
+    const out = buildInsights(dataOf([...habit, ...refunded, ...pending]), NOW, TZ);
+    expect(flagsOf(out, 'duplicate_charge')).toEqual([]);
+  });
+
+  it('renewal due: yearly and quarterly only; upcoming lists every cadence in the next 14 days', () => {
+    const out = buildInsights(
+      dataOf([
+        ...every(365, '2025-12-29', 2, 120, 'Example Domain Host'),
+        ...every(30, '2026-12-01', 5, 14.99, 'Example Stream'),
+        ...every(7, '2026-12-18', 6, 12, 'Example Meal Box'),
+        ...every(30, '2026-12-15', 5, 30, 'Example Gym'),
+      ]),
+      NOW,
+      TZ,
+    );
+    const renewals = flagsOf(out, 'renewal_due');
+    expect(renewals).toHaveLength(1);
+    const host = seriesId('EXAMPLE DOMAIN HOST', 'CAD', 'yearly', 0);
+    expect(renewals[0]).toMatchObject({
+      id: `renewal_due:${host}:2026-12-29`,
+      facts: { kind: 'renewal_due', expectedDate: '2026-12-29', daysUntil: 8, amount: 120, cadence: 'yearly' },
+    });
+    expect(out.upcoming.map((u) => u.expectedDate)).toEqual(['2026-12-25', '2026-12-29', '2027-01-01', '2027-01-01']);
+    expect(out.upcoming.map((u) => `${u.merchant}|${u.expectedDate}|${u.daysUntil}|${u.amount}`).sort()).toEqual([
+      'Example Domain Host|2026-12-29|8|120',
+      'Example Meal Box|2026-12-25|4|12',
+      'Example Meal Box|2027-01-01|11|12',
+      'Example Stream|2027-01-01|11|14.99',
+    ]);
+    expect(flagsOf(out, 'new_recurring')).toEqual([]);
+    expect(out.savings).toMatchObject({ yearly: 120, flaggedSeries: 1 });
+  });
+
+  it('new recurring charge: started recently and history reaches back before it', () => {
+    const rows = every(30, '2026-12-08', 3, 22, 'Example News');
+    const out = buildInsights(dataOf(rows, '2025-01-01'), NOW, TZ);
+    const id = seriesId('EXAMPLE NEWS', 'CAD', 'monthly', 0);
+    expect(flagsOf(out, 'new_recurring')[0]).toMatchObject({
+      id: `new_recurring:${id}:${rows[0]?.date}`,
+      facts: { kind: 'new_recurring', amount: 22, cadence: 'monthly', yearlyCost: 264 },
+    });
+    // History that starts with the series cannot tell new from old.
+    const fresh = buildInsights(dataOf(rows, rows[0]?.date ?? null), NOW, TZ);
+    expect(flagsOf(fresh, 'new_recurring')).toEqual([]);
+    // A long-running series is not new.
+    const old = buildInsights(dataOf(every(30, '2026-12-08', 9, 22, 'Example News')), NOW, TZ);
+    expect(flagsOf(old, 'new_recurring')).toEqual([]);
+  });
+
+  it('category unusually high against the trailing three windows', () => {
+    const rows: SpendRow[] = [];
+    // dining: 100 per 30-day window before, 220 in the last 30 days
+    for (const d of ['2026-09-05', '2026-10-05', '2026-11-04']) rows.push(row(d, 100, 'Example Bistro', { category: 'dining' }));
+    rows.push(row('2026-12-03', 120, 'Example Bistro', { category: 'dining' }), row('2026-12-14', 100, 'Other Bistro', { category: 'dining' }));
+    // groceries steady at 400
+    for (const d of ['2026-09-10', '2026-10-10', '2026-11-09', '2026-12-09']) rows.push(row(d, 400, 'Example Grocer', { category: 'groceries' }));
+    const out = buildInsights(dataOf(rows, '2026-01-01'), NOW, TZ);
+    const flags = flagsOf(out, 'category_high');
+    expect(flags).toHaveLength(1);
+    expect(flags[0]).toMatchObject({
+      id: 'category_high:dining:2026-12',
+      category: 'dining',
+      seriesId: null,
+      facts: { kind: 'category_high', category: 'dining', amount: 220, averageAmount: 100, percentAbove: 120, windowDays: 30, from: '2026-11-22', to: '2026-12-21' },
+    });
+    // Too little history: no comparison.
+    expect(flagsOf(buildInsights(dataOf(rows, '2026-10-01'), NOW, TZ), 'category_high')).toEqual([]);
+  });
+
+  it('foreign transaction fees are grouped by the month they were charged', () => {
+    const out = buildInsights(
+      dataOf([
+        row('2026-12-03', 1.25, 'Foreign Transaction Fee', { category: 'fees' }),
+        row('2026-12-11', 2.5, 'FOREIGN TRANSACTION FEE', { category: 'fees' }),
+        row('2026-12-11', 4, 'Annual Fee', { category: 'fees' }),
+        row('2026-12-12', 30, 'Foreign Foods Market', { category: 'groceries' }),
+      ]),
+      NOW,
+      TZ,
+    );
+    const flags = flagsOf(out, 'fx_fee');
+    expect(flags).toHaveLength(1);
+    expect(flags[0]).toMatchObject({ id: 'fx_fee:CAD:2026-12', facts: { kind: 'fx_fee', month: '2026-12', total: 3.75, count: 2 } });
+  });
+});
+
+describe('plan to cancel', () => {
+  const rows = every(30, '2026-12-05', 6, 14.99, 'Example Stream');
+  const id = seriesId('EXAMPLE STREAM', 'CAD', 'monthly', 0);
+  const plan = (plannedAt: string): CancelPlan => ({ seriesId: id, merchantKey: 'EXAMPLE STREAM', currency: 'CAD', cadence: 'monthly', amount: 14.99, plannedAt });
+
+  it('marks the series and counts its yearly cost as planned savings', () => {
+    const out = buildInsights(dataOf(rows), NOW, TZ, { plans: [plan('2026-12-10T15:00:00.000Z')] });
+    expect(out.recurring[0]?.plannedCancel).toEqual({ plannedAt: '2026-12-10T15:00:00.000Z' });
+    expect(flagsOf(out, 'charged_after_cancel_plan')).toEqual([]);
+    expect(out.savings.plannedCancelYearly).toBe(179.88);
+
+    const dueSoon = buildInsights(dataOf(every(30, '2026-12-01', 6, 14.99, 'Example Stream')), NOW, TZ, { plans: [plan('2026-12-10T15:00:00.000Z')] });
+    expect(dueSoon.upcoming).toEqual([
+      { seriesId: id, merchant: 'Example Stream', category: 'subscriptions', cadence: 'monthly', expectedDate: '2027-01-01', daysUntil: 11, amount: 14.99, currency: 'CAD', plannedCancel: true },
+    ]);
+  });
+
+  it('a later charge on the series raises charged_after_cancel_plan', () => {
+    const out = buildInsights(dataOf(rows), NOW, TZ, { plans: [plan('2026-11-20T15:00:00Z')] });
+    const [flag] = flagsOf(out, 'charged_after_cancel_plan');
+    expect(flag).toMatchObject({
+      id: `charged_after_cancel_plan:${id}:2026-12-05`,
+      seriesId: id,
+      merchant: 'Example Stream',
+      facts: { kind: 'charged_after_cancel_plan', plannedAt: '2026-11-20', lastChargeDate: '2026-12-05', lastChargeAmount: 14.99, chargesSincePlan: 1, totalSincePlan: 14.99, yearlyCost: 179.88 },
+    });
+    expect(out.savings.yearly).toBe(179.88);
+    // A charge on the day of the plan itself does not count.
+    const sameDay = buildInsights(dataOf(rows), NOW, TZ, { plans: [plan('2026-12-05T15:00:00Z')] });
+    expect(flagsOf(sameDay, 'charged_after_cancel_plan')).toEqual([]);
+  });
+
+  it('still matches by merchant and amount when the series is no longer detected', () => {
+    const stale: CancelPlan = { ...plan('2026-11-20T15:00:00Z'), seriesId: 'rec_0000000000000000' };
+    const out = buildInsights(dataOf([row('2026-12-05', 15.49, 'Example Stream'), row('2026-12-06', 80, 'Example Stream')]), NOW, TZ, { plans: [stale] });
+    expect(flagsOf(out, 'charged_after_cancel_plan')[0]?.facts).toMatchObject({ lastChargeDate: '2026-12-05', lastChargeAmount: 15.49, chargesSincePlan: 1, yearlyCost: null });
+  });
+
+  it('a cancelled series stays listed as lapsed while the plan exists', () => {
+    const ended = every(30, '2026-09-05', 6, 14.99, 'Example Stream');
+    const without = buildInsights(dataOf(ended), NOW, TZ);
+    expect(without.recurring).toEqual([]);
+    const withPlan = buildInsights(dataOf(ended), NOW, TZ, { plans: [plan('2026-09-10T15:00:00Z')] });
+    expect(withPlan.recurring[0]).toMatchObject({ id, status: 'lapsed' });
+    expect(withPlan.upcoming).toEqual([]);
+    expect(withPlan.savings.plannedCancelYearly).toBe(0);
+  });
+});
+
+describe('dismissed and muted', () => {
+  const rows = [
+    ...every(30, '2026-12-05', 6, (i) => (i >= 4 ? 17.99 : 14.99), 'Example Stream'),
+    row('2026-12-15', 42.1, 'Example Hardware', { category: 'home' }),
+    row('2026-12-16', 42.1, 'Example Hardware', { category: 'home' }),
+  ];
+
+  it('leaves them out of flags and savings; include=all returns them marked', () => {
+    const all = buildInsights(dataOf(rows), NOW, TZ);
+    expect(all.flags.map((f) => f.kind).sort()).toEqual(['duplicate_charge', 'price_increase']);
+    expect(all.savings).toMatchObject({ yearly: 36, oneOff: 42.1, flaggedSeries: 1 });
+    const priceId = flagsOf(all, 'price_increase')[0]?.id as string;
+
+    const filtered = buildInsights(dataOf(rows), NOW, TZ, { dismissed: new Set([priceId]), muted: new Set(['duplicate_charge']) });
+    expect(filtered.flags).toEqual([]);
+    expect(filtered.savings).toMatchObject({ yearly: 0, oneOff: 0, flaggedSeries: 0 });
+    expect(filtered.muted).toEqual(['duplicate_charge']);
+    expect(filtered.recurring).toHaveLength(1);
+
+    const everything = buildInsights(dataOf(rows), NOW, TZ, { dismissed: new Set([priceId]), muted: new Set(['duplicate_charge']), includeAll: true });
+    expect(everything.flags.map((f) => [f.kind, f.dismissed]).sort()).toEqual([['duplicate_charge', false], ['price_increase', true]]);
+    expect(everything.savings.yearly).toBe(0);
+  });
+
+  it('flags are newest first and other currencies are summarised apart', () => {
+    const out = buildInsights(
+      dataOf([...rows, ...every(30, '2026-12-08', 6, (i) => (i >= 5 ? 12 : 10), 'Example Cloud', { accountId: 'card_usd' })]),
+      NOW,
+      TZ,
+    );
+    expect(out.flags.map((f) => f.date)).toEqual([...out.flags.map((f) => f.date)].sort().reverse());
+    expect(out.currency).toBe('CAD');
+    expect(out.savings.otherCurrencies).toEqual([{ currency: 'USD', yearly: 24, oneOff: 0, plannedCancelYearly: 0 }]);
+  });
+});

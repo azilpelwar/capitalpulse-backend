@@ -15,6 +15,10 @@ import {
   type DisplayCurrency,
 } from '../contract.js';
 import type { ToolDb } from '../tools/registry.js';
+import {
+  holdingSectorSql,
+  unclassifiedSector,
+} from '../tools/shared/classification.js';
 import { resolveDisplayCurrency } from '../tools/shared/currency.js';
 import {
   BENCHMARK_INDEX_BY_CURRENCY,
@@ -900,7 +904,7 @@ async function buildAllocationChart(
         case 'currency':
           return 'h.currency';
         case 'sector':
-          return 'effective_sector(h.security_id)';
+          return holdingSectorSql('h');
         case 'account_type':
           return `COALESCE(pa.account_type, 'Manual')`;
         default: {
@@ -974,7 +978,7 @@ async function buildAllocationChart(
   }
   if (
     groupBy === 'sector' &&
-    DISPLAY_CURRENCIES.some((c) => series[c]!.some((p) => p.x === 'Unclassified'))
+    DISPLAY_CURRENCIES.some((c) => series[c]!.some((p) => p.x === unclassifiedSector()))
   ) {
     footnotes.push(FOOTNOTE_SECTOR_UNCLASSIFIED);
   }

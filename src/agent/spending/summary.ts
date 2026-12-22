@@ -187,7 +187,7 @@ function fromCents(cents: number): number {
   return Math.round(cents) / 100;
 }
 
-function primaryCurrency(accounts: readonly SummaryAccount[]): string {
+export function primaryCurrency(accounts: readonly SummaryAccount[]): string {
   const counts = new Map<string, number>();
   for (const a of accounts) {
     const c = (a.currency || 'CAD').toUpperCase();

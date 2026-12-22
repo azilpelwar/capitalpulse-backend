@@ -129,6 +129,61 @@ describe('analytics history', () => {
     });
 });
 
+describe('analytics history ends on the current investments total', () => {
+    const today = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'America/Toronto',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+    }).format(new Date());
+
+    beforeEach(() => {
+        jest.clearAllMocks();
+    });
+
+    test('appends today with the summary total, in the requested currency', async () => {
+        analyticsModel.getNetWorthHistory.mockResolvedValue([
+            { date: '2026-01-02', value: '50.00', estimated: true, rebuilt: false, missing_fx: 0 }
+        ]);
+        analyticsModel.getOverallSummary.mockResolvedValue({ total_value: '1234.567', holdings_count: '3' });
+
+        const response = await handler(authed({ action: 'history', range: '1Y', currency: 'INR' }));
+        const body = JSON.parse(response.body);
+
+        expect(analyticsModel.getOverallSummary).toHaveBeenCalledWith('user_123', 'INR', today);
+        expect(body.current).toEqual({ date: today, value: 1234.57 });
+        expect(body.points[body.points.length - 1]).toEqual({
+            date: today,
+            value: 1234.57,
+            estimated: false,
+            source: 'actual'
+        });
+        expect(body.points).toHaveLength(2);
+    });
+
+    test('replaces a point already dated today', async () => {
+        analyticsModel.getNetWorthHistory.mockResolvedValue([
+            { date: '2026-01-02', value: '50.00', estimated: true, rebuilt: false, missing_fx: 0 },
+            { date: today, value: '90.00', estimated: true, rebuilt: false, missing_fx: 0 }
+        ]);
+        analyticsModel.getOverallSummary.mockResolvedValue({ total_value: '95', holdings_count: 1 });
+
+        const body = JSON.parse((await handler(authed({ action: 'history' }))).body);
+
+        expect(body.points.map((p) => [p.date, p.value])).toEqual([['2026-01-02', 50], [today, 95]]);
+    });
+
+    test('adds nothing when there are no holdings', async () => {
+        analyticsModel.getNetWorthHistory.mockResolvedValue([]);
+        analyticsModel.getOverallSummary.mockResolvedValue({ total_value: null, holdings_count: '0' });
+
+        const body = JSON.parse((await handler(authed({ action: 'history' }))).body);
+
+        expect(body.points).toEqual([]);
+        expect(body.current).toBeNull();
+    });
+});
+
 describe('analytics summary and performance display currency', () => {
     const freshness = {
         pricesAsOf: '2026-11-27',

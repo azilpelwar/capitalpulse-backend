@@ -16,11 +16,11 @@ Path: `/capitalpulse/<stage>/<NAME>` (the live stage is `dev`).
 | Name | Used by | Required |
 | --- | --- | --- |
 | `DB_PASSWORD` | every function that talks to Postgres | yes |
-| `PLAID_SECRET` | `plaidIntegration`, `spendingSync` | for Plaid |
+| `PLAID_SECRET` | `plaidIntegration`, `spendingSync`; `account` and `userSync` (remove a deleted user's Plaid items at Plaid) | for Plaid |
 | `KITE_API_SECRET` | `brokerIntegration` | for Kite |
-| `TOKEN_ENCRYPTION_KEY` | `brokerIntegration` (Kite), `plaidIntegration` and `spendingSync` (Plaid tokens at rest). 64 hex characters | yes |
+| `TOKEN_ENCRYPTION_KEY` | `brokerIntegration` (Kite), `plaidIntegration` and `spendingSync` (Plaid tokens at rest); `account` and `userSync` (to remove a deleted user's Plaid items and Google grants). 64 hex characters | yes |
 | `CLERK_WEBHOOK_SECRET` | `userSync` (rejects every webhook if missing) | yes |
-| `CLERK_SECRET_KEY` | `userSync` (email lookup fallback) | no |
+| `CLERK_SECRET_KEY` | `account` (deletes the Clerk user in `POST /account/delete`; without it that endpoint answers 503 and deletes nothing), `userSync` (email lookup fallback) | for account deletion |
 | `AGENT_DB_RO_PASSWORD` | `chat`, `chart` when `AGENT_DB_RO_USER` is set | with the read-only role |
 
 | `GMAIL_CLIENT_ID` / `GMAIL_CLIENT_SECRET` | `gmail`, `gmailSync` (Gmail bank alerts, docs/GMAIL.md) | for Gmail |
@@ -111,3 +111,22 @@ token is decrypted in memory only when a Plaid call needs it.
   Changing it needs a re-encryption step first; there is no key rotation script yet.
 - Kite tokens still use the older AES-256-CBC format in `broker-integration`.
   They expire daily, so they were left unchanged here.
+
+## Account deletion and export (UI redesign)
+
+`POST /account/delete` and `GET /account/export` (contract and failure order:
+docs/UI_REDESIGN_API.md) add no new parameter name, but change what is needed:
+
+- `CLERK_SECRET_KEY` must exist. It is used to delete the Clerk user as the
+  last step of a deletion. Without it the endpoint answers 503 and deletes
+  nothing. Check it is there (the value is not shown):
+
+  ```bash
+  aws ssm get-parameter --region us-east-1 --name /capitalpulse/dev/CLERK_SECRET_KEY --query Parameter.Name
+  ```
+
+- Apply migration `021_insights_account.sql` before deploying
+  (src/database/migrations/README.md).
+- When a deletion could not remove a Plaid item at Plaid, the `account` (or
+  `userSync`) function logs `Plaid item not removed` with the Plaid item id.
+  Remove that item in the Plaid dashboard. Tokens are never logged.

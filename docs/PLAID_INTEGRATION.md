@@ -143,9 +143,16 @@ Every investments holdings sync (link, Sync, Sync all) also calls `/investments/
 | --- | --- |
 | `actual` | nightly `portfolio_snapshots` row |
 | `rebuilt` | every position on that day is covered by imported transactions |
-| `estimated` | some position has no transactions that far back (before `investment_tx_since`, or Kite/manual holdings): today's shares at that day's close |
+| `estimated` | some position has no transactions that far back (before `investment_tx_since`, or Kite/manual holdings): today's shares at that day's close; or a holding with no price series; or a connection linked after that night's snapshot |
 
 The nightly market-data job links transaction symbols to `securities` and prices sold positions (`jobs/market-data/README.md`).
+
+Rules that keep the line complete and free of artificial steps (`NET_WORTH_POSITIONS_SQL` in `src/database/models/analytics.js`, tests in `test/db/net-worth-unpriced.test.js`):
+
+- Every holding with shares counts. A holding with no usable price series (no security, an inactive one, a currency mismatch, or no stored closes: for example funds imported from a statement) is carried flat at the value the holding itself stores (`current_value`, else `shares x current_price`). Such days are `estimated`. Cash is never part of this series.
+- Before the first close of a price series, the first close is carried back, so a series that starts mid-range does not step the line.
+- A nightly snapshot only knows the connections linked that night. Positions of a connection (Plaid account, else broker source) with no row in that night's `holding_snapshots` are added on top and the day becomes `estimated`. A new position inside a connection the snapshot already knew is treated as a real purchase and is not added. A snapshot total with no per-holding rows is used as is.
+- The response ends with today's point: the same investments total as `GET /analytics?action=summary` (`current` in the response, `source: actual`), so the chart ends on the number shown above it.
 
 ### Pricing new holdings right away
 

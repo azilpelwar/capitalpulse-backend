@@ -306,7 +306,7 @@ const HISTORY_RANGES = {
 
 const HISTORY_CURRENCIES = ['USD', 'CAD', 'INR', 'EUR', 'GBP'];
 
-const HISTORY_METHOD = "actual: nightly snapshot. rebuilt: positions rebuilt from Plaid investment transactions, valued at that day's close. estimated: today's holdings at that day's close (no transactions that far back). Converted with each day's FX rate.";
+const HISTORY_METHOD = "actual: nightly snapshot; the last point is the current investments total. rebuilt: positions rebuilt from Plaid investment transactions, valued at that day's close. estimated: today's holdings at that day's close (no transactions that far back); holdings with no price history are carried at their current value, and connections linked after a snapshot are added to it. Cash is not included. Converted with each day's FX rate.";
 
 function isTrue(value) {
   return value === true || value === 't' || value === 'true';
@@ -352,6 +352,16 @@ async function getHistoryData(userId, query) {
       });
     });
 
+    // Last point = the investments total the summary shows right now (same
+    // query), so the chart always ends on the number above it.
+    const current = await currentInvestmentsPoint(userId, parsed.currency, today);
+    if (current) {
+      while (points.length > 0 && points[points.length - 1].date >= current.date) {
+        points.pop();
+      }
+      points.push({ date: current.date, value: current.value, estimated: false, source: 'actual' });
+    }
+
     const firstActual = points.find((point) => point.source === 'actual');
     const firstRebuilt = points.find((point) => point.source === 'rebuilt');
 
@@ -361,6 +371,7 @@ async function getHistoryData(userId, query) {
       points,
       firstActualDate: firstActual ? firstActual.date : null,
       firstRebuiltDate: firstRebuilt ? firstRebuilt.date : null,
+      current,
       method: HISTORY_METHOD
     });
   } catch (error) {
@@ -371,6 +382,23 @@ async function getHistoryData(userId, query) {
       timestamp: new Date().toISOString()
     });
   }
+}
+
+/**
+ * Today's investments total, from the same query as the summary
+ * (analyticsModel.getOverallSummary). Null when there are no holdings or the
+ * total cannot be computed.
+ */
+async function currentInvestmentsPoint(userId, currency, today) {
+  const summary = await analyticsModel.getOverallSummary(userId, currency, today);
+  if (!summary || !(parseInt(summary.holdings_count, 10) > 0)) {
+    return null;
+  }
+  const value = parseFloat(summary.total_value);
+  if (!Number.isFinite(value)) {
+    return null;
+  }
+  return { date: today, value: Math.round(value * 100) / 100 };
 }
 
 function parseHistoryParams(query) {
