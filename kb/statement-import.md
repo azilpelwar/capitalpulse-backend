@@ -20,12 +20,12 @@ For a CSV that CapitalPulse doesn't recognise, you confirm which column is the d
 
 ## How each kind of account is counted
 
-- **Chequing, savings and prepaid:** money out is spending and money in is income, except moves between your own accounts, which are transfers.
-- **Credit card:** purchases are spending. Payments to the card are transfers, not spending.
-- **Line of credit, including a home equity line:** interest, fees and anything paid straight from it are spending. Money you move to your own accounts is not income, and repayments are not spending.
-- **Mortgage, loan, and buy now pay later:** the statement adds nothing. The payment already counts once, when it leaves your chequing account.
-- **Investment accounts, such as a TFSA or RRSP:** never spending or income. The statement is recognised and left out. It does not add holdings; use a broker connection or add holdings for those.
-- **Not a statement, such as a payslip, tax slip or bill:** CapitalPulse says so and imports nothing.
+- Chequing, savings and prepaid: money out is spending and money in is income, except moves between your own accounts, which are transfers.
+- Credit card: purchases are spending. Payments to the card are transfers, not spending.
+- Line of credit, including a home equity line: interest, fees and anything paid straight from it are spending. Money you move to your own accounts is not income, and repayments are not spending.
+- Mortgage, loan, and buy now pay later: the statement adds nothing. The payment already counts once, when it leaves your chequing account.
+- Investment accounts, such as a TFSA or RRSP: never spending or income. The statement is recognised and left out. It does not add holdings; use a broker connection or add holdings for those.
+- Not a statement, such as a payslip, tax slip or bill: CapitalPulse says so and imports nothing.
 
 You can change the kind on the review screen, or later under **Imported statements**, and the account is counted again under the new kind.
 
