@@ -128,7 +128,11 @@ const shouldRun = process.env.CI === 'true' || process.env.RUN_DB_SMOKE === '1';
         const ctx = { userId, conversationId: '00000000-0000-4000-8000-0000000000c1', displayCurrency: 'USD', db: db.getPool() };
         const summary = await getPortfolioSummaryTool.handler({ currency: 'USD' }, ctx);
         const chatKeys = summary.allocationBySector.map((a) => a.key).sort();
-        const apiKeys = [...new Set((await apiRows()).map((r) => r.sector ?? 'Unclassified'))].sort();
+        // The test database has no fx_rates, so the summary can only value the
+        // USD holdings; compare those.
+        const apiKeys = [...new Set((await apiRows())
+            .filter((r) => r.currency === 'USD')
+            .map((r) => r.sector ?? 'Unclassified'))].sort();
         expect(apiKeys).toEqual(chatKeys);
         expect(apiKeys).toEqual(['ETF / Fund', 'Financials', 'Unclassified', 'Utilities']);
     });
