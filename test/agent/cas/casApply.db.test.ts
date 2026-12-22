@@ -6,7 +6,8 @@ import { applyParsedCas, rebuildCasHoldings } from '../../../src/agent/cas/apply
 import { applyNavs } from '../../../src/agent/cas/nav';
 import { loadIdentity, saveIdentity, setCamsPassword } from '../../../src/agent/cas/identity';
 import type { ParsedAccount, ParsedCas, ParsedFolioScheme } from '../../../src/agent/cas/types';
-import { casStatus, processUploadJob } from '../../../src/agent/handlers/cas';
+import type { APIGatewayProxyEvent } from 'aws-lambda';
+import { casStatus, handleCas, processUploadJob } from '../../../src/agent/handlers/cas';
 import { syncCasGmail } from '../../../src/agent/cas/gmail';
 import { loadConnection } from '../../../src/agent/spending/gmail/sync';
 import type { GmailApi } from '../../../src/agent/spending/gmail/api';
@@ -195,6 +196,41 @@ async function clean(c: Awaited<ReturnType<typeof openSpendingDb>>) {
     expect(row.rows[0]).toEqual({ status: 'imported', pdf: null, password_used: 'cams' });
     // Running it again does nothing.
     expect(await processUploadJob(db, parser, ins.rows[0]!.id)).toBe('skipped');
+  });
+
+  it('a statement that could not be opened can be cleared from the list, and only by its owner', async () => {
+    const c = await openSpendingDb();
+    await clean(c);
+    const db = asDb(c);
+    const env = { CAS_IMPORT_ENABLED: 'true' } as NodeJS.ProcessEnv;
+    const ins = await c.query<{ id: string; status: string }>(
+      `INSERT INTO cas_imports (user_id, source, status, error_code, gmail_message_id) VALUES
+         ($1, 'gmail', 'wrong_password', 'WRONG_PASSWORD', 'm1'), ($1, 'gmail', 'imported', NULL, 'm2')
+       RETURNING id::text, status`,
+      [USER],
+    );
+    const failed = ins.rows.find((r) => r.status === 'wrong_password')!.id;
+    const imported = ins.rows.find((r) => r.status === 'imported')!.id;
+    const call = (method: string, resource: string, id: string | null, userId: string) =>
+      handleCas(
+        { httpMethod: method, resource, body: null, isBase64Encoded: false, pathParameters: id ? { id } : null, requestContext: { requestId: 'r', authorizer: { userId } } } as unknown as APIGatewayProxyEvent,
+        { env, db },
+      );
+    const listed = async () => (JSON.parse((await call('GET', '/cas/status', null, USER)).body) as { imports: Array<{ id: string }>; attention: string[] });
+
+    expect((await listed()).attention).toContain('wrong_password');
+    expect((await call('POST', '/cas/imports/{id}/dismiss', failed, SPEND_USER.B)).statusCode).toBe(404);
+    expect((await call('POST', '/cas/imports/{id}/dismiss', 'nope', USER)).statusCode).toBe(400);
+    // A statement that imported is a record, not an error: it stays.
+    expect((await call('POST', '/cas/imports/{id}/dismiss', imported, USER)).statusCode).toBe(404);
+    expect((await call('POST', '/cas/imports/{id}/dismiss', failed, USER)).statusCode).toBe(200);
+
+    const after = await listed();
+    expect(after.imports.map((i) => i.id)).toEqual([imported]);
+    expect(after.attention).not.toContain('wrong_password');
+    // The row is kept, so the same email is not fetched and shown again.
+    const kept = await c.query(`SELECT 1 FROM cas_imports WHERE id = $1::uuid AND dismissed_at IS NOT NULL`, [failed]);
+    expect(kept.rows).toHaveLength(1);
   });
 
   it('imports this user’s CDSL emails and silently skips another investor’s in the same inbox', async () => {

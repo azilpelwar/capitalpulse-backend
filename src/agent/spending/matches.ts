@@ -4,6 +4,7 @@
  * person, so nothing is hidden for good: each match can be undone, stays
  * undone, and a confirmed one teaches the next (reconcile.ts, learnedKey).
  */
+import { isOwedAccount } from './accountKinds.js';
 import { withTransaction, type SpendingDb, type SpendingPool } from './db.js';
 import { reconcileUser, suggestMatches } from './reconcile.js';
 import { statementSpendKind, type StatementAccountType } from './statementKind.js';
@@ -71,7 +72,7 @@ export async function listMatches(db: SpendingDb, userId: string): Promise<{ sug
   });
   const matched = rows.map((r): Match => {
     const other = otherId(r) ? sides.get(otherId(r)!) : undefined;
-    const type = r.is_duplicate ? (other ? 'duplicate' : 'dropped') : other?.account_type === 'credit_card' ? 'card_payment' : 'transfer';
+    const type = r.is_duplicate ? (other ? 'duplicate' : 'dropped') : other && isOwedAccount(String(other.account_type)) ? 'card_payment' : 'transfer';
     return { type, ...money(r), a: side(r), b: other ? side(other) : null };
   });
   return { suggested, matched };
@@ -81,14 +82,14 @@ export async function listMatches(db: SpendingDb, userId: string): Promise<{ sug
 function unpairedKind(r: Row): string {
   const credit = r.transaction_type === 'credit';
   const type = String(r.account_type);
-  if (r.source === 'statement' && ['credit_card', 'checking', 'savings'].includes(type)) {
+  if (r.source === 'statement') {
     return statementSpendKind(type as StatementAccountType, {
       description: String(r.description),
       amount: Number(r.amount),
       direction: credit ? 'credit' : 'debit',
     });
   }
-  return !credit ? 'other' : type === 'credit_card' ? 'payment' : 'income';
+  return !credit ? 'other' : isOwedAccount(type) ? 'payment' : 'income';
 }
 
 /**
@@ -128,7 +129,7 @@ export async function decideMatch(
       );
     if (decision === 'same') {
       await setPair(debit!, 'transfer', String(credit!.id));
-      await setPair(credit!, credit!.account_type === 'credit_card' ? 'payment' : 'transfer', String(debit!.id));
+      await setPair(credit!, isOwedAccount(String(credit!.account_type)) ? 'payment' : 'transfer', String(debit!.id));
     } else {
       for (const [r, other] of [[first, second], [second, first]] as const) {
         if (!r) continue;

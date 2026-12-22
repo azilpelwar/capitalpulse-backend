@@ -7,9 +7,11 @@
  * the rest once per payee (payees.ts).
  */
 import { normalizeMerchantKey } from './categories.js';
+import { TREATMENTS, treatmentOf, type Treatment } from './accountKinds.js';
 import type { SpendKind } from './plaidSync.js';
 
-export type StatementAccountType = 'credit_card' | 'checking' | 'savings';
+/** A kind from account_kinds ('checking', 'line_of_credit', ...). */
+export type StatementAccountType = string;
 
 export type KindInput = { description: string; amount: number; direction: 'debit' | 'credit' };
 
@@ -38,14 +40,31 @@ const TAX = /\b(TAX|GST|HST|IMPOT)\b/i;
  * A card credit such as "EXAMPLE TELECOM BILL PAYMENT" is a refund, not a
  * card payment, when the card was charged by that same name.
  */
+/** Money taken from a credit line into another account, not paid to anyone. */
+const DRAWN = /\b(TRANSFER|TFR|TRF|XFER|VIREMENT|ADVANCE|WITHDRAWAL|RETRAIT)\b/i;
+const CHARGED = /\b(INTEREST|INTERET|FEE|FRAIS|CHARGE)\b/i;
+
+/**
+ * `account` is a kind or a treatment (accountKinds.ts); pass the treatment
+ * when the kinds were loaded from the table.
+ */
 export function statementSpendKind(
-  accountType: StatementAccountType,
+  account: StatementAccountType | Treatment,
   row: KindInput,
   boughtFrom: ReadonlySet<string> = new Set(),
 ): SpendKind {
   if (row.amount === 0) return 'other';
   const text = row.description;
-  if (accountType === 'credit_card') {
+  const treatment: Treatment = TREATMENTS.includes(account as Treatment) ? (account as Treatment) : treatmentOf(account);
+  // A loan's own statement, an investment account, or something that is not a
+  // statement: nothing on it is spending or income.
+  if (treatment === 'loan' || treatment === 'investment' || treatment === 'none') return 'other';
+  if (treatment === 'credit_line') {
+    if (row.direction === 'credit') return MONEY_BACK.test(text) && !/PAYMENT|PAIEMENT/i.test(text) ? 'refund' : 'payment';
+    if (CHARGED.test(text)) return 'purchase';
+    return DRAWN.test(text) ? 'other' : 'purchase';
+  }
+  if (treatment === 'card') {
     if (row.direction === 'debit') return CARD_NOT_BOUGHT.test(text) ? 'other' : 'purchase';
     if (!CARD_PAYMENT.test(text)) return 'refund';
     const key = normalizeMerchantKey(text);

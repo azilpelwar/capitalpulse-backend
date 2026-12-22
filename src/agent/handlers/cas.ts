@@ -8,6 +8,7 @@
  *   POST   /cas/cams-password                -> {password} generated, shown once, for the CAMS form
  *   POST   /cas/cams-password {password}     -> {saved} the user's own CAMS / KFintech password
  *   PUT    /cas/accounts/{id} {coveredBy}    -> {account}  'cas' imports it, 'kite' leaves it to Kite
+ *   POST   /cas/imports/{id}/dismiss         -> {dismissed} clears a statement that could not be imported from the list
  *   POST   /cas/upload {fileName, dataBase64, password?} -> 202 {importId}
  *   POST   /cas/sync                         -> 202 {started}  read new CAS emails now
  *
@@ -113,7 +114,7 @@ export async function casStatus(db: SpendingPool, userId: string, now = Date.now
   const imports = await db.query(
     `SELECT id::text, source, issuer, cas_type, status, error_code, period_from, period_to, received_at, created_at,
             file_name, accounts_count, positions_count
-       FROM cas_imports WHERE user_id = $1 AND status <> 'not_mine'
+       FROM cas_imports WHERE user_id = $1 AND status <> 'not_mine' AND dismissed_at IS NULL
       ORDER BY created_at DESC LIMIT 20`,
     [userId],
   );
@@ -239,6 +240,9 @@ export async function syncAllCas(db: SpendingPool, parser: CasParser, gmail: Gma
   return total;
 }
 
+/** Statements that did not import: only these can be cleared from the list. */
+const DISMISSABLE = ['wrong_password', 'failed', 'not_cas'] as const;
+
 const hasOwn = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
 
 export async function handleCas(event: APIGatewayProxyEvent, deps: CasDeps = {}): Promise<APIGatewayProxyResult> {
@@ -352,7 +356,7 @@ export async function handleCas(event: APIGatewayProxyEvent, deps: CasDeps = {})
         // Same file again after a wrong password or a failure: try it again.
         await db.query(
           `UPDATE cas_imports SET status = 'queued', error_code = NULL, pdf = $3, upload_password_encrypted = $4,
-                  file_name = $5, updated_at = now()
+                  file_name = $5, dismissed_at = NULL, updated_at = now()
             WHERE id = $1::uuid AND user_id = $2`,
           [prior.id, userId, pdf, pw, fileName || null],
         );
@@ -386,6 +390,24 @@ export async function handleCas(event: APIGatewayProxyEvent, deps: CasDeps = {})
       if (!conn) return json(CORS, 400, errorBody(event, 'GMAIL_NOT_CONNECTED', 'Connect Gmail first, or upload a statement'));
       await startAsync({ casSyncUserId: userId });
       return json(CORS, 202, { started: true });
+    }
+
+    if (route === 'POST /cas/imports/{id}/dismiss') {
+      // Clears a statement that could not be imported from the list. The row
+      // stays, so the same email is not fetched and shown again.
+      const id = event.pathParameters?.id ?? '';
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+        return json(CORS, 400, errorBody(event, 'INVALID_INPUT', 'Invalid statement id'));
+      }
+      const r = await db.query(
+        `UPDATE cas_imports SET dismissed_at = now(), pdf = NULL, upload_password_encrypted = NULL, updated_at = now()
+          WHERE id = $1::uuid AND user_id = $2 AND status IN (${DISMISSABLE.map((s) => `'${s}'`).join(', ')})
+          RETURNING id`,
+        [id, userId],
+      );
+      return r.rows.length > 0
+        ? json(CORS, 200, { dismissed: true })
+        : json(CORS, 404, errorBody(event, 'NOT_FOUND', 'Statement not found'));
     }
 
     return json(CORS, 404, errorBody(event, 'NOT_FOUND', 'Not found'));

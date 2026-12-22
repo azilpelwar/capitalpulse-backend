@@ -24,7 +24,7 @@ Enter your PAN only on that screen, never in chat.
 ## What needs attention
 
 - Confirm accounts: tell it whether Kite covers a demat account.
-- Wrong password: the saved PAN or password doesn't open the PDF.
+- Wrong password: the saved PAN or password doesn't open the PDF. Fix the PAN or password and upload the file again, or choose **Dismiss** on that statement to clear it from the list.
 - No statements found: none in Gmail. Request or upload one.
 - Statements are old: the last one is out of date, so request a new one.
 

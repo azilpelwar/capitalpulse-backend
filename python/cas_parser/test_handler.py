@@ -167,5 +167,70 @@ class ParseTests(unittest.TestCase):
         self.assertFalse(out["ok"])
 
 
+
+def locked_pdf(password):
+    """A one-page PDF locked with `password`, built by hand (RC4, 40-bit) so the test needs no extra library."""
+    import hashlib
+
+    pad = bytes.fromhex("28BF4E5E4E758A4164004E56FFFA01082E2E00B6D0683E802F0CA9FE6453697A")
+
+    def rc4(key, data):
+        s = list(range(256))
+        j = 0
+        for i in range(256):
+            j = (j + s[i] + key[i % len(key)]) % 256
+            s[i], s[j] = s[j], s[i]
+        i = j = 0
+        out = bytearray()
+        for byte in data:
+            i = (i + 1) % 256
+            j = (j + s[i]) % 256
+            s[i], s[j] = s[j], s[i]
+            out.append(byte ^ s[(s[i] + s[j]) % 256])
+        return bytes(out)
+
+    user = (password.encode("latin1") + pad)[:32]
+    owner = rc4(hashlib.md5(user).digest()[:5], user)
+    file_id = b"0123456789abcdef"
+    permissions = -4
+    key = hashlib.md5(user + owner + permissions.to_bytes(4, "little", signed=True) + file_id).digest()[:5]
+    u = rc4(key, pad)
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>",
+        b"<< /Filter /Standard /V 1 /R 2 /O <" + owner.hex().encode() + b"> /U <" + u.hex().encode() + b"> /P -4 >>",
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for number, body in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n" % number + body + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 5\n0000000000 65535 f \n" + b"".join(b"%010d 00000 n \n" % o for o in offsets)
+    out += b"trailer\n<< /Size 5 /Root 1 0 R /Encrypt 4 0 R /ID [<" + file_id.hex().encode() + b"> <" + file_id.hex().encode() + b">] >>\n"
+    out += b"startxref\n%d\n%%%%EOF\n" % xref
+    return bytes(out)
+
+
+class UnlockTest(unittest.TestCase):
+    def event(self, password):
+        return {"action": "unlock", "pdf": base64.b64encode(locked_pdf("open-sesame")).decode(), "password": password}
+
+    def test_right_password_returns_an_unlocked_pdf(self):
+        result = handler.handler(self.event("open-sesame"), None)
+        self.assertTrue(result["ok"])
+        unlocked = base64.b64decode(result["pdf"])
+        self.assertTrue(unlocked.startswith(b"%PDF-"))
+        self.assertNotIn(b"/Encrypt", unlocked)
+
+    def test_wrong_password(self):
+        self.assertEqual(handler.handler(self.event("nope"), None), {"ok": False, "error": "wrong_password"})
+
+    def test_missing_password_or_not_a_pdf(self):
+        self.assertEqual(handler.handler(self.event(""), None), {"ok": False, "error": "bad_input"})
+        bad = {"action": "unlock", "pdf": base64.b64encode(b"hello").decode(), "password": "x"}
+        self.assertEqual(handler.handler(bad, None), {"ok": False, "error": "bad_input"})
+
 if __name__ == "__main__":
     unittest.main()
