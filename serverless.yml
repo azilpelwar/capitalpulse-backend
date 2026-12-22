@@ -1356,6 +1356,10 @@ functions:
     environment:
       FUNCTION_NAME: spending-statements
       STATEMENT_MODEL_ID: ${env:STATEMENT_MODEL_ID, ''}
+      # Per-user AI spend limit for statement reading, in USD (src/agent/usage/aiUsage.ts).
+      # Separate from the Ask AI budget. Change the value and redeploy; no code edit.
+      AI_CAP_STATEMENTS_DAILY_USD: ${env:AI_CAP_STATEMENTS_DAILY_USD, '12'}
+      AI_CAP_STATEMENTS_MONTHLY_USD: ${env:AI_CAP_STATEMENTS_MONTHLY_USD, '15'}
 
   # India CAS import (docs/INDIA_CAS.md). Every route 404s until
   # CAS_IMPORT_ENABLED is 'true' (after migration 015). Uploads and syncs run in

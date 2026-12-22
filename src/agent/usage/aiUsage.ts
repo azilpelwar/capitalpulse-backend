@@ -16,6 +16,9 @@ import { nextUtcMidnight, nextUtcMonth } from '../loop/caps.js';
 import { costUsd } from '../loop/cost.js';
 import type { ToolDb } from '../tools/registry.js';
 
+/** Feature label for statement reading (PDF read and CSV column suggestions). */
+export const STATEMENTS_FEATURE = 'statements';
+
 export const DEFAULT_FEATURE_DAILY_CAP_USD = 5;
 export const DEFAULT_FEATURE_MONTHLY_CAP_USD = 15;
 
