@@ -1,7 +1,7 @@
 /**
  * Insight preferences (GET/POST /insights/preferences): which insight ids a
  * user dismissed and which rule kinds they muted. One row per key in
- * `insight_preferences` (migration 020).
+ * `insight_preferences` (migration 021).
  */
 import type { SpendingDb } from '../spending/db.js';
 

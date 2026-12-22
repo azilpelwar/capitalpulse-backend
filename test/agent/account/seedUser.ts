@@ -8,7 +8,7 @@ import { encryptToken } from '../../../src/agent/tokenCrypto';
 
 export const SECRET_MARK = 'SECRETMARK';
 
-/** Every table that holds per-user rows as of migration 020. */
+/** Every table that holds per-user rows as of migration 021. */
 export const KNOWN_USER_TABLES = [
   'bank_accounts',
   'bank_transactions',

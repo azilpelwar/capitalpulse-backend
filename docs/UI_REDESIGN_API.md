@@ -830,8 +830,8 @@ the same code, so both paths delete the same things. Shared reference data
 
 ## Migration
 
-`src/database/migrations/020_insights_account.sql` (018 and 019 are taken by
-open pull requests 70 and 71). It only creates tables, is safe to run twice,
+`src/database/migrations/021_insights_account.sql` (018 is on main; 019 and 020 are
+taken by open pull requests 71 and 69). It only creates tables, is safe to run twice,
 and changes no existing table:
 
 | Table | Holds |
@@ -860,7 +860,7 @@ resource limit (350 of 500 after this change).
 
 ## Owner steps to deploy
 
-1. Apply migration `020_insights_account.sql` to the database (as the app's
+1. Apply migration `021_insights_account.sql` to the database (as the app's
    database user; no superuser needed). Fill in the date in
    `src/database/migrations/README.md`.
 2. Check the Clerk secret key parameter exists (the value is not shown):

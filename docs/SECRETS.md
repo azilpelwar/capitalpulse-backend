@@ -125,7 +125,7 @@ docs/UI_REDESIGN_API.md) add no new parameter name, but change what is needed:
   aws ssm get-parameter --region us-east-1 --name /capitalpulse/dev/CLERK_SECRET_KEY --query Parameter.Name
   ```
 
-- Apply migration `020_insights_account.sql` before deploying
+- Apply migration `021_insights_account.sql` before deploying
   (src/database/migrations/README.md).
 - When a deletion could not remove a Plaid item at Plaid, the `account` (or
   `userSync`) function logs `Plaid item not removed` with the Plaid item id.

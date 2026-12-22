@@ -1,5 +1,5 @@
 -- =============================================================================
--- Migration 020: recurring-charge cancel plans, insight preferences and
+-- Migration 021: recurring-charge cancel plans, insight preferences and
 -- anonymous account-deletion feedback (UI redesign). docs/UI_REDESIGN_API.md.
 --
 --   recurring_cancel_plans      a recurring series the user plans to cancel
