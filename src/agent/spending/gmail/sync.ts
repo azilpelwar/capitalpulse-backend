@@ -18,7 +18,7 @@
  * Nothing here logs tokens, email bodies or amounts.
  */
 import { resolveCategory } from '../categories.js';
-import { loadMerchantOverrides, newAccountId, newTransactionId, toIsoOrNull, type SpendingDb } from '../db.js';
+import { loadCategoryContext, newAccountId, type CategoryContext, newTransactionId, toIsoOrNull, type SpendingDb } from '../db.js';
 import { reconcileUser } from '../reconcile.js';
 import { decryptToken, encryptToken } from '../../tokenCrypto.js';
 import {
@@ -231,10 +231,10 @@ async function insertGmailTransaction(
   accountId: string,
   messageId: string,
   alert: ParsedAlert,
-  overrides: ReadonlyMap<string, string>,
+  categories: CategoryContext,
 ): Promise<string | null> {
   const spend = alert.kind === 'purchase' || alert.kind === 'refund';
-  const decision = spend ? resolveCategory({ merchant: alert.merchant, overrides }) : { category: 'other', source: null };
+  const decision = spend ? resolveCategory({ merchant: alert.merchant, ...categories }) : { category: 'other', source: null };
   const result = await db.query(
     `INSERT INTO bank_transactions
        (id, bank_account_id, user_id, transaction_date, description, amount,
@@ -408,7 +408,7 @@ export async function processMessage(
   api: GmailApi,
   conn: Pick<GmailConnectionRow, 'userId' | 'banks' | 'extraSenders'>,
   messageId: string,
-  overrides: ReadonlyMap<string, string>,
+  categories: CategoryContext,
   catalog: BankCatalog,
   rules: ReviewRules = new Set(),
   templates: TemplateMap = new Map(),
@@ -443,7 +443,7 @@ export async function processMessage(
   let transactionId: string | null = null;
   if (result.status === 'parsed' && allowed) {
     const accountId = await gmailAccountId(db, conn.userId, bank ?? senderBank(sender), result.alert);
-    transactionId = await insertGmailTransaction(db, conn.userId, accountId, messageId, result.alert, overrides);
+    transactionId = await insertGmailTransaction(db, conn.userId, accountId, messageId, result.alert, categories);
   }
 
   await db.query(
@@ -527,7 +527,7 @@ export async function reparseReview(
   db: SpendingDb,
   api: GmailApi,
   conn: Pick<GmailConnectionRow, 'userId' | 'banks' | 'extraSenders'>,
-  overrides: ReadonlyMap<string, string>,
+  categories: CategoryContext,
   catalog: BankCatalog,
   rules: ReviewRules,
   timing: { now: () => number; sleep: (ms: number) => Promise<void>; pace: number; deadline: number },
@@ -559,7 +559,7 @@ export async function reparseReview(
     lastFetch = timing.now();
     const id = String(row.message_id);
     try {
-      await processMessage(db, api, conn, id, overrides, catalog, rules, templates);
+      await processMessage(db, api, conn, id, categories, catalog, rules, templates);
     } catch (error) {
       if (!(error instanceof GoogleApiError && error.status === 404)) throw error;
       await db.query(
@@ -614,7 +614,7 @@ export async function syncConnection(
     throw error;
   }
 
-  const overrides = await loadMerchantOverrides(db, conn.userId);
+  const categories = await loadCategoryContext(db, conn.userId);
   const rules = await loadReviewRules(db, conn.userId);
   const templates = await loadParseTemplates(db, conn.userId);
   await applyReviewRules(db, conn.userId, catalog, rules);
@@ -628,7 +628,7 @@ export async function syncConnection(
       const wait = lastFetch + pace - now();
       if (wait > 0) await sleep(wait);
       lastFetch = now();
-      const { outcome, receivedAt } = await processMessage(db, api, conn, id, overrides, catalog, rules, templates);
+      const { outcome, receivedAt } = await processMessage(db, api, conn, id, categories, catalog, rules, templates);
       out.fetched += 1;
       if (outcome === 'parsed') out.parsed += 1;
       if (outcome === 'unmatched') out.unmatched += 1;
@@ -650,7 +650,7 @@ export async function syncConnection(
   }
 
   // 1b. Re-read emails left in review by an older parser revision.
-  out.reparsed = await reparseReview(db, api, conn, overrides, catalog, rules, {
+  out.reparsed = await reparseReview(db, api, conn, categories, catalog, rules, {
     now,
     sleep,
     pace,

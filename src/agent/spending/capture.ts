@@ -14,7 +14,7 @@
  */
 import { createHash } from 'node:crypto';
 import { resolveCategory } from './categories.js';
-import { loadMerchantOverrides, newAccountId, newTransactionId, type SpendingDb } from './db.js';
+import { loadCategoryContext, newAccountId, newTransactionId, type SpendingDb } from './db.js';
 import type { SpendKind } from './plaidSync.js';
 import { reconcileUser } from './reconcile.js';
 
@@ -230,8 +230,8 @@ export async function ingestCapture(
 
   const accountId = await captureAccountId(db, userId, txn, input.kind);
   const kind: SpendKind = txn.direction === 'debit' ? 'purchase' : 'other';
-  const overrides = await loadMerchantOverrides(db, userId);
-  const decision = kind === 'purchase' ? resolveCategory({ merchant: txn.merchant, overrides }) : { category: 'other', source: null };
+  const categories = await loadCategoryContext(db, userId);
+  const decision = kind === 'purchase' ? resolveCategory({ merchant: txn.merchant, ...categories }) : { category: 'other', source: null };
   const txnId = newTransactionId();
   await db.query(
     `INSERT INTO bank_transactions

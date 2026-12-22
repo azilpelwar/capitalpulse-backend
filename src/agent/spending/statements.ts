@@ -16,7 +16,7 @@
  */
 import { createHash } from 'node:crypto';
 import { resolveCategory } from './categories.js';
-import { loadMerchantOverrides, newAccountId, newTransactionId, withTransaction, type SpendingPool } from './db.js';
+import { loadCategoryContext, newAccountId, newTransactionId, withTransaction, type SpendingPool } from './db.js';
 import type { SpendKind } from './plaidSync.js';
 import { reconcileUser } from './reconcile.js';
 
@@ -130,7 +130,7 @@ export async function importStatementRows(
 ): Promise<ImportResult | null> {
   const acc = await resolveAccount(pool, userId, account);
   if (!acc) return null;
-  const overrides = await loadMerchantOverrides(pool, userId);
+  const categories = await loadCategoryContext(pool, userId);
   const seen = new Map<string, number>();
 
   const imported = await withTransaction(pool, async (db) => {
@@ -141,7 +141,7 @@ export async function importStatementRows(
       seen.set(base, occurrence + 1);
       const kind = statementSpendKind(acc.accountType, row);
       const spend = kind === 'purchase' || kind === 'refund';
-      const decision = spend ? resolveCategory({ merchant: row.description, overrides }) : { category: 'other', source: null };
+      const decision = spend ? resolveCategory({ merchant: row.description, ...categories }) : { category: 'other', source: null };
       const r = await db.query(
         `INSERT INTO bank_transactions
            (id, bank_account_id, user_id, transaction_date, description, amount, transaction_type,

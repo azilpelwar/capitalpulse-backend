@@ -3,6 +3,7 @@
  * driven by a pg Pool, a pg PoolClient, or a test client.
  */
 import { randomUUID } from 'node:crypto';
+import { isCategoryKey, isRuleKeyword, isSpendingCategory, normalizeMerchantKey, type KeywordRule } from './categories.js';
 
 export type SpendingDb = {
   query: (queryText: string, values?: unknown[]) => Promise<{ rows: unknown[] }>;
@@ -63,6 +64,92 @@ export async function loadMerchantOverrides(
     map.set(String(row.merchant_key), String(row.category));
   }
   return map;
+}
+
+/**
+ * What Plaid said about each merchant on the user's Plaid-linked accounts:
+ * normalized merchant key -> the most common category Plaid gave it ('other'
+ * left out). Lets an RBC alert email for a merchant also seen on a Plaid card
+ * take Plaid's category. Bounded to the newest 5,000 Plaid rows.
+ */
+export async function loadLearnedCategories(
+  db: SpendingDb,
+  userId: string,
+): Promise<Map<string, string>> {
+  const result = await db.query(
+    `SELECT COALESCE(merchant_name, description, '') AS merchant, category
+       FROM bank_transactions
+      WHERE user_id = $1
+        AND source = 'plaid'
+        AND category_source = 'plaid'
+        AND category IS NOT NULL
+        AND category <> 'other'
+      ORDER BY transaction_date DESC
+      LIMIT 5000`,
+    [userId],
+  );
+  const counts = new Map<string, Map<string, number>>();
+  for (const row of result.rows as Array<{ merchant: string; category: string }>) {
+    const key = normalizeMerchantKey(String(row.merchant ?? ''));
+    const category = String(row.category);
+    if (!key || !isSpendingCategory(category)) continue;
+    const perKey = counts.get(key) ?? new Map<string, number>();
+    perKey.set(category, (perKey.get(category) ?? 0) + 1);
+    counts.set(key, perKey);
+  }
+  const learned = new Map<string, string>();
+  for (const [key, perKey] of counts) {
+    const best = [...perKey.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0];
+    if (best) learned.set(key, best[0]);
+  }
+  return learned;
+}
+
+/** Everything resolveCategory needs for one user besides Plaid's own category. */
+export type CategoryContext = {
+  overrides: ReadonlyMap<string, string>;
+  learned?: ReadonlyMap<string, string>;
+  keywordRules?: ReadonlyArray<KeywordRule>;
+};
+
+/**
+ * Keyword rules from category_keyword_rules: the user's own first, then
+ * everyone's (user_id NULL); higher priority first, then oldest. A custom key
+ * is only kept on the user's own rows.
+ */
+export async function loadKeywordRules(db: SpendingDb, userId: string): Promise<KeywordRule[]> {
+  const result = await db.query(
+    `SELECT keyword, category, user_id IS NULL AS global
+       FROM category_keyword_rules
+      WHERE user_id = $1 OR user_id IS NULL
+      ORDER BY (user_id IS NULL), priority DESC, id
+      LIMIT 2000`,
+    [userId],
+  );
+  return (result.rows as Array<{ keyword: string; category: string; global: boolean }>)
+    .filter((r) => isRuleKeyword(String(r.keyword)))
+    .filter((r) => (r.global ? isSpendingCategory(String(r.category)) : isCategoryKey(String(r.category))))
+    .map((r) => ({ keyword: String(r.keyword), category: String(r.category) }));
+}
+
+export async function loadCategoryContext(db: SpendingDb, userId: string): Promise<CategoryContext> {
+  const overrides = await loadMerchantOverrides(db, userId);
+  const learned = await loadLearnedCategories(db, userId);
+  const keywordRules = await loadKeywordRules(db, userId);
+  return { overrides, learned, keywordRules };
+}
+
+export type CustomCategory = { key: string; label: string };
+
+/** A user's own categories, oldest first. */
+export async function loadCustomCategories(db: SpendingDb, userId: string): Promise<CustomCategory[]> {
+  const result = await db.query(
+    `SELECT key, label FROM user_categories WHERE user_id = $1 ORDER BY created_at, id`,
+    [userId],
+  );
+  return (result.rows as Array<{ key: string; label: string }>)
+    .filter((r) => isCategoryKey(String(r.key)))
+    .map((r) => ({ key: String(r.key), label: String(r.label) }));
 }
 
 export function toIsoOrNull(value: unknown): string | null {

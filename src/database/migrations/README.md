@@ -38,6 +38,7 @@ Postgres container only — never against a real database).
 | 16 | `016_institution_logos.sql` | 016 | |
 | 17 | `017_disconnected_connections.sql` | 017 | |
 | 18 | `018_mf_amc_logos.sql` | 018 | |
+| 19 | `019_custom_categories.sql` | 019 | |
 | 20 | `020_gmail_parse_templates.sql` | 020 | |
 <!-- migration-apply-order:end -->
 

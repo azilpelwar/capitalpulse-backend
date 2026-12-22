@@ -57,7 +57,7 @@ import {
   type GmailConnectionRow,
   type GmailSyncDeps,
 } from '../spending/gmail/sync.js';
-import { loadMerchantOverrides } from '../spending/db.js';
+import { loadCategoryContext } from '../spending/db.js';
 import { reconcileUser } from '../spending/reconcile.js';
 import type { GmailApi } from '../spending/gmail/api.js';
 import { isInvalidGrant } from '../spending/gmail/api.js';
@@ -584,7 +584,7 @@ export async function handleGmail(
           db,
           api,
           conn,
-          await loadMerchantOverrides(db, userId),
+          await loadCategoryContext(db, userId),
           catalog,
           await loadReviewRules(db, userId),
           {
