@@ -5,8 +5,31 @@
 const db = require('../connection');
 const {
     holdingSectorOrNullSql,
+    holdingSectorChoiceSql,
     holdingAssetTypeSql,
+    holdingAccountTypeSql,
+    snakeKey,
+    holdingChoiceKey,
 } = require('../../shared/holding-classification');
+
+/**
+ * Scheme name of a fund holding from the tables that hold one, for a row whose
+ * own company_name is empty: AMFI's scheme list by ISIN, then by the AMFI
+ * code in the symbol the statement import builds (MF:<code>), then the user's
+ * own folio. Expects holdings aliased h.
+ */
+const FUND_NAME_SQL = `CASE WHEN h.product = 'MF' OR h.symbol LIKE 'MF:%' THEN COALESCE(
+                (SELECT s.name FROM mf_schemes s
+                  WHERE s.isin = h.isin AND NULLIF(btrim(s.name), '') IS NOT NULL LIMIT 1),
+                (SELECT s.name FROM mf_schemes s
+                  WHERE h.symbol LIKE 'MF:%' AND s.amfi_code = substr(h.symbol, 4)
+                    AND NULLIF(btrim(s.name), '') IS NOT NULL
+                  ORDER BY s.isin LIMIT 1),
+                (SELECT regexp_replace(btrim(f.scheme), '^[A-Z0-9]{2,10}\\s+-\\s+', '') FROM mf_folios f
+                  WHERE f.user_id = h.user_id AND f.isin = h.isin
+                    AND NULLIF(btrim(f.scheme), '') IS NOT NULL
+                  ORDER BY f.as_of DESC, f.folio LIMIT 1)
+            ) END`;
 
 // ============================================================================
 // HOLDINGS CRUD OPERATIONS
@@ -35,33 +58,38 @@ async function createHolding(userId, holdingData) {
         exchange = null,
         product = null,
         notes = null,
-        tags = []
+        tags = [],
+        accountType = null
     } = holdingData;
     
-    // Calculate derived fields
-    const totalInvested = shares * averagePrice;
-    const currentValue = currentPrice ? shares * currentPrice : totalInvested;
-    const pnl = currentValue - totalInvested;
+    // Calculate derived fields. A cost of 0 means the source did not report
+    // one: unknown cost is average_price 0 with total_invested and pnl NULL
+    // (never "invested 0", which reads as the whole value being gain).
+    const costKnown = Number(averagePrice) > 0;
+    const totalInvested = costKnown ? shares * averagePrice : null;
+    const currentValue = currentPrice ? shares * currentPrice : (totalInvested ?? 0);
+    const pnl = costKnown ? currentValue - totalInvested : null;
     
     const query = `
         INSERT INTO holdings (
             user_id, portfolio_id, symbol, company_name, shares, 
             average_price, current_price, currency, purchase_date,
             broker_source, broker_account_id, instrument_token, isin, exchange, product,
-            total_invested, current_value, pnl, notes, tags
+            total_invested, current_value, pnl, notes, tags, account_type
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
         -- Must match the partial unique index idx_holdings_unique_manual
         -- (user_id, symbol, broker_source) WHERE plaid_account_id IS NULL;
         -- without the predicate Postgres cannot infer the index and every insert fails.
         ON CONFLICT (user_id, symbol, broker_source) WHERE plaid_account_id IS NULL
         DO UPDATE SET
             shares = holdings.shares + EXCLUDED.shares,
-            average_price = ((holdings.total_invested + EXCLUDED.total_invested) / (holdings.shares + EXCLUDED.shares)),
+            average_price = COALESCE((holdings.total_invested + EXCLUDED.total_invested) / (holdings.shares + EXCLUDED.shares), 0),
             current_price = EXCLUDED.current_price,
             total_invested = holdings.total_invested + EXCLUDED.total_invested,
             current_value = (holdings.shares + EXCLUDED.shares) * COALESCE(EXCLUDED.current_price, EXCLUDED.average_price),
             pnl = ((holdings.shares + EXCLUDED.shares) * COALESCE(EXCLUDED.current_price, EXCLUDED.average_price)) - (holdings.total_invested + EXCLUDED.total_invested),
+            account_type = COALESCE(holdings.account_type, EXCLUDED.account_type),
             updated_at = CURRENT_TIMESTAMP
         RETURNING *
     `;
@@ -70,7 +98,7 @@ async function createHolding(userId, holdingData) {
         userId, portfolioId, symbol.toUpperCase(), companyName, shares,
         averagePrice, currentPrice, currency.toUpperCase(), purchaseDate,
         brokerSource, brokerAccountId, instrumentToken, isin, exchange, product,
-        totalInvested, currentValue, pnl, notes, tags
+        totalInvested, currentValue, pnl, notes, tags, snakeKey(accountType)
     ]);
 }
 
@@ -95,8 +123,12 @@ async function getHoldingBySymbol(userId, symbol) {
     const query = `
         SELECT h.*,
             ${holdingSectorOrNullSql('h')} AS sector,
-            ${holdingAssetTypeSql('h', 'sec')} AS asset_type
+            ${holdingAssetTypeSql('h', 'sec')} AS asset_type,
+            ${holdingAccountTypeSql('h', 'pa')} AS account_type_key,
+            ${FUND_NAME_SQL} AS fund_name,
+            ${holdingSectorChoiceSql('h')} AS sector_choice
         FROM holdings h
+        LEFT JOIN plaid_accounts pa ON h.plaid_account_id = pa.id
         LEFT JOIN securities sec ON sec.id = h.security_id
         WHERE h.user_id = $1 AND h.symbol = $2
         ORDER BY h.created_at DESC
@@ -128,7 +160,11 @@ async function getUserHoldings(userId) {
             -- Sector and asset type, classified exactly as the chat tools do
             -- (src/shared/holding-classification.js). NULL = unknown.
             ${holdingSectorOrNullSql('h')} AS sector,
+            ${holdingSectorChoiceSql('h')} AS sector_choice,
             ${holdingAssetTypeSql('h', 'sec')} AS asset_type,
+            -- Kind of account the holding sits in, NULL when unknown.
+            ${holdingAccountTypeSql('h', 'pa')} AS account_type_key,
+            ${FUND_NAME_SQL} AS fund_name,
             -- Statements name Indian shares by their depository description
             -- ("AFTER SUB DIVISION ..."); the securities row carries the
             -- exchange's name once the sync or classify has set it.
@@ -222,10 +258,12 @@ async function updateHolding(userId, holdingId, updates) {
     }
     
     // Add recalculation of derived fields if needed
+    // (Postgres evaluates SET expressions against the old row, as before.)
+    // A cost of 0 is an unknown cost: total_invested and pnl stay NULL.
     if (needsRecalc) {
-        setClause.push(`total_invested = shares * average_price`);
+        setClause.push(`total_invested = CASE WHEN average_price > 0 THEN shares * average_price END`);
         setClause.push(`current_value = shares * COALESCE(current_price, average_price)`);
-        setClause.push(`pnl = (shares * COALESCE(current_price, average_price)) - (shares * average_price)`);
+        setClause.push(`pnl = CASE WHEN average_price > 0 THEN (shares * COALESCE(current_price, average_price)) - (shares * average_price) END`);
     }
     
     values.push(holdingId, userId);
@@ -369,11 +407,77 @@ async function updateCurrentPrices(userId, priceUpdates) {
     return updatedCount;
 }
 
+/**
+ * Daily closes of every security the user holds, from `sinceDate` on, in one
+ * query: one row per (security, trading day), plus one row with a NULL date
+ * for a held security that has no close in the window.
+ * @param {string} userId - User ID
+ * @param {string} sinceDate - First day (YYYY-MM-DD)
+ * @returns {Promise<Array>} rows: price_key, currency, price_date, close
+ */
+async function getHoldingSparklines(userId, sinceDate) {
+    // Securities come from the nightly market-data job (security_prices).
+    // Mutual funds without a security are keyed by ISIN and come from the
+    // daily NAV job (mf_nav_history). One statement for both.
+    const query = `
+        WITH held AS (
+            SELECT DISTINCT h.security_id
+            FROM holdings h
+            WHERE h.user_id = $1 AND h.shares > 0 AND h.security_id IS NOT NULL
+        ),
+        funds AS (
+            SELECT UPPER(h.isin) AS isin, MIN(h.currency) AS currency
+            FROM holdings h
+            WHERE h.user_id = $1 AND h.shares > 0 AND h.security_id IS NULL
+              AND h.product = 'MF' AND NULLIF(h.isin, '') IS NOT NULL
+            GROUP BY UPPER(h.isin)
+        )
+        SELECT 'sec_' || held.security_id AS price_key, s.currency, p.price_date::text AS price_date, p.close
+        FROM held
+        JOIN securities s ON s.id = held.security_id
+        LEFT JOIN security_prices p
+               ON p.security_id = held.security_id AND p.price_date >= $2::date
+        UNION ALL
+        SELECT 'mf_' || funds.isin AS price_key, funds.currency, n.nav_date::text AS price_date, n.nav AS close
+        FROM funds
+        LEFT JOIN mf_nav_history n
+               ON n.isin = funds.isin AND n.nav_date >= $2::date
+        ORDER BY price_key, price_date
+    `;
+    return await db.queryRows(query, [userId, sinceDate]);
+}
+
 // ============================================================================
 // EXPORTS
 // ============================================================================
 
+/**
+ * Save (or clear, with sector null) the sector the user picked for a holding.
+ * Kept by ISIN, else symbol, so a statement re-import keeps it.
+ * @param {string} userId - User ID
+ * @param {Object} holding - holdings row (isin, symbol)
+ * @param {string|null} sector - one of STANDARD_SECTORS, or null to clear
+ */
+async function setHoldingSectorChoice(userId, holding, sector) {
+    const key = holdingChoiceKey(holding);
+    if (sector == null) {
+        await db.query(
+            'DELETE FROM holding_sector_choices WHERE user_id = $1 AND holding_key = $2',
+            [userId, key]
+        );
+        return;
+    }
+    await db.query(
+        `INSERT INTO holding_sector_choices (user_id, holding_key, sector)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (user_id, holding_key) DO UPDATE SET sector = EXCLUDED.sector, updated_at = now()`,
+        [userId, key, sector]
+    );
+}
+
 module.exports = {
+    getHoldingSparklines,
+    setHoldingSectorChoice,
     createHolding,
     getHoldingById,
     getHoldingBySymbol,

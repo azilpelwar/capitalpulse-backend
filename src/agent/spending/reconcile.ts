@@ -25,9 +25,21 @@
  * amount (hotel, fuel, restaurant holds). The last MAX_DAY_GAP days of each
  * range are left alone, since those charges may still post. Rows with no
  * last 4 are never superseded: we can't tell which card they were on.
+ *
+ * Pairs: a card payment shows on both the bank account and the card, and a
+ * move between own accounts shows on both accounts. Neither is spending or
+ * income. Both halves are linked with paired_with. Banks word these lines in
+ * any way they like, so matching rests on the amount, the dates, reference
+ * numbers and account names rather than on one bank's text. When only the
+ * amount and dates agree, an amount that is unlikely to repeat by chance is
+ * linked, and anything less certain becomes a suggestion for the user. Every
+ * match can be undone, and an answer teaches later ones (matches.ts).
  */
 import { normalizeMerchantKey } from './categories.js';
 import type { SpendingDb } from './db.js';
+import { applyPayeeRules } from './payees.js';
+import { isPersonTransfer } from './personTransfer.js';
+import { statementSpendKind, type StatementAccountType } from './statementKind.js';
 
 export type SpendSource = 'plaid' | 'statement' | 'gmail' | 'shortcut';
 
@@ -51,6 +63,7 @@ export type ReconcileRow = {
   /** For pairing (below). */
   accountId?: string;
   accountType?: string | null;
+  bankName?: string | null;
   kind?: string | null;
   description?: string;
   pairedWith?: string | null;
@@ -58,9 +71,19 @@ export type ReconcileRow = {
 
 export const MAX_DAY_GAP = 3;
 
-function dayNumber(date: string): number {
+export function dayNumber(date: string): number {
   const [y, m, d] = date.split('-').map(Number);
   return Math.round(Date.UTC(y ?? 1970, (m ?? 1) - 1, d ?? 1) / 86_400_000);
+}
+
+/** Words two texts share, as a share of the shorter one (0..1). */
+export function wordOverlap(a: string, b: string): { shared: number; share: number } {
+  const ta = new Set(normalizeMerchantKey(a).split(' ').filter(Boolean));
+  const tb = new Set(normalizeMerchantKey(b).split(' ').filter(Boolean));
+  let shared = 0;
+  for (const t of ta) if (tb.has(t)) shared += 1;
+  const shorter = Math.min(ta.size, tb.size);
+  return { shared, share: shorter === 0 ? 0 : shared / shorter };
 }
 
 function merchantScore(a: string, b: string): number {
@@ -80,16 +103,34 @@ function amountsMatch(low: ReconcileRow, high: ReconcileRow): boolean {
   return diff <= limit && merchantScore(low.merchant, high.merchant) > 0;
 }
 
+const isCard = (r: ReconcileRow) => r.accountType === 'credit_card';
+
 export function rowsMatch(low: ReconcileRow, high: ReconcileRow): boolean {
   if (low.direction !== high.direction) return false;
   if (!amountsMatch(low, high)) return false;
   if (low.currency !== high.currency) return false;
   if (low.last4 && high.last4 && low.last4 !== high.last4) return false;
+  // Two full account histories: a card row is never a bank account row, and
+  // without both last 4s the names must agree (it may be another card).
+  if (low.source === 'statement' && high.source === 'plaid') {
+    if (low.accountType && high.accountType && isCard(low) !== isCard(high)) return false;
+    const sameAccount = low.accountId !== undefined && low.accountId === high.accountId;
+    if (!sameAccount && !(low.last4 && high.last4) && merchantScore(low.merchant, high.merchant) === 0) return false;
+  }
   return Math.abs(dayNumber(low.date) - dayNumber(high.date)) <= MAX_DAY_GAP;
 }
 
 /** Pure: which lower-priority rows duplicate which higher-priority rows. */
-export function findDuplicates(rows: readonly ReconcileRow[]): Array<{ id: string; duplicateOf: string }> {
+/** Key of two rows in match_decisions: ids in order, '' when there is no second row. */
+export function decisionKey(a: string, b: string | null): string {
+  if (!b) return `${a}|`;
+  return a < b ? `${a}|${b}` : `${b}|${a}`;
+}
+
+export function findDuplicates(
+  rows: readonly ReconcileRow[],
+  separate: ReadonlySet<string> = new Set(),
+): Array<{ id: string; duplicateOf: string }> {
   const live = rows.filter((r) => !r.isDuplicate);
   const result: Array<{ id: string; duplicateOf: string }> = [];
   // key: `${highId}|${lowSource}` -> taken
@@ -108,7 +149,8 @@ export function findDuplicates(rows: readonly ReconcileRow[]): Array<{ id: strin
           SOURCE_PRIORITY[high.source] > SOURCE_PRIORITY[low.source] &&
           !matchedLow.has(high.id) &&
           !taken.has(`${high.id}|${low.source}`) &&
-          rowsMatch(low, high),
+          rowsMatch(low, high) &&
+          !separate.has(decisionKey(low.id, high.id)),
       )
       .map((high) => ({
         high,
@@ -137,7 +179,11 @@ export function findDuplicates(rows: readonly ReconcileRow[]): Array<{ id: strin
  * card that matched nothing there (see the header). `alreadyMatched` holds
  * ids findDuplicates just flagged.
  */
-export function findSuperseded(rows: readonly ReconcileRow[], alreadyMatched: ReadonlySet<string> = new Set()): string[] {
+export function findSuperseded(
+  rows: readonly ReconcileRow[],
+  alreadyMatched: ReadonlySet<string> = new Set(),
+  separate: ReadonlySet<string> = new Set(),
+): string[] {
   const ranges = new Map<string, { min: number; max: number }>();
   for (const r of rows) {
     if ((r.source !== 'plaid' && r.source !== 'statement') || r.pending || !r.last4) continue;
@@ -152,7 +198,7 @@ export function findSuperseded(rows: readonly ReconcileRow[], alreadyMatched: Re
   }
   const out: string[] = [];
   for (const r of rows) {
-    if (r.isDuplicate || alreadyMatched.has(r.id)) continue;
+    if (r.isDuplicate || alreadyMatched.has(r.id) || separate.has(decisionKey(r.id, null))) continue;
     if (r.source !== 'gmail' && r.source !== 'shortcut') continue;
     if (!r.last4) continue;
     const range = ranges.get(`${r.last4}|${r.currency}`);
@@ -163,10 +209,39 @@ export function findSuperseded(rows: readonly ReconcileRow[], alreadyMatched: Re
   return out;
 }
 
+/** Own-account transfers usually post the same or next day. */
 export const PAIR_DAY_GAP = 1;
+/**
+ * A card can show a payment days before or after the bank account does
+ * (weekends, holidays). Transfers with a shared reference get the same room.
+ */
+export const PAYMENT_DAY_GAP = 5;
 
 const BANK_TYPES = new Set(['checking', 'savings']);
-const PAIRABLE_DEBIT = new Set(['other', 'transfer']);
+const MOVEMENT_KINDS = new Set(['other', 'transfer']);
+
+const PAYMENT_TEXT = /\b(PAYMENTS?|PYMT|PMT|PAIEMENT|PAD|AUTO-?PAY|BILL PAY|PRE-?AUTH\w*|CREDIT CARD|MASTERCARD|AMEX|VISA)\b/i;
+const TRANSFER_TEXT = /\b(TRANSFER|TFR|TRF|XFER|VIREMENT)\b/i;
+const PURCHASE_TEXT = /\bPURCHASE\b/i;
+/** Words in bank names that don't tell one bank from another. */
+const COMMON_NAME_WORDS = new Set(['BANK', 'BANQUE', 'CARD', 'CREDIT', 'DEBIT', 'VISA', 'MASTERCARD', 'FINANCIAL', 'THE', 'OF', 'CANADA', 'CHEQUING', 'CHECKING', 'SAVINGS', 'ACCOUNT', 'REWARDS']);
+
+/** The text contains a distinctive word of the bank's name. */
+function namesBank(text: string, bankName: string | null | undefined): boolean {
+  const textKey = normalizeMerchantKey(text);
+  const nameKey = normalizeMerchantKey(bankName);
+  if (nameKey.includes(' ') && ` ${textKey} `.includes(` ${nameKey} `)) return true;
+  const words = new Set(textKey.split(' '));
+  return nameKey
+    .split(' ')
+    .some((w) => w.length >= 3 && !COMMON_NAME_WORDS.has(w) && words.has(w));
+}
+
+/** Both texts carry the same reference number (3+ digits). */
+function sharesReference(a: string, b: string): boolean {
+  const refs = new Set(a.match(/\d{3,}/g) ?? []);
+  return (b.match(/\d{3,}/g) ?? []).some((n) => refs.has(n));
+}
 
 export type PairUpdate = { id: string; kind: 'transfer' | 'payment'; pairedWith: string | null };
 
@@ -180,71 +255,278 @@ export function namesUser(description: string, firstName: string | null): boolea
     .some((token) => token.startsWith(name));
 }
 
+type Candidate = { debit: ReconcileRow; credit: ReconcileRow; rank: number; gap: number };
+
+/** Best candidates first; each row is used once. */
+function pickPairs(candidates: Candidate[], used: Set<string>): Candidate[] {
+  const order = (r: ReconcileRow) => `${r.date}|${r.id}`;
+  const picked: Candidate[] = [];
+  const sorted = [...candidates].sort(
+    (a, b) =>
+      b.rank - a.rank ||
+      a.gap - b.gap ||
+      order(a.credit).localeCompare(order(b.credit)) ||
+      order(a.debit).localeCompare(order(b.debit)),
+  );
+  for (const c of sorted) {
+    if (used.has(c.debit.id) || used.has(c.credit.id)) continue;
+    used.add(c.debit.id);
+    used.add(c.credit.id);
+    picked.push(c);
+  }
+  return picked;
+}
+
+/** Only the amount and the dates agree: not enough on its own. */
+const WEAK = 0.5;
+
+/**
+ * An amount unlikely to turn up twice by chance: five or more digits that
+ * matter and not a price ending in 99. Works for any currency.
+ */
+export function isDistinctive(cents: number): boolean {
+  return String(cents).replace(/0+$/, '').length >= 5 && cents % 100 !== 99;
+}
+
+export type PairContext = {
+  firstName?: string | null;
+  /** decisionKey of rows the user said are not one transaction. */
+  separate?: ReadonlySet<string>;
+  /** learnedKey of links the user confirmed before. */
+  learned?: ReadonlySet<string>;
+  /** Merchants with purchases, per card account (all time). */
+  bought?: ReadonlyMap<string, readonly string[]>;
+};
+
+/** "This wording on a bank line belongs with that account." */
+export function learnedKey(debitText: string, creditAccountId: string | undefined): string {
+  return `${normalizeMerchantKey(debitText)}|${creditAccountId ?? ''}`;
+}
+
+/**
+ * How sure we are that a bank debit pays this card (0 = no). A credit that
+ * matches a merchant the card bought from is a refund, never a payment.
+ */
+function cardPaymentRank(debit: ReconcileRow, credit: ReconcileRow, bought: ReadonlyMap<string, readonly string[]>): number {
+  const text = debit.description ?? '';
+  if (PURCHASE_TEXT.test(text)) return 0;
+  const named = namesBank(text, credit.bankName);
+  if (credit.kind === 'refund') {
+    if ((bought.get(credit.accountId ?? '') ?? []).some((m) => wordOverlap(m, credit.merchant).share >= 0.5)) return 0;
+    return named && (PAYMENT_TEXT.test(text) || TRANSFER_TEXT.test(text)) ? 1 : WEAK;
+  }
+  if (named) return 3;
+  return MOVEMENT_KINDS.has(debit.kind ?? '') || isPersonTransfer(text) ? 2 : WEAK;
+}
+
+/** How sure we are that a debit and a credit are one move between own accounts. */
+function transferRank(debit: ReconcileRow, credit: ReconcileRow, gap: number): number {
+  const a = debit.description ?? '';
+  const b = credit.description ?? '';
+  const moves = MOVEMENT_KINDS.has(debit.kind ?? '') || isPersonTransfer(a);
+  const bothTransfers = TRANSFER_TEXT.test(a) && TRANSFER_TEXT.test(b);
+  if (sharesReference(a, b) && (moves || bothTransfers)) return 3;
+  if (gap > PAIR_DAY_GAP) return 0;
+  if (bothTransfers) return 2;
+  if (moves && credit.kind === 'income') return 1;
+  // Sweeps worded without "transfer": both sides name the same thing, same day.
+  const words = wordOverlap(a, b);
+  if (gap === 0 && words.shared >= 2 && words.share >= 0.5) return 1;
+  return PURCHASE_TEXT.test(a) ? 0 : WEAK;
+}
+
+export type Suggestion = { debitId: string; creditId: string; type: 'card_payment' | 'transfer' };
+
 /** Pure: card payments and own-account transfers among non-duplicate rows. */
-export function findPairs(rows: readonly ReconcileRow[], firstName: string | null = null): PairUpdate[] {
+export function analyzePairs(
+  rows: readonly ReconcileRow[],
+  ctx: PairContext = {},
+): { updates: PairUpdate[]; suggestions: Suggestion[] } {
   const live = rows.filter((r) => !r.isDuplicate && !r.pending && !r.pairedWith);
   const used = new Set<string>();
-  const out: PairUpdate[] = [];
-  const close = (a: ReconcileRow, b: ReconcileRow) =>
-    a.amountCents === b.amountCents &&
-    a.currency === b.currency &&
-    Math.abs(dayNumber(a.date) - dayNumber(b.date)) <= PAIR_DAY_GAP;
-  const byDate = (a: ReconcileRow, b: ReconcileRow) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.id < b.id ? -1 : 1);
+  const updates: PairUpdate[] = [];
+  const suggestions: Suggestion[] = [];
+  const bought = ctx.bought ?? boughtFromRows(rows);
 
-  const bankDebits = live
-    .filter((r) => r.direction === 'debit' && BANK_TYPES.has(r.accountType ?? '') && PAIRABLE_DEBIT.has(r.kind ?? ''))
-    .sort(byDate);
-  const take = (credit: ReconcileRow, accept: (d: ReconcileRow) => boolean): ReconcileRow | null => {
-    const match = bankDebits
-      .filter((d) => !used.has(d.id) && close(d, credit) && accept(d))
-      .sort((a, b) => Math.abs(dayNumber(a.date) - dayNumber(credit.date)) - Math.abs(dayNumber(b.date) - dayNumber(credit.date)))[0];
-    return match ?? null;
+  const byAmount = new Map<string, ReconcileRow[]>();
+  for (const r of live) {
+    if (r.direction !== 'debit' || !BANK_TYPES.has(r.accountType ?? '') || r.amountCents === 0) continue;
+    if (!MOVEMENT_KINDS.has(r.kind ?? '') && r.kind !== 'purchase') continue;
+    const key = `${r.amountCents}|${r.currency}`;
+    byAmount.set(key, [...(byAmount.get(key) ?? []), r]);
+  }
+  const candidates = (credits: ReconcileRow[], rank: (d: ReconcileRow, c: ReconcileRow, gap: number) => number): Candidate[] =>
+    credits.flatMap((credit) =>
+      (byAmount.get(`${credit.amountCents}|${credit.currency}`) ?? []).flatMap((debit) => {
+        const gap = Math.abs(dayNumber(debit.date) - dayNumber(credit.date));
+        if (gap > PAYMENT_DAY_GAP || ctx.separate?.has(decisionKey(debit.id, credit.id))) return [];
+        const base = rank(debit, credit, gap);
+        const r = base > 0 && ctx.learned?.has(learnedKey(debit.description ?? '', credit.accountId)) ? 4 : base;
+        return r > 0 ? [{ debit, credit, rank: r, gap }] : [];
+      }),
+    );
+
+  const link = ({ debit, credit }: Candidate, creditKind: 'payment' | 'transfer') => {
+    updates.push({ id: debit.id, kind: 'transfer', pairedWith: credit.id });
+    updates.push({ id: credit.id, kind: creditKind, pairedWith: debit.id });
   };
 
   // Card payments first: a debit that pays a card should not pair with a deposit.
-  for (const credit of live.filter((r) => r.direction === 'credit' && r.accountType === 'credit_card' && r.kind === 'payment').sort(byDate)) {
-    const debit = take(credit, () => true);
-    if (!debit) continue;
-    used.add(debit.id);
-    used.add(credit.id);
-    out.push({ id: debit.id, kind: 'transfer', pairedWith: credit.id });
-    out.push({ id: credit.id, kind: 'payment', pairedWith: debit.id });
+  const cardCredits = live.filter((r) => r.direction === 'credit' && isCard(r) && (r.kind === 'payment' || r.kind === 'refund'));
+  const payments = candidates(cardCredits, (d, c) => cardPaymentRank(d, c, bought));
+  for (const c of pickPairs(payments.filter((c) => c.rank > WEAK), used)) link(c, 'payment');
+
+  const bankCredits = live.filter(
+    (r) => r.direction === 'credit' && BANK_TYPES.has(r.accountType ?? '') && (r.kind === 'income' || MOVEMENT_KINDS.has(r.kind ?? '')),
+  );
+  const otherAccount = (d: ReconcileRow, c: ReconcileRow) =>
+    d.accountId !== c.accountId && !(d.last4 && c.last4 && d.last4 === c.last4);
+  const transfers = candidates(bankCredits, (d, c, gap) => (otherAccount(d, c) ? transferRank(d, c, gap) : 0));
+  for (const c of pickPairs(transfers.filter((c) => c.rank > WEAK), used)) link(c, 'transfer');
+
+  // Amount and dates only, in whatever words or language: link when the amount
+  // is distinctive and there is one way to match it; otherwise ask.
+  const weak = [
+    ...payments.filter((c) => c.rank === WEAK).map((c) => ({ ...c, type: 'card_payment' as const })),
+    ...transfers.filter((c) => c.rank === WEAK).map((c) => ({ ...c, type: 'transfer' as const })),
+  ].filter((c) => !used.has(c.debit.id) && !used.has(c.credit.id));
+  const seen = new Map<string, number>();
+  for (const c of weak) for (const id of [c.debit.id, c.credit.id]) seen.set(id, (seen.get(id) ?? 0) + 1);
+  for (const c of weak) {
+    if (isDistinctive(c.credit.amountCents) && seen.get(c.debit.id) === 1 && seen.get(c.credit.id) === 1) {
+      used.add(c.debit.id);
+      used.add(c.credit.id);
+      link(c, c.type === 'card_payment' ? 'payment' : 'transfer');
+    } else {
+      suggestions.push({ debitId: c.debit.id, creditId: c.credit.id, type: c.type });
+    }
   }
 
-  for (const credit of live.filter((r) => r.direction === 'credit' && BANK_TYPES.has(r.accountType ?? '') && r.kind === 'income').sort(byDate)) {
-    if (used.has(credit.id)) continue;
-    const debit = take(credit, (d) => d.accountId !== credit.accountId && !(d.last4 && credit.last4 && d.last4 === credit.last4));
-    if (debit) {
-      used.add(debit.id);
-      used.add(credit.id);
-      out.push({ id: debit.id, kind: 'transfer', pairedWith: credit.id });
-      out.push({ id: credit.id, kind: 'transfer', pairedWith: debit.id });
-    } else if (namesUser(credit.description ?? '', firstName)) {
-      used.add(credit.id);
-      out.push({ id: credit.id, kind: 'transfer', pairedWith: null });
-    }
+  for (const credit of bankCredits) {
+    if (used.has(credit.id) || credit.kind !== 'income' || !namesUser(credit.description ?? '', ctx.firstName ?? null)) continue;
+    updates.push({ id: credit.id, kind: 'transfer', pairedWith: null });
+  }
+  return { updates, suggestions };
+}
+
+function boughtFromRows(rows: readonly ReconcileRow[]): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  for (const r of rows) {
+    if (r.direction !== 'debit' || !isCard(r) || !r.accountId) continue;
+    out.set(r.accountId, [...(out.get(r.accountId) ?? []), r.merchant]);
   }
   return out;
 }
 
+export function findPairs(rows: readonly ReconcileRow[], ctx: PairContext = {}): PairUpdate[] {
+  return analyzePairs(rows, ctx).updates;
+}
+
+/** The user's past answers about matches. */
+async function loadDecisions(db: SpendingDb, userId: string): Promise<{ separate: Set<string>; learned: Set<string> }> {
+  const separate = await db.query(`SELECT row_a, row_b FROM match_decisions WHERE user_id = $1 AND decision = 'separate'`, [userId]);
+  const same = await db.query(
+    `SELECT COALESCE(d.description, '') AS text, c.bank_account_id AS account
+       FROM match_decisions m
+       JOIN bank_transactions d ON d.user_id = m.user_id AND d.id IN (m.row_a, m.row_b) AND d.transaction_type = 'debit'
+       JOIN bank_transactions c ON c.user_id = m.user_id AND c.id IN (m.row_a, m.row_b) AND c.transaction_type = 'credit'
+      WHERE m.user_id = $1 AND m.decision = 'same'`,
+    [userId],
+  );
+  return {
+    separate: new Set((separate.rows as Array<{ row_a: string; row_b: string }>).map((r) => `${r.row_a}|${r.row_b}`)),
+    learned: new Set((same.rows as Array<{ text: string; account: string }>).map((r) => learnedKey(r.text, r.account))),
+  };
+}
+
+async function loadPairContext(db: SpendingDb, userId: string): Promise<Required<PairContext>> {
+  const decisions = await loadDecisions(db, userId);
+  const merchants = await db.query(
+    `SELECT DISTINCT bt.bank_account_id AS account, COALESCE(bt.merchant_name, bt.description, '') AS merchant
+       FROM bank_transactions bt
+       JOIN bank_accounts ba ON ba.id = bt.bank_account_id AND ba.user_id = bt.user_id
+      WHERE bt.user_id = $1 AND bt.transaction_type = 'debit' AND ba.account_type = 'credit_card'`,
+    [userId],
+  );
+  const bought = new Map<string, string[]>();
+  for (const r of merchants.rows as Array<{ account: string; merchant: string }>) {
+    const list = bought.get(r.account) ?? [];
+    list.push(r.merchant);
+    bought.set(r.account, list);
+  }
+  return { ...decisions, bought, firstName: await loadFirstName(db, userId) };
+}
+
+/** Possible matches the user should decide, over all dates. */
+export async function suggestMatches(db: SpendingDb, userId: string): Promise<Suggestion[]> {
+  const rows = await loadRows(db, userId, null);
+  return analyzePairs(rows, await loadPairContext(db, userId)).suggestions;
+}
+
+async function loadFirstName(db: SpendingDb, userId: string): Promise<string | null> {
+  const r = await db.query(`SELECT first_name FROM users WHERE user_id = $1`, [userId]);
+  return (r.rows[0] as { first_name?: string | null } | undefined)?.first_name ?? null;
+}
+
+/** Apply the user's payee choices outside a full reconcile. */
+export async function applyPayeeRulesForUser(db: SpendingDb, userId: string): Promise<number> {
+  const firstName = await loadFirstName(db, userId);
+  return applyPayeeRules(db, userId, (text) => namesUser(text, firstName));
+}
+
 /**
- * Load one user's rows from `fromDate` and flag duplicates. Returns how many
- * rows were newly flagged. Every statement is scoped by user.
+ * Undo links to rows that no longer exist (an account was removed, or Plaid
+ * dropped a pending row), so a statement row is not left hidden or left out
+ * of spending. Alerts and taps stay flagged: a dropped hold must not come back.
  */
-export async function reconcileUser(db: SpendingDb, userId: string, fromDate: string): Promise<number> {
+async function clearStaleLinks(db: SpendingDb, userId: string): Promise<void> {
+  await db.query(
+    `UPDATE bank_transactions bt
+        SET is_duplicate = false, duplicate_of = NULL, updated_at = CURRENT_TIMESTAMP
+      WHERE bt.user_id = $1 AND bt.source = 'statement' AND bt.duplicate_of IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM bank_transactions o WHERE o.user_id = $1 AND o.id = bt.duplicate_of)`,
+    [userId],
+  );
+  const stale = await db.query(
+    `SELECT bt.id, bt.source, bt.amount, bt.transaction_type, COALESCE(bt.description, '') AS description, ba.account_type
+       FROM bank_transactions bt
+       JOIN bank_accounts ba ON ba.id = bt.bank_account_id AND ba.user_id = bt.user_id
+      WHERE bt.user_id = $1 AND bt.paired_with IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM bank_transactions o WHERE o.user_id = $1 AND o.id = bt.paired_with)`,
+    [userId],
+  );
+  for (const r of stale.rows as Array<Record<string, unknown>>) {
+    const kind =
+      r.source === 'statement'
+        ? statementSpendKind(String(r.account_type) as StatementAccountType, {
+            description: String(r.description),
+            amount: Number(r.amount),
+            direction: r.transaction_type === 'credit' ? 'credit' : 'debit',
+          })
+        : null;
+    await db.query(
+      `UPDATE bank_transactions
+          SET paired_with = NULL, spend_kind = COALESCE($3, spend_kind), updated_at = CURRENT_TIMESTAMP
+        WHERE user_id = $1 AND id = $2`,
+      [userId, r.id, kind],
+    );
+  }
+}
+
+async function loadRows(db: SpendingDb, userId: string, fromDate: string | null): Promise<ReconcileRow[]> {
   const result = await db.query(
     `SELECT bt.id, bt.source, bt.transaction_date::text AS date, bt.amount, bt.transaction_type,
             ba.currency, ba.account_number_last4, COALESCE(bt.merchant_name, bt.description, '') AS merchant,
-            bt.is_duplicate, bt.pending, bt.bank_account_id, ba.account_type, bt.spend_kind,
+            bt.is_duplicate, bt.pending, bt.bank_account_id, ba.account_type, ba.bank_name, bt.spend_kind,
             COALESCE(bt.description, '') AS description, bt.paired_with
        FROM bank_transactions bt
        JOIN bank_accounts ba ON ba.id = bt.bank_account_id AND ba.user_id = bt.user_id
       WHERE bt.user_id = $1
         AND bt.source IN ('plaid', 'statement', 'gmail', 'shortcut')
-        AND bt.transaction_date >= ($2::date - ${MAX_DAY_GAP})`,
+        AND ($2::date IS NULL OR bt.transaction_date >= ($2::date - ${Math.max(MAX_DAY_GAP, PAYMENT_DAY_GAP)}))`,
     [userId, fromDate],
   );
-  const rows: ReconcileRow[] = (result.rows as Array<Record<string, unknown>>).map((r) => ({
+  return (result.rows as Array<Record<string, unknown>>).map((r) => ({
     id: String(r.id),
     source: String(r.source) as SpendSource,
     date: String(r.date),
@@ -257,11 +539,22 @@ export async function reconcileUser(db: SpendingDb, userId: string, fromDate: st
     pending: r.pending === true,
     accountId: String(r.bank_account_id),
     accountType: r.account_type == null ? null : String(r.account_type),
+    bankName: r.bank_name == null ? null : String(r.bank_name),
     kind: r.spend_kind == null ? null : String(r.spend_kind),
     description: String(r.description ?? ''),
     pairedWith: r.paired_with == null ? null : String(r.paired_with),
   }));
-  const dups = findDuplicates(rows);
+}
+
+/**
+ * Load one user's rows from `fromDate` and flag duplicates. Returns how many
+ * rows were newly flagged. Every statement is scoped by user.
+ */
+export async function reconcileUser(db: SpendingDb, userId: string, fromDate: string): Promise<number> {
+  await clearStaleLinks(db, userId);
+  const rows = await loadRows(db, userId, fromDate);
+  const ctx = await loadPairContext(db, userId);
+  const dups = findDuplicates(rows, ctx.separate);
   for (const d of dups) {
     await db.query(
       `UPDATE bank_transactions
@@ -270,7 +563,7 @@ export async function reconcileUser(db: SpendingDb, userId: string, fromDate: st
       [userId, d.id, d.duplicateOf],
     );
   }
-  const superseded = findSuperseded(rows, new Set(dups.map((d) => d.id)));
+  const superseded = findSuperseded(rows, new Set(dups.map((d) => d.id)), ctx.separate);
   if (superseded.length > 0) {
     await db.query(
       `UPDATE bank_transactions
@@ -282,11 +575,9 @@ export async function reconcileUser(db: SpendingDb, userId: string, fromDate: st
 
   // Pairs, over rows that are still live after the duplicate pass.
   const flagged = new Set([...dups.map((d) => d.id), ...superseded]);
-  const nameResult = await db.query(`SELECT first_name FROM users WHERE user_id = $1`, [userId]);
-  const firstName = (nameResult.rows[0] as { first_name?: string | null } | undefined)?.first_name ?? null;
   const pairs = findPairs(
     rows.filter((r) => !flagged.has(r.id)),
-    firstName,
+    ctx,
   );
   for (const p of pairs) {
     await db.query(
@@ -296,5 +587,6 @@ export async function reconcileUser(db: SpendingDb, userId: string, fromDate: st
       [userId, p.id, p.kind, p.pairedWith],
     );
   }
+  await applyPayeeRules(db, userId, (text) => namesUser(text, ctx.firstName));
   return dups.length + superseded.length;
 }

@@ -77,6 +77,20 @@ async function clean(c: Awaited<ReturnType<typeof openSpendingDb>>) {
       { symbol: 'MF:100001', shares: 50, broker_account_id: 'mf-folios', currency: 'INR' },
     ]);
 
+    // Shares carry no cost in a statement: stored as unknown (average_price 0,
+    // invested and pnl NULL), never as cost = price. The fund's cost is known.
+    // The account type is the kind of account the statement lists it under.
+    const money = await c.query(
+      `SELECT symbol, account_type, average_price::float AS avg, total_invested::float AS invested, pnl::float AS pnl, current_value::float AS value
+         FROM holdings WHERE user_id = $1 AND broker_source = 'cas' ORDER BY symbol`,
+      [USER],
+    );
+    expect(money.rows).toEqual([
+      { symbol: 'AAA.NS', account_type: 'demat', avg: 0, invested: null, pnl: null, value: 1400 },
+      { symbol: 'BBB.NS', account_type: 'demat', avg: 0, invested: null, pnl: null, value: 500 },
+      { symbol: 'MF:100001', account_type: 'mutual_fund_folio', avg: 18, invested: 900, pnl: 100, value: 1000 },
+    ]);
+
     // An older statement arriving later is history only.
     const oct = cas('2026-10-31', [demat('00000001', [['INE000000011', 'AAA', '1']])]);
     expect((await applyParsedCas(db, USER, await newImport(c), oct, '2026-12-21')).status).toBe('history');
@@ -122,6 +136,11 @@ async function clean(c: Awaited<ReturnType<typeof openSpendingDb>>) {
     }]]));
     const h = await c.query(`SELECT current_price::float AS p, current_value::float AS v, company_name FROM holdings WHERE user_id = $1 AND broker_source = 'cas'`, [USER]);
     expect(h.rows[0]).toEqual({ p: 110, v: 1100, company_name: 'Example Flexi Cap Fund - Direct Growth' });
+    // The NAV job moves the gain of a known cost and leaves an unknown one unknown.
+    expect((await c.query(`SELECT pnl::float AS pnl FROM holdings WHERE user_id = $1 AND broker_source = 'cas'`, [USER])).rows[0]).toEqual({ pnl: 100 });
+    await c.query(`UPDATE holdings SET average_price = 0, total_invested = NULL, pnl = NULL WHERE user_id = $1 AND broker_source = 'cas'`, [USER]);
+    await applyNavs(db, new Map([['INF000000021', { amfiCode: '100001', isin: 'INF000000021', nav: 111, date: '2026-12-20' }]]));
+    expect((await c.query(`SELECT pnl, current_value::float AS v FROM holdings WHERE user_id = $1 AND broker_source = 'cas'`, [USER])).rows[0]).toEqual({ pnl: null, v: 1110 });
     const f = await c.query(`SELECT amc FROM mf_folios WHERE user_id = $1`, [USER]);
     expect(f.rows[0]).toEqual({ amc: 'Example Mutual Fund' });
     // Any fund house AMFI lists is learned, with no seed or code change.
@@ -130,6 +149,10 @@ async function clean(c: Awaited<ReturnType<typeof openSpendingDb>>) {
     const amc = await c.query(`SELECT id FROM mf_amcs WHERE lower(name) = 'example mutual fund'`);
     expect(amc.rows[0]).toEqual({ id: 'example-mutual-fund' });
     await c.query(`DELETE FROM mf_amcs WHERE id = 'example-mutual-fund'`);
+    // Each run records that day's NAV (the fund's price line).
+    const hist = await c.query(`SELECT nav_date::text AS d, nav::float AS nav FROM mf_nav_history WHERE isin = 'INF000000021' ORDER BY nav_date`);
+    expect(hist.rows).toEqual([{ d: '2026-12-19', nav: 110 }, { d: '2026-12-20', nav: 111 }]);
+    await c.query(`DELETE FROM mf_nav_history WHERE isin = 'INF000000021'`);
     await c.query(`DELETE FROM mf_schemes WHERE isin = 'INF000000021'`);
   });
 

@@ -230,3 +230,32 @@ describe('buildSpendingPeriod', () => {
     expect(off.previousTotals).toBeNull();
   });
 });
+
+describe('buildSpendingPeriod: one merchant written several ways', () => {
+  const period = resolved({ from: '2026-12-01', to: '2026-12-07' });
+
+  it('groups web, store-number and branch-code spellings; the rows keep their own text', () => {
+    const out = buildSpendingPeriod(
+      dataOf([
+        row({ date: '2026-12-01', amount: 30, merchant: 'NORTHWIND.CA' }),
+        row({ date: '2026-12-02', amount: 20, merchant: 'NORTHWIND.CA' }),
+        row({ date: '2026-12-03', amount: 50, merchant: 'NORTHWIND STORE #1234' }),
+        row({ date: '2026-12-04', amount: 15, merchant: 'NORTHWIND GARDEN CENTRE' }),
+        row({ date: '2026-11-25', amount: 40, merchant: 'NORTHWIND SUPERCENTER #88' }),
+      ]),
+      period,
+      NOW,
+      TZ,
+    );
+    expect(out.byMerchant.map((m) => [m.merchantKey, m.merchant, m.total, m.count, m.previousTotal])).toEqual([
+      ['NORTHWIND', 'NORTHWIND', 100, 3, 40],
+      ['NORTHWIND GARDEN CENTRE', 'NORTHWIND GARDEN CENTRE', 15, 1, 0],
+    ]);
+    expect(out.transactions.map((t) => [t.merchant, t.merchantKey])).toEqual([
+      ['NORTHWIND GARDEN CENTRE', 'NORTHWIND GARDEN CENTRE'],
+      ['NORTHWIND STORE #1234', 'NORTHWIND'],
+      ['NORTHWIND.CA', 'NORTHWIND'],
+      ['NORTHWIND.CA', 'NORTHWIND'],
+    ]);
+  });
+});

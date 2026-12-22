@@ -199,7 +199,7 @@ describe('expectNoOtherUser markers (unit)', () => {
       expect(Number(lookbackGt5.rows[0].age)).toBeGreaterThan(5);
     });
 
-    it('has holding edge cases: no price, null security_id, ETF, INE Unclassified, cost=price', async () => {
+    it('has holding edge cases: no price, null security_id, ETF, INE Unclassified, unknown cost', async () => {
       const client = getToolsClient();
 
       const noPrice = await client.query(
@@ -238,14 +238,14 @@ describe('expectNoOtherUser markers (unit)', () => {
       expect(ine.rows[0].isin).toBe('INETOOLS0001');
 
       const flat = await client.query(
-        `SELECT symbol, average_price, current_price FROM holdings
+        `SELECT symbol, average_price, total_invested FROM holdings
           WHERE user_id = $1 AND symbol = $2`,
         [TOOLS_USER.A, TOOLS_SYMBOL.FLAT],
       );
       expect(flat.rows).toHaveLength(1);
-      expect(Number(flat.rows[0].average_price)).toBe(
-        Number(flat.rows[0].current_price),
-      );
+      // Unknown cost as the writers store it: average_price 0, total_invested NULL.
+      expect(Number(flat.rows[0].average_price)).toBe(0);
+      expect(flat.rows[0].total_invested).toBeNull();
     });
 
     it('has one symbol listed on two exchanges (TSHOP)', async () => {

@@ -1,0 +1,184 @@
+/**
+ * Whether money to or from a payee counts.
+ *
+ * E-transfers to other people count as spending unless the user turns that
+ * off (payee '*'). Any payee can be marked: 'leave_out' (own account, own
+ * money, a card payment), 'count', or 'refund' (a deposit that gives back
+ * spending). This is also how wording our rules can't read gets corrected. Runs at
+ * the end of every reconcile, so it covers Plaid, statements and alerts alike.
+ * Rows paired with their other half are settled and never touched.
+ */
+import { normalizeMerchantKey, resolveCategory } from './categories.js';
+import { loadCategoryContext, withTransaction, type SpendingDb, type SpendingPool } from './db.js';
+import { isPersonTransfer, isReturnedTransfer, personTransferName } from './personTransfer.js';
+import type { SpendKind } from './plaidSync.js';
+
+export type Direction = 'debit' | 'credit';
+export type TreatAs = 'count' | 'leave_out' | 'refund';
+/** payee_key of the user's default for payments to people. */
+export const PEOPLE_DEFAULT = '*';
+/** `${direction}|${payee key}` -> choice */
+export type PayeeRules = ReadonlyMap<string, TreatAs>;
+
+export async function loadPayeeRules(db: SpendingDb, userId: string): Promise<PayeeRules> {
+  const r = await db.query(`SELECT payee_key, direction, treat_as FROM payee_rules WHERE user_id = $1`, [userId]);
+  return new Map(
+    (r.rows as Array<{ payee_key: string; direction: string; treat_as: TreatAs }>).map((x) => [`${x.direction}|${x.payee_key}`, x.treat_as]),
+  );
+}
+
+/** The exact payee, else the longest rule of 2+ words the name starts with. */
+export function payeeRule(rules: PayeeRules, direction: Direction, key: string): TreatAs | undefined {
+  const words = key.split(' ');
+  for (let n = words.length; n >= 1; n -= 1) {
+    if (n === 1 && words.length > 1) break;
+    const hit = rules.get(`${direction}|${words.slice(0, n).join(' ')}`);
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
+export type PayeeRow = {
+  direction: Direction;
+  kind: SpendKind;
+  description: string;
+  payee: string;
+  /** The line names the account holder, so it is their own account. */
+  toSelf: boolean;
+  isCard: boolean;
+};
+
+/** Pure: the kind an unpaired row should have. */
+export function payeeKind(row: PayeeRow, rules: PayeeRules): SpendKind {
+  const rule = payeeRule(rules, row.direction, normalizeMerchantKey(row.payee));
+  if (row.direction === 'debit') {
+    if (rule) return rule === 'leave_out' ? 'transfer' : 'purchase';
+    if (!isPersonTransfer(row.description) || row.toSelf || (row.kind !== 'other' && row.kind !== 'purchase')) return row.kind;
+    return rules.get(`debit|${PEOPLE_DEFAULT}`) === 'leave_out' ? 'other' : 'purchase';
+  }
+  if (row.isCard) return rule ? (rule === 'leave_out' ? 'payment' : 'refund') : row.kind;
+  if (rule) return rule === 'count' ? 'income' : rule === 'refund' ? 'refund' : 'transfer';
+  return row.kind === 'other' && isReturnedTransfer(row.description) ? 'refund' : row.kind;
+}
+
+/** Bring one user's unpaired rows in line with the rules. Returns rows changed. */
+export async function applyPayeeRules(
+  db: SpendingDb,
+  userId: string,
+  namesUser: (description: string) => boolean,
+): Promise<number> {
+  const rules = await loadPayeeRules(db, userId);
+  const result = await db.query(
+    `SELECT bt.id, bt.transaction_type, bt.spend_kind, bt.merchant_name, COALESCE(bt.description, '') AS description,
+            ba.account_type
+       FROM bank_transactions bt
+       JOIN bank_accounts ba ON ba.id = bt.bank_account_id AND ba.user_id = bt.user_id
+      WHERE bt.user_id = $1 AND bt.source IN ('plaid', 'gmail', 'statement', 'shortcut')
+        AND bt.paired_with IS NULL AND bt.amount <> 0
+        AND bt.spend_kind IN ('purchase', 'refund', 'income', 'transfer', 'other', 'payment')`,
+    [userId],
+  );
+  const changes: Array<{ id: string; kind: SpendKind; payee: string; description: string }> = [];
+  for (const r of result.rows as Array<Record<string, unknown>>) {
+    const description = String(r.description);
+    const payee = isPersonTransfer(description) ? personTransferName(description) : String(r.merchant_name ?? description);
+    const current = r.spend_kind as SpendKind;
+    const kind = payeeKind(
+      { direction: r.transaction_type === 'credit' ? 'credit' : 'debit', kind: current, description, payee, toSelf: namesUser(description), isCard: r.account_type === 'credit_card' },
+      rules,
+    );
+    if (kind !== current || (r.merchant_name !== payee && isPersonTransfer(description))) {
+      changes.push({ id: String(r.id), kind, payee, description });
+    }
+  }
+  if (changes.length === 0) return 0;
+  const categories = await loadCategoryContext(db, userId);
+  const decided = changes.map((c) => {
+    const spend = c.kind === 'purchase' || c.kind === 'refund';
+    return { ...c, ...(spend ? resolveCategory({ merchant: c.payee, ...categories }) : { category: 'other', source: null }) };
+  });
+  for (let i = 0; i < decided.length; i += 500) {
+    const batch = decided.slice(i, i + 500);
+    await db.query(
+      `UPDATE bank_transactions bt
+          SET spend_kind = c.kind, merchant_name = c.payee, category = c.category, category_source = c.source,
+              updated_at = CURRENT_TIMESTAMP
+         FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[]) AS c(id, kind, payee, category, source)
+        WHERE bt.user_id = $1 AND bt.id = c.id AND bt.paired_with IS NULL`,
+      [userId, batch.map((c) => c.id), batch.map((c) => c.kind), batch.map((c) => c.payee.slice(0, 200)), batch.map((c) => c.category), batch.map((c) => c.source)],
+    );
+  }
+  return decided.length;
+}
+
+/** Save the user's choice for a payee and apply it. Null when the name has no letters. */
+export async function setPayeeRule(
+  pool: SpendingPool,
+  userId: string,
+  payee: string,
+  direction: Direction,
+  treatAs: TreatAs,
+  apply: (db: SpendingDb) => Promise<number>,
+): Promise<number | null> {
+  const key = payee === PEOPLE_DEFAULT ? PEOPLE_DEFAULT : normalizeMerchantKey(payee);
+  if (!key) return null;
+  return withTransaction(pool, async (db) => {
+    await db.query(
+      `INSERT INTO payee_rules (user_id, payee_key, direction, treat_as) VALUES ($1, $2, $3, $4)
+       ON CONFLICT (user_id, payee_key, direction)
+       DO UPDATE SET treat_as = EXCLUDED.treat_as, updated_at = CURRENT_TIMESTAMP`,
+      [userId, key, direction, treatAs],
+    );
+    return apply(db);
+  });
+}
+
+export type LeftOutPayee = {
+  payee: string;
+  direction: Direction;
+  /** What counting it makes it. */
+  countAs: 'spending' | 'income' | 'refund';
+  currency: string;
+  count: number;
+  total: number;
+  lastDate: string;
+};
+
+export const LEFT_OUT_LIMIT = 100;
+
+/**
+ * Unpaired money movement that counts nowhere, grouped by payee, largest
+ * first. Card payments with no bank side are here too: a refund whose wording
+ * was read as a payment can be corrected.
+ */
+export async function listLeftOut(db: SpendingDb, userId: string): Promise<LeftOutPayee[]> {
+  const result = await db.query(
+    `SELECT COALESCE(bt.merchant_name, bt.description, '') AS payee, bt.transaction_type, ba.currency, ba.account_type, bt.amount,
+            bt.transaction_date::text AS date
+       FROM bank_transactions bt
+       JOIN bank_accounts ba ON ba.id = bt.bank_account_id AND ba.user_id = bt.user_id
+      WHERE bt.user_id = $1 AND bt.source IN ('plaid', 'gmail', 'statement', 'shortcut')
+        AND bt.is_duplicate IS NOT TRUE AND bt.paired_with IS NULL AND bt.amount <> 0
+        AND (bt.spend_kind IN ('other', 'transfer') OR (bt.spend_kind = 'payment' AND bt.transaction_type = 'credit'))
+      ORDER BY bt.transaction_date DESC, bt.id`,
+    [userId],
+  );
+  const groups = new Map<string, LeftOutPayee & { cents: number }>();
+  for (const r of result.rows as Array<Record<string, unknown>>) {
+    const payee = String(r.payee).slice(0, 200);
+    const key = normalizeMerchantKey(payee);
+    if (!key) continue;
+    const direction: Direction = r.transaction_type === 'credit' ? 'credit' : 'debit';
+    const currency = String(r.currency).toUpperCase();
+    const countAs = direction === 'debit' ? 'spending' : r.account_type === 'credit_card' ? 'refund' : 'income';
+    const id = `${countAs}|${currency}|${key}`;
+    const g = groups.get(id) ?? { payee, direction, countAs, currency, count: 0, total: 0, lastDate: String(r.date), cents: 0 };
+    g.count += 1;
+    g.cents += Math.round(Number(r.amount) * 100);
+    groups.set(id, g);
+  }
+  return [...groups.values()]
+    .sort((a, b) => b.cents - a.cents || a.payee.localeCompare(b.payee))
+    .slice(0, LEFT_OUT_LIMIT)
+    .map(({ cents, ...g }) => ({ ...g, total: cents / 100 }));
+}

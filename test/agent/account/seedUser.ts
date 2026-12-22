@@ -8,7 +8,7 @@ import { encryptToken } from '../../../src/agent/tokenCrypto';
 
 export const SECRET_MARK = 'SECRETMARK';
 
-/** Every table that holds per-user rows as of migration 021. */
+/** Every table that holds per-user rows as of migration 022. */
 export const KNOWN_USER_TABLES = [
   'bank_accounts',
   'bank_transactions',
@@ -25,16 +25,19 @@ export const KNOWN_USER_TABLES = [
   'gmail_oauth_states',
   'gmail_parse_templates',
   'gmail_review_rules',
+  'holding_sector_choices',
   'holding_snapshots',
   'holdings',
   'india_demat_accounts',
   'india_identities',
   'insight_preferences',
   'investment_transactions',
+  'match_decisions',
   'merchant_categories',
   'messages',
   'mf_folios',
   'mf_transactions',
+  'payee_rules',
   'pending_actions',
   'plaid_items',
   'portfolio_snapshots',
@@ -172,6 +175,8 @@ export async function seedFullUser(c: Client, userId: string, tag: string, secur
   await q(`INSERT INTO merchant_categories (user_id, merchant_key, category) VALUES ($1, 'EXAMPLE GROCER', 'groceries')`, [userId]);
   await q(`INSERT INTO user_categories (user_id, key, label) VALUES ($1, 'c_pets', 'Pets')`, [userId]);
   await q(`INSERT INTO category_keyword_rules (user_id, keyword, category, priority) VALUES ($1, 'EXAMPLE PET*', 'c_pets', 5)`, [userId]);
+  await q(`INSERT INTO match_decisions (user_id, row_a, decision) VALUES ($1, 'bt_example', 'separate')`, [userId]);
+  await q(`INSERT INTO payee_rules (user_id, payee_key, direction, treat_as) VALUES ($1, 'EXAMPLE PERSON', 'debit', 'leave_out')`, [userId]);
   await q(`INSERT INTO widget_tokens (user_id, label, token_hash) VALUES ($1, 'Kitchen display', $2)`, [userId, hash64('b')]);
   await q(`INSERT INTO capture_tokens (user_id, label, token_hash) VALUES ($1, 'Phone', $2)`, [userId, hash64('c')]);
   await q(
@@ -227,6 +232,7 @@ export async function seedFullUser(c: Client, userId: string, tag: string, secur
   );
   await q(`INSERT INTO user_memories (user_id, text) VALUES ($1, 'Prefers amounts in CAD')`, [userId]);
 
+  await q(`INSERT INTO holding_sector_choices (user_id, holding_key, sector) VALUES ($1, 'INE000X01011', 'Industrials')`, [userId]);
   await q(`INSERT INTO insight_preferences (user_id, kind, key) VALUES ($1, 'muted', 'renewal_due'), ($1, 'dismissed', 'fx_fee:CAD:2026-12')`, [userId]);
   await q(
     `INSERT INTO recurring_cancel_plans (user_id, series_id, merchant_key, currency, cadence, amount) VALUES ($1, 'rec_0123456789abcdef', 'EXAMPLE STREAM', 'CAD', 'monthly', 14.99)`,

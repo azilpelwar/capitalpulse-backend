@@ -165,12 +165,17 @@ const SORT_ORDER = {
     expect(orphan?.sector).toBe('Unclassified');
   });
 
-  it('sets gain null + cost basis footnote when cost equals price [test]', async () => {
+  it('sets gain and cost basis null + footnote when the cost is unknown [test]', async () => {
     const result = await holdings({});
     const flat = result.rows.find((r) => r.symbol === TOOLS_SYMBOL.FLAT);
     expect(flat).toBeDefined();
+    expect((flat as { costBasis?: unknown } | undefined)?.costBasis).toBeNull();
     expect(flat?.unrealizedGain).toBeNull();
     expect(flat?.unrealizedGainPct).toBeNull();
+    // A known cost that happens to equal the price is a real gain of zero.
+    const known = result.rows.find((r) => r.symbol === TOOLS_SYMBOL.AAPL);
+    expect((known as { costBasis?: unknown } | undefined)?.costBasis).toEqual(expect.any(Number));
+    expect(known?.unrealizedGain).not.toBeNull();
     expect(result.footnotes).toEqual(
       expect.arrayContaining(['cost basis unavailable']),
     );

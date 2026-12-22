@@ -16,6 +16,7 @@ import {
 } from '../contract.js';
 import type { ToolDb } from '../tools/registry.js';
 import {
+  holdingAccountTypeLabelSql,
   holdingSectorSql,
   unclassifiedSector,
 } from '../tools/shared/classification.js';
@@ -906,7 +907,7 @@ async function buildAllocationChart(
         case 'sector':
           return holdingSectorSql('h');
         case 'account_type':
-          return `COALESCE(pa.account_type, 'Manual')`;
+          return holdingAccountTypeLabelSql('h', 'pa');
         default: {
           // `holding` is handled above; keep exhaustiveness.
           const _exhaustive: never = groupBy;

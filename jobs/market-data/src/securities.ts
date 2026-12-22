@@ -148,6 +148,36 @@ async function insertSecurity(
   }
 }
 
+const ISIN = /^[A-Z]{2}[A-Z0-9]{9}[0-9]$/;
+
+/**
+ * A statement import that knows only the ISIN stores it as the symbol (India
+ * CAS). When a security with that ISIN is already listed under its ticker in
+ * the same market, use that one, so the holding shares its sector, price and
+ * logo instead of getting a second row that has no ISIN (uq_securities_isin)
+ * and can never be classified.
+ */
+async function useListedSymbol<T extends { market: Market; symbol: string; exchange: string | null; isin: string | null }>(
+  pool: DbPool,
+  mapped: T,
+): Promise<T> {
+  if (!ISIN.test(mapped.symbol)) {
+    return mapped;
+  }
+  const isin = mapped.isin ?? mapped.symbol;
+  const listed = await pool.query<{ symbol: string; exchange: string | null }>(
+    `SELECT symbol, exchange FROM securities
+     WHERE isin = $1 AND market = $2 AND symbol <> $3
+     ORDER BY id LIMIT 1`,
+    [isin, mapped.market, mapped.symbol],
+  );
+  const hit = listed.rows[0];
+  if (!hit) {
+    return mapped;
+  }
+  return { ...mapped, symbol: hit.symbol, exchange: hit.exchange ?? mapped.exchange, isin };
+}
+
 export async function syncSecurities(
   pool: DbPool,
   stats: JobStats,
@@ -176,16 +206,17 @@ export async function syncSecurities(
     row: { symbol: string; currency: string; exchange: string | null; isin: string | null; name: string | null },
     logContext: Record<string, unknown>,
   ): Promise<number> => {
-    const mapped = mapHolding({
+    const holdingMap = mapHolding({
       symbol: row.symbol,
       currency: row.currency,
       exchange: row.exchange,
       isin: row.isin,
     });
-    if (mapped.skip) {
-      log(mapped.cash ? 'info' : 'warn', { event: 'holding_skipped', ...logContext, message: mapped.reason });
+    if (holdingMap.skip) {
+      log(holdingMap.cash ? 'info' : 'warn', { event: 'holding_skipped', ...logContext, message: holdingMap.reason });
       return 0;
     }
+    const mapped = await useListedSymbol(pool, holdingMap);
     const key = `${mapped.market}:${mapped.symbol}`;
     let securityId: number;
     if (!seen.has(key)) {

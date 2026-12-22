@@ -16,6 +16,7 @@
  * The broker is never inferred from the account number.
  */
 import { withTransaction, type SpendingDb, type SpendingPool } from '../spending/db.js';
+import { accountTypeDemat, accountTypeMfFolio, mergeAccountTypes } from '../tools/shared/classification.js';
 import type { ParsedAccount, ParsedCas, ParsedFolioScheme } from './types.js';
 
 export const MF_FOLIOS_KEY = 'mf-folios';
@@ -241,6 +242,14 @@ async function portfolioIdFor(db: SpendingDb, userId: string): Promise<number> {
   return (created.rows[0] as { id: number }).id;
 }
 
+/**
+ * Symbol of a statement position. A share has its ticker when the statement
+ * or the exchange list knows it. Everything else gets an internal code, not a
+ * ticker: `MF:<AMFI code or ISIN>` for a fund, `BOND:<ISIN>` for a bond, and
+ * the bare ISIN for a share with no ticker yet. isSyntheticSymbol in
+ * src/shared/holding-classification.js recognises exactly these shapes, and
+ * GET /portfolio shows the name instead (`displaySymbol`).
+ */
 export function holdingSymbol(p: { kind: string; isin: string | null; symbol: string | null; exchange: string | null; amfi: string | null }): string {
   if (p.kind === 'EQ') {
     if (p.symbol) return `${p.symbol}${(p.exchange ?? '').toUpperCase() === 'BSE' ? '.BO' : '.NS'}`.slice(0, 50);
@@ -286,6 +295,7 @@ export async function rebuildCasHoldings(db: SpendingDb, userId: string): Promis
     symbol: string; kind: string; isin: string | null; name: string | null; exchange: string | null;
     units: number; value: number; cost: number | null; price: number | null;
     accountKey: string; accountName: string; institution: string; places: Set<string>; folios: Set<string>;
+    accountTypes: Set<string>;
   };
   const bySymbol = new Map<string, Agg>();
 
@@ -309,13 +319,18 @@ export async function rebuildCasHoldings(db: SpendingDb, userId: string): Promis
     }
     const accountName = a.kind === 'mf_folios' ? 'Mutual fund folios' : `${a.broker_name ?? 'Demat'}${mask(a.client_id)}`.slice(0, 255);
     const institution = a.kind === 'mf_folios' ? 'CAS (mutual funds)' : `CAS (${a.depository ?? 'demat'})`;
+    // The kind of account the statement lists the position under.
+    const accountType = a.kind === 'mf_folios' ? accountTypeMfFolio() : accountTypeDemat();
 
     for (const r of rows) {
       const units = Number(r.units);
       if (!(units > 0)) continue;
       const price = r.price != null ? Number(r.price) : null;
       const value = r.value != null ? Number(r.value) : price != null ? units * price : 0;
-      const cost = r.cost != null ? Number(r.cost) : null;
+      // A statement with no cost for a lot (every share and bond; some fund
+      // lots) leaves the cost unknown. A cost of 0 is "not reported" too.
+      const rawCost = r.cost != null ? Number(r.cost) : null;
+      const cost = rawCost != null && Number.isFinite(rawCost) && rawCost > 0 ? rawCost : null;
       const symbol = holdingSymbol(r);
       const agg = bySymbol.get(symbol);
       if (!agg) {
@@ -324,6 +339,7 @@ export async function rebuildCasHoldings(db: SpendingDb, userId: string): Promis
           units, value, cost, price,
           accountKey: a.account_key, accountName, institution,
           places: new Set([accountName]), folios: new Set(r.folio ? [r.folio] : []),
+          accountTypes: new Set([accountType]),
         });
         continue;
       }
@@ -333,6 +349,7 @@ export async function rebuildCasHoldings(db: SpendingDb, userId: string): Promis
       agg.cost = agg.cost != null && cost != null ? agg.cost + cost : null;
       agg.price = agg.price ?? price;
       agg.places.add(accountName);
+      agg.accountTypes.add(accountType);
       if (r.folio) agg.folios.add(r.folio);
     }
   }
@@ -341,8 +358,13 @@ export async function rebuildCasHoldings(db: SpendingDb, userId: string): Promis
   const portfolioId = await portfolioIdFor(db, userId);
   for (const h of bySymbol.values()) {
     const price = h.price ?? (h.units > 0 ? h.value / h.units : 0);
-    const avg = h.cost != null && h.units > 0 ? h.cost / h.units : price;
-    const invested = h.cost ?? h.units * avg;
+    // Unknown cost is stored as average_price 0 with total_invested and pnl
+    // NULL (the convention of plaid-integration/cost-basis.js; average_price
+    // is NOT NULL). It is never filled in with the current price: that reads
+    // as a gain of exactly zero.
+    const costKnown = h.cost != null && h.units > 0;
+    const avg = costKnown ? (h.cost as number) / h.units : 0;
+    const invested = costKnown ? (h.cost as number) : null;
     const several = h.places.size > 1;
     const notes = [
       h.folios.size ? `Folio ${[...h.folios].join(', ')}` : null,
@@ -359,8 +381,8 @@ export async function rebuildCasHoldings(db: SpendingDb, userId: string): Promis
       `INSERT INTO holdings
          (user_id, portfolio_id, symbol, company_name, shares, average_price, current_price, currency,
           broker_source, broker_account_id, isin, exchange, product, account_name, institution_name,
-          total_invested, current_value, pnl, notes, security_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, 'INR', 'cas', $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
+          total_invested, current_value, pnl, notes, security_id, account_type)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'INR', 'cas', $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)`,
       [
         userId,
         portfolioId,
@@ -375,11 +397,12 @@ export async function rebuildCasHoldings(db: SpendingDb, userId: string): Promis
         h.kind,
         several ? 'Several CAS accounts' : h.accountName,
         h.institution,
-        round2(invested),
+        invested != null ? round2(invested) : null,
         round2(h.value),
-        round2(h.value - invested),
+        invested != null ? round2(h.value - invested) : null,
         notes ? notes.slice(0, 1000) : null,
         securityId,
+        mergeAccountTypes([...h.accountTypes]),
       ],
     );
   }
