@@ -8,6 +8,7 @@ import type { Client } from 'pg';
 import { handleSmartInsights } from '../../../src/agent/handlers/smartInsights';
 import {
   buildSystemPrompt,
+  changeHash,
   checkModelOutput,
   factsHash,
   MAX_INSIGHTS,
@@ -123,6 +124,22 @@ describe('factsHash', () => {
     b.items[0]!.note = 'changed';
     expect(factsHash(a)).not.toBe(factsHash(b));
   });
+
+  it('changeHash leaves out what moves with prices alone', () => {
+    const a = pack();
+    const b = pack();
+    b.items[0]!.values[0] = { ...b.items[0]!.values[0]!, value: 1, volatile: true };
+    a.items[0]!.values[0] = { ...a.items[0]!.values[0]!, volatile: true };
+    b.items.push({ id: 'mover:1', kind: 'big_mover', note: '', flagged: true, volatile: true, values: [] });
+    expect(changeHash(a)).toBe(changeHash(b));
+    expect(factsHash(a)).not.toBe(factsHash(b));
+    b.items[1]!.values[1]!.value = 7;
+    expect(changeHash(a)).not.toBe(changeHash(b));
+    // The flag survives parsing; anything but true is not volatile.
+    const parsed = parseFactPack({ page: 'p', currency: 'CAD', items: [{ id: 'a:1', kind: 'k', volatile: true, values: [{ label: 'x', type: 'count', value: 1, volatile: true }, { label: 'y', type: 'count', value: 1, volatile: 'yes' }] }] }) as FactPack;
+    expect(parsed.items[0]).toMatchObject({ volatile: true, values: [{ label: 'x', volatile: true }, { label: 'y' }] });
+    expect(parsed.items[0]!.values[1]!.volatile).toBeUndefined();
+  });
 });
 
 describe('checkModelOutput', () => {
@@ -205,19 +222,23 @@ describe('checkModelOutput', () => {
 
 /** In-memory stand-in for ai_insight_runs and the budget sums. */
 function fakeDb(options: { spentToday?: number; missingTable?: boolean } = {}) {
-  const runs: { user: string; page: string; hash: string; result: string; cost: number; at: string }[] = [];
+  const runs: { user: string; page: string; hash: string; change: string | null; result: string; cost: number; at: string }[] = [];
   const db: ToolDb = {
     query: async (sql: string, values: unknown[] = []) => {
       if (sql.includes('ai_insight_runs') && options.missingTable) throw Object.assign(new Error('missing'), { code: '42P01' });
       if (sql.includes('INSERT INTO ai_insight_runs')) {
-        runs.push({ user: String(values[0]), page: String(values[1]), hash: String(values[2]), result: String(values[3]), cost: Number(values[7]), at: String(values[8]) });
+        // A written run carries its change hash (10 values); a timed-out one does not (9).
+        const full = values.length === 10;
+        const rest = full ? values.slice(4) : values.slice(3);
+        runs.push({ user: String(values[0]), page: String(values[1]), hash: String(values[2]), change: full ? String(values[3]) : null, result: String(rest[0]), cost: Number(rest[4]), at: String(rest[5]) });
         return { rows: [] };
       }
       if (sql.includes('DELETE FROM ai_insight_runs')) return { rows: [] };
       if (sql.includes('SELECT facts_hash')) {
         const mine = runs.filter((run) => run.user === values[0] && run.page === values[1] && run.hash !== 'timed_out');
         const last = mine[mine.length - 1];
-        return { rows: last ? [{ facts_hash: last.hash, result: JSON.parse(last.result), created_at: last.at }] : [] };
+        const today = runs.filter((run) => run.user === values[0] && run.page === values[1] && run.at >= String(values[2])).length;
+        return { rows: last ? [{ facts_hash: last.hash, change_hash: last.change, result: JSON.parse(last.result), created_at: last.at, runs_today: today }] : [] };
       }
       if (sql.includes('FROM ai_insight_runs')) {
         const total = runs.reduce((sum, run) => sum + run.cost, 0);
@@ -265,22 +286,92 @@ describe('smartInsights', () => {
     expect(model.calls).toHaveLength(1);
   });
 
-  it('serves the stored run when the facts changed less than a day ago, and writes again after that', async () => {
+  /** A real change: one more purchase. */
+  const withPurchase = (n: number) => {
+    const p = pack();
+    p.items[1]!.values[1]!.value = 6 + n;
+    return p;
+  };
+  /** Only a value that moves with prices is different. */
+  const withPriceMove = (n: number) => {
+    const p = pack();
+    p.items[0]!.values[0] = { ...p.items[0]!.values[0]!, value: 612.4 + n, volatile: true };
+    return p;
+  };
+
+  it('keeps a run for a day when only prices moved, then writes again', async () => {
     const { db } = fakeDb();
     const model = fakeModel(answer([good]));
-    await smartInsights({ db, ...model, env, now: at('2026-12-22T10:00:00Z') }, 'u1', pack());
-    const changed = pack();
-    changed.items[1]!.note = 'Skip The Dishes, one more order';
-    const soon = await smartInsights({ db, ...model, env, now: at('2026-12-22T18:00:00Z') }, 'u1', changed);
-    expect(soon).toMatchObject({ status: 'stale', generatedAt: '2026-12-22T10:00:00.000Z' });
+    await smartInsights({ db, ...model, env, now: at('2026-12-22T10:00:00Z') }, 'u1', withPriceMove(0));
+    const later = await smartInsights({ db, ...model, env, now: at('2026-12-22T20:00:00Z') }, 'u1', withPriceMove(5));
+    expect(later).toMatchObject({ status: 'stale', generatedAt: '2026-12-22T10:00:00.000Z' });
     expect(model.calls).toHaveLength(1);
-    const nextDay = await smartInsights({ db, ...model, env, now: at('2026-12-23T07:00:00Z') }, 'u1', changed);
+    const nextDay = await smartInsights({ db, ...model, env, now: at('2026-12-23T10:00:01Z') }, 'u1', withPriceMove(5));
     expect(nextDay.status).toBe('ready');
     expect(model.calls).toHaveLength(2);
-    // Another user and another page have their own runs.
-    await smartInsights({ db, ...model, env, now: at('2026-12-23T07:00:00Z') }, 'u2', changed);
-    await smartInsights({ db, ...model, env, now: at('2026-12-23T07:00:00Z') }, 'u1', { ...changed, page: 'overview' });
+    // A whole item that exists only because of prices does not count as a change either.
+    const moved = withPriceMove(5);
+    moved.items.push({ id: 'big_mover:AAA:2026-12-23', kind: 'big_mover', note: 'big mover', flagged: true, volatile: true, values: [] });
+    expect((await smartInsights({ db, ...model, env, now: at('2026-12-23T15:00:00Z') }, 'u1', moved)).status).toBe('stale');
+    expect(model.calls).toHaveLength(2);
+  });
+
+  it('writes again for a real change, but not within 2 hours and at most 3 times a day', async () => {
+    const { db } = fakeDb();
+    const model = fakeModel(answer([good]));
+    const run = (time: string, n: number) => smartInsights({ db, ...model, env, now: at(time) }, 'u1', withPurchase(n));
+    expect((await run('2026-12-22T08:00:00Z', 0)).status).toBe('ready');
+    // 90 minutes later: too soon, the saved run stays.
+    expect(await run('2026-12-22T09:30:00Z', 1)).toMatchObject({ status: 'stale', generatedAt: '2026-12-22T08:00:00.000Z' });
+    expect(model.calls).toHaveLength(1);
+    // Two hours after the last run: several changes since then lead to one run.
+    expect((await run('2026-12-22T10:00:00Z', 2)).status).toBe('ready');
+    expect((await run('2026-12-22T12:30:00Z', 3)).status).toBe('ready');
+    expect(model.calls).toHaveLength(3);
+    // Fourth of the day: the limit holds, whatever changed.
+    expect((await run('2026-12-22T18:00:00Z', 4)).status).toBe('stale');
+    expect(model.calls).toHaveLength(3);
+    // A new day starts the count again.
+    expect((await run('2026-12-23T03:00:00Z', 4)).status).toBe('ready');
     expect(model.calls).toHaveLength(4);
+    // Another user and another page have their own runs and limits.
+    await smartInsights({ db, ...model, env, now: at('2026-12-23T03:00:00Z') }, 'u2', withPurchase(4));
+    await smartInsights({ db, ...model, env, now: at('2026-12-23T03:00:00Z') }, 'u1', { ...withPurchase(4), page: 'overview' });
+    expect(model.calls).toHaveLength(6);
+  });
+
+  it('the gap, the day and the daily limit can be set', async () => {
+    const { db } = fakeDb();
+    const model = fakeModel(answer([good]));
+    const loose = { ...env, AI_INSIGHTS_MIN_HOURS: '0', AI_INSIGHTS_MAX_RUNS_PER_DAY: '5', AI_INSIGHTS_MAX_AGE_HOURS: '1' };
+    for (let n = 0; n < 5; n += 1) await smartInsights({ db, ...model, env: loose, now: at(`2026-12-22T10:0${n}:00Z`) }, 'u1', withPurchase(n));
+    expect(model.calls).toHaveLength(5);
+    await smartInsights({ db, ...model, env: loose, now: at('2026-12-22T10:06:00Z') }, 'u1', withPurchase(9));
+    expect(model.calls).toHaveLength(5);
+    // Older than the (shortened) day: prices alone are enough, and the daily limit does not apply.
+    expect((await smartInsights({ db, ...model, env: loose, now: at('2026-12-22T11:30:00Z') }, 'u1', withPurchase(9))).status).toBe('ready');
+  });
+
+  it('savedOnly never calls the model and says whether a refresh is due', async () => {
+    const { db } = fakeDb();
+    const model = fakeModel(answer([good]));
+    const saved = (time: string, p: FactPack) => smartInsights({ db, ...model, env, now: at(time) }, 'u1', p, { savedOnly: true });
+    expect(await saved('2026-12-22T08:00:00Z', withPurchase(0))).toEqual({ status: 'none', generatedAt: null, insights: [], refreshDue: true });
+    expect(model.calls).toHaveLength(0);
+    await smartInsights({ db, ...model, env, now: at('2026-12-22T08:00:00Z') }, 'u1', withPurchase(0));
+    // Same facts: ready, nothing due.
+    expect(await saved('2026-12-22T08:05:00Z', withPurchase(0))).toMatchObject({ status: 'ready' });
+    expect((await saved('2026-12-22T08:05:00Z', withPurchase(0))).refreshDue).toBeUndefined();
+    // Changed too soon: saved insights, nothing due.
+    expect((await saved('2026-12-22T09:00:00Z', withPurchase(1))).refreshDue).toBeUndefined();
+    // Changed and two hours on: saved insights now, and a refresh is due.
+    const due = await saved('2026-12-22T11:00:00Z', withPurchase(1));
+    expect(due).toMatchObject({ status: 'stale', generatedAt: '2026-12-22T08:00:00.000Z', refreshDue: true });
+    expect(due.insights).toHaveLength(1);
+    expect(model.calls).toHaveLength(1);
+    // Over budget: nothing is due.
+    const broke = fakeDb({ spentToday: USER_DAILY_CAP_USD });
+    expect((await smartInsights({ db: broke.db, ...model, env }, 'u1', pack(), { savedOnly: true })).refreshDue).toBeUndefined();
   });
 
   it('does not call the model when the budget is used up, the feature is off, the table is missing or there is one fact', async () => {

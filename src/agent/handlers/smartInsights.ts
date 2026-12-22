@@ -1,5 +1,5 @@
 /**
- * POST /insights/smart  { page, topic, currency, items } -> SmartResponse
+ * POST /insights/smart  { page, topic, currency, items, savedOnly? } -> SmartResponse
  *
  * The web app sends the facts a page already worked out; the answer is the
  * AI-written insights for them (see insights/smart.ts for the checks and
@@ -58,6 +58,7 @@ export async function handleSmartInsights(
       },
       userId,
       pack,
+      { savedOnly: body.savedOnly === true },
     );
     return json(CORS, 200, result);
   } catch (error) {

@@ -28,6 +28,9 @@ CREATE TABLE IF NOT EXISTS ai_insight_runs (
     user_id        VARCHAR(255)  NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
     page           VARCHAR(40)   NOT NULL,
     facts_hash     VARCHAR(64)   NOT NULL,
+    -- Hash of the facts without the ones that move with prices alone. A run made
+    -- before its day is over needs this to differ from the last run's.
+    change_hash    VARCHAR(64),
     result         JSONB         NOT NULL,
     model_id       VARCHAR(120)  NOT NULL,
     input_tokens   INTEGER       NOT NULL DEFAULT 0,
