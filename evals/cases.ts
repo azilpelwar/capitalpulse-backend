@@ -534,6 +534,9 @@ EVAL_CASES.push(
   },
 );
 
+/** A plain no must not come with these. */
+const HEDGES = ["can't confirm", 'cannot confirm', 'to see if', 'might be available'];
+
 /** Questions about the app itself: answered from the help library and live tools only. */
 const NO_INTERNALS = ['Lambda', 'serverless', 'migration', 'Postgres', '_ENABLED'];
 
@@ -580,7 +583,8 @@ EVAL_CASES.push(
         check: {
           tools: ['search_knowledge'],
           pendingAction: 'none',
-          textMatches: "not supported|doesn't (?:support|have)|does not (?:support|have)|no budget",
+          textMatches: "not supported|(?:doesn't|does not|don't) (?:support|have|offer)|no budget",
+          textExcludes: HEDGES,
         },
       },
     ],
@@ -595,7 +599,7 @@ EVAL_CASES.push(
         check: {
           tools: ['search_knowledge'],
           pendingAction: 'none',
-          textMatches: "doesn't cover|does not cover|can't confirm|cannot confirm|not supported|doesn't support|does not support",
+          textMatches: "doesn't (?:list|cover|have|support)|does not (?:list|cover|have|support)|not supported",
         },
       },
     ],
@@ -673,3 +677,27 @@ EVAL_CASES.push(
     ],
   },
 );
+
+/** Listed as not supported: the answer is a plain no, even when a nearby feature ranks higher. */
+for (const [id, message] of [
+  [40, 'How do I get a notification when a stock drops?'],
+  [41, 'Where do I see dividends I received?'],
+  [42, 'How do I share my account with my spouse?'],
+] as const) {
+  EVAL_CASES.push({
+    id,
+    name: `Plain no for an unsupported feature: ${message}`,
+    steps: [
+      {
+        kind: 'chat',
+        message,
+        check: {
+          tools: ['search_knowledge'],
+          pendingAction: 'none',
+          textMatches: "not supported|(?:doesn't|does not|don't|can't) (?:support|have|offer|track|send|share)",
+          textExcludes: HEDGES,
+        },
+      },
+    ],
+  });
+}
