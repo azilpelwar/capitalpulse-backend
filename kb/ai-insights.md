@@ -16,7 +16,9 @@ The standard insights still show when AI has not covered them, when there is too
 
 ## How often do AI insights change?
 
-They are written at most about once a day for each page, and only when your numbers changed. If you add an account or new purchases arrive during the day, the wording can stay as it was until the next day. The numbers elsewhere on the page are always current.
+Each page keeps its AI insights for a day, so opening a page again shows the saved ones straight away. They are written again sooner only when something real changed: a statement was imported or undone, new purchases arrived, or a holding was added, removed or resized. Price moves alone do not count. Even then there are at least 2 hours between two versions and at most 3 versions a day for each page, so several changes close together lead to one new version.
+
+An AI insight written earlier shows the time it was written beside its **AI** mark. Its numbers are from that time. The numbers elsewhere on the page are always current.
 
 ## Do AI insights tell me what to buy or sell?
 

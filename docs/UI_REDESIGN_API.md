@@ -1342,12 +1342,14 @@ Request:
   page: string;        // free label, ^[a-z][a-z0-9_-]{0,39}$ ("overview", "holdings", "spending")
   topic?: 'investments' | 'spending' | 'general';  // 'investments' adds the no-trade-advice rules
   currency: string;    // main currency, 3 letters
+  savedOnly?: boolean; // true: never call a model, return what is stored and `refreshDue`
   items: {             // at most 80
     id: string;        // same rules as an insight id in /insights/preferences
     kind: string;      // same rules as a rule kind
     note: string;      // one line of plain words
     flagged: boolean;  // true: a rule fired. false: background
-    values: { label: string; type: 'money' | 'percent' | 'count' | 'number' | 'date' | 'text'; value: number | string; currency?: string }[];  // at most 16
+    volatile?: boolean; // true: the item exists or changes only because prices moved
+    values: { label: string; type: 'money' | 'percent' | 'count' | 'number' | 'date' | 'text'; value: number | string; currency?: string; volatile?: boolean }[];  // at most 16
   }[];
 }
 ```
@@ -1362,6 +1364,7 @@ Response (always 200 for a valid pack):
   status: 'ready' | 'stale' | 'none';
   reason?: 'off' | 'budget' | 'few_facts' | 'model_failed' | 'not_set_up';
   generatedAt: string | null;
+  refreshDue?: boolean;  // only with savedOnly: a normal call would write new insights now
   insights: {
     itemId: string;      // the item it is mainly about
     kind: string;        // that item's kind
@@ -1375,9 +1378,9 @@ Response (always 200 for a valid pack):
 ```
 
 - `ready`: written for exactly these facts (now, or stored from before).
-- `stale`: the facts changed, but the last run is younger than
-  `AI_INSIGHTS_MIN_HOURS` (default 20), or a new run was not possible. The
-  stored insights come back with the values they were written for.
+- `stale`: the facts changed, but a new run is not due (see below) or was not
+  possible. The stored insights come back with the values they were written
+  for; the web app shows the time they were written beside the AI mark.
 - `none`: nothing to show; the page uses its rule insights. `not_set_up`
   means migration 032 is not applied.
 
@@ -1385,10 +1388,28 @@ The web app shows AI insights first (with a small "AI" mark), then the rule
 insights they do not cover. An AI insight takes the id and kind of the rule
 it is about, so Dismiss and "Don't show this kind again" keep working.
 
-**When a model is called:** only when the facts changed since the last run of
-that user and page, the last run is older than `AI_INSIGHTS_MIN_HOURS`, the
-pack has at least two items and the user is inside the AI budget. So at most
-about one call a day per page per user.
+**When a model is called.** The newest run of a user and page is kept for a
+day (`AI_INSIGHTS_MAX_AGE_HOURS`, 24). Before the day is over a new run needs
+all of:
+
+- a real change: the facts that do not move with prices alone are different.
+  The web app marks items and values that only move with market prices or
+  exchange rates as `volatile: true`; `changeHash` leaves those out. So a
+  purchase, an imported or undone statement, or a holding added, removed or
+  resized counts, and a day of price moves does not;
+- the last run is at least `AI_INSIGHTS_MIN_HOURS` (2) old, so several changes
+  close together lead to one run;
+- fewer than `AI_INSIGHTS_MAX_RUNS_PER_DAY` (3) runs for that page today (UTC).
+
+After the day is over any change in the facts, prices included, is enough.
+The same facts are never sent twice, the pack needs at least two items, and
+the user must be inside the AI budget.
+
+**Pages never wait for the model.** The web app first posts the pack with
+`savedOnly: true`. That call never runs a model: it returns the stored
+insights and `refreshDue: true` when a normal call would write new ones. Only
+then does the page post again without the flag, in the background, and swap
+the insights in when the answer arrives.
 
 **Cost and budget:** each run stores its tokens and cost on
 `ai_insight_runs.cost_usd`. `checkUsageCaps` (`src/agent/loop/caps.ts`) adds
@@ -1404,7 +1425,9 @@ follows the chat model.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `AI_INSIGHTS_MODE` | `on` | `off` turns AI insights off; pages keep their rule insights. |
-| `AI_INSIGHTS_MIN_HOURS` | `20` | Shortest time between two runs for one user and page. |
+| `AI_INSIGHTS_MIN_HOURS` | `2` | Shortest time between two runs for one user and page. |
+| `AI_INSIGHTS_MAX_AGE_HOURS` | `24` | How long a run is kept when nothing real changed. |
+| `AI_INSIGHTS_MAX_RUNS_PER_DAY` | `3` | Most runs for one user and page in a UTC day. |
 | `INSIGHTS_MODEL_ID` | empty | Model for insights. Empty: the chat model. |
 
 Each run logs `smart insights run` with the item count, how many insights
