@@ -166,6 +166,37 @@ export function parseRbc(input: ParseInput): ParseResult {
     }
   }
 
+  // Older layout (2025): "a purchase of was made on your RBC Royal Bank credit card
+  // account on September 02, 2025 towards SHOP." Amount only in the table, no card number.
+  const purchaseNoAmount =
+    !purchase &&
+    /purchase of\s+was made on your RBC Royal Bank credit card account\s+on ([A-Za-z]+ \d{1,2}, \d{4})(?: towards (.+?)\.\s)?/i.exec(
+      text.replace(/[ \t]+/g, ' ') + ' ',
+    );
+  if (purchaseNoAmount) {
+    const amount = parseAmount((labelValue(text, 'Purchase Amount:') ?? '').replace(/^\$/, ''));
+    const date =
+      parseLongDate(labelValue(text, 'Transaction Date:') ?? '') ?? parseLongDate(purchaseNoAmount[1]!);
+    const merchant = cleanMerchant(labelValue(text, 'Transaction Description:') ?? purchaseNoAmount[2]);
+    if (amount && date) {
+      return {
+        status: 'parsed',
+        parser,
+        alert: {
+          accountType: 'credit_card',
+          last4: last4Of(labelValue(text, 'Account:')),
+          amount,
+          currency: 'CAD',
+          direction: 'debit',
+          kind: 'purchase',
+          date,
+          merchant,
+          description: merchant ?? 'Card purchase',
+        },
+      };
+    }
+  }
+
   const credit =
     /credit card account ([*\dX]+)\s+was credited for \$([\d,]+\.\d{2}) on ([A-Za-z]+ \d{1,2}, \d{4})(?: from (.+?)\.\s)?/i.exec(
       text + ' ',
@@ -330,7 +361,7 @@ export function parseSbi(input: ParseInput): ParseResult {
   // English part only: SBI repeats the alert in Hindi after it.
   const text = input.text.replace(/\s+/g, ' ');
 
-  if (/TDS of INR|statement|e-?statement|OTP|one time password|rewardz/i.test(text + ' ' + input.subject)) {
+  if (/TDS of INR|statement|e-?statement|OTP|one time password|rewardz|KYC|nominee|mobile number|email (id|address)/i.test(text + ' ' + input.subject)) {
     return { status: 'ignored', parser };
   }
   // NEFT confirmation that the beneficiary was credited: same money as the debit alert.
@@ -479,6 +510,40 @@ export function parseAxis(input: ParseInput): ParseResult {
     info = (c[5] ?? '').trim();
   }
 
+  // Credit card. Sentence: "Thank you for using your credit card no. XX1234 for INR 149
+  // at SHOP on 21-04-2025 23:17:24 IST." Labels: "Transaction Amount: INR 25345.28
+  // Merchant Name: SHOP Axis Bank Credit Card No. XX1234 Date & Time: 31-12-2025, 12:58:58 IST"
+  if (!direction) {
+    const card =
+      /credit card no\.?\s*([X\d]+) for INR\s*([\d,]+(?:\.\d{1,2})?) at (.+?) on (\d{1,2}-\d{1,2}-\d{2,4})/i.exec(text) ??
+      null;
+    const labels =
+      /Transaction Amount:\s*INR\s*([\d,]+(?:\.\d{1,2})?)\s*Merchant Name:\s*(.+?)\s*Axis Bank Credit Card No\.?\s*([X\d]+)\s*Date (?:&|&amp;|and) Time:\s*(\d{1,2}-\d{1,2}-\d{2,4})/i.exec(
+        text,
+      );
+    const cardLast4 = card ? card[1]! : labels?.[3];
+    const cardAmount = parseAmount((card ? card[2] : labels?.[1]) ?? '');
+    const cardMerchant = cleanMerchant(card ? card[3] : labels?.[2]);
+    const cardDate = parseDayFirstDate((card ? card[4] : labels?.[4]) ?? '');
+    if (cardAmount && cardDate && (card || labels)) {
+      return {
+        status: 'parsed',
+        parser,
+        alert: {
+          accountType: 'credit_card',
+          last4: last4Of(cardLast4),
+          amount: cardAmount,
+          currency: 'INR',
+          direction: 'debit',
+          kind: 'purchase',
+          date: cardDate,
+          merchant: cardMerchant,
+          description: cardMerchant ?? 'Card purchase',
+        },
+      };
+    }
+  }
+
   const amount = amountText ? parseAmount(amountText) : null;
   const date = dateText ? parseDayFirstDate(dateText) : null;
   if (!direction || !amount || !date) return { status: 'unmatched' };
@@ -559,7 +624,7 @@ const GENERIC_IGNORED = /\b(statement|e-?statement|otp|one time password|newslet
  * Bump when a parser learns a new layout. Emails left in the review list by an
  * older revision are fetched and parsed again on the next sync.
  */
-export const PARSE_REVISION = 2;
+export const PARSE_REVISION = 3;
 
 /** Case-insensitive substring match of a subject against ignore phrases. */
 export function subjectMatches(subject: string, phrases: readonly string[]): boolean {

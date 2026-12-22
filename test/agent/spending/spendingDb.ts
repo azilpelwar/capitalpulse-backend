@@ -41,6 +41,7 @@ export async function cleanSpendingDb(): Promise<void> {
   const users = [SPEND_USER.A, SPEND_USER.B];
   await client.query(`DELETE FROM gmail_messages WHERE user_id = ANY($1::text[])`, [users]);
   await client.query(`DELETE FROM gmail_review_rules WHERE user_id = ANY($1::text[])`, [users]);
+  await client.query(`DELETE FROM gmail_parse_templates WHERE user_id = ANY($1::text[])`, [users]);
   await client.query(`DELETE FROM gmail_oauth_states WHERE user_id = ANY($1::text[])`, [users]);
   await client.query(`DELETE FROM gmail_connections WHERE user_id = ANY($1::text[])`, [users]);
   await client.query(`DELETE FROM statement_jobs WHERE user_id = ANY($1::text[])`, [users]);
