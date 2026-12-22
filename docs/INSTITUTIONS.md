@@ -20,7 +20,7 @@ deploy of either repo.
 | `investment_fallback` | `questrade` to offer the Questrade API when Plaid fails. |
 | `statement_profile` | Built-in CSV reader in the web app (`rbc`, `mbna`, `pcf`) or NULL. |
 | `statement_steps`, `statement_note` | "Where to download your CSV" text in the import screen. |
-| `gmail_senders` | Alert sender addresses. Non-empty = the bank shows in the Gmail bank picker. |
+| `gmail_senders` | Known alert sender addresses. Every bank and card row (not `brokers`) shows in the Gmail bank picker; with none listed, the user finds the sender in their own mailbox (searched by `domain`, `name` and `aliases`) and confirms it, kept per user in `gmail_connections.bank_senders`. Rows with senders skip that step. |
 | `gmail_parser` | Parser key in `src/agent/spending/gmail/parsers.ts` (`rbc_v1`, `mbna_v1`, `sbi_v1`, `axis_v1`, `hdfc_v1`) or NULL. |
 | `gmail_ignore_subjects` | Subject phrases (plain text, case-insensitive, not regex) for this bank's non-transaction mail (OTP, KYC, maintenance). Matching emails skip the review list. |
 | `country`, `currency` | Alert currency / grouping. |

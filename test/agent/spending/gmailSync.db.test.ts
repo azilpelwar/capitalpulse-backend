@@ -76,6 +76,11 @@ function fakeApi(messages: GmailMessage[]): FakeApi {
       if (!m) throw new Error('unknown id');
       return m;
     },
+    getMetadata: async (id) => {
+      const m = byId.get(id);
+      if (!m) throw new Error('unknown id');
+      return { ...m, payload: { headers: m.payload?.headers ?? [] } };
+    },
     getAttachment: async () => ({ data: '' }),
   };
   return api;
@@ -321,5 +326,64 @@ function fakeApi(messages: GmailMessage[]): FakeApi {
     // Another user can't preview or map user A's email.
     const other = { ...gmailEvent('GET', '/gmail/review/{id}/preview', SPEND_USER.B), pathParameters: { id: '18aa0000n2' } } as APIGatewayProxyEvent;
     expect((await handleGmail(other, deps)).statusCode).toBe(404);
+  });
+
+  it('offers a bank with no known sender and saves the sender found in the mailbox', async () => {
+    const c = await openSpendingDb();
+    const db = asDb(c);
+    const user = SPEND_USER.A;
+    await c.query(
+      `INSERT INTO gmail_connections (id, user_id, email_address, access_token, refresh_token, token_expiry, banks, sync_status, backfill_status)
+       VALUES ('gc_test_d', $1, 'someone@example.test', 'x', 'y', now() + interval '1 hour', ARRAY['td'], 'active', 'done')`,
+      [user],
+    );
+    const from = (addr: string, subject: string, id: string, t: number): GmailMessage => ({
+      id,
+      internalDate: String(t),
+      payload: { headers: [{ name: 'From', value: `Bank <${addr}>` }, { name: 'Subject', value: subject }] },
+    });
+    const t = Date.now() - 86_400_000;
+    const api = fakeApi([
+      from('alerts@td.example', 'TD Alert: purchase made', '18bb0000a1', t),
+      from('offers@td.example', 'A special offer', '18bb0000a2', t - 1000),
+      from('alerts@td.example', 'TD Alert: purchase made', '18bb0000a3', t - 2000),
+    ]);
+    const deps = { db, sync: { api, now: () => Date.now(), sleep: async () => {}, minMsPerMessage: 0 } };
+
+    type Status = { needsSender: string[]; bankSenders: Record<string, string[]>; catalog: Array<{ id: string; knownSenders: boolean }> };
+    const status = JSON.parse((await handleGmail(gmailEvent('GET', '/gmail/status', user), deps)).body) as Status;
+    // TD has no sender in the institutions table but is still offered.
+    expect(status.catalog.find((b) => b.id === 'td')).toEqual(expect.objectContaining({ knownSenders: false }));
+    expect(status.needsSender).toEqual(['td']);
+
+    const findEvent = { ...gmailEvent('GET', '/gmail/senders', user), queryStringParameters: { bank: 'td' } } as unknown as APIGatewayProxyEvent;
+    const found = await handleGmail(findEvent, deps);
+    expect(found.statusCode).toBe(200);
+    const body = JSON.parse(found.body) as { senders: Array<{ address: string; count: number; looksLikeAlerts: boolean; selected: boolean }> };
+    expect(body.senders[0]).toEqual(expect.objectContaining({ address: 'alerts@td.example', looksLikeAlerts: true, selected: false }));
+    expect(api.queries.at(-1)).toContain('td.com');
+    // Headers only: no full message was fetched.
+    expect(api.gets).toEqual([]);
+
+    const put = await handleGmail(
+      gmailEvent('PUT', '/gmail/banks', user, { banks: ['td'], extraSenders: [], bankSenders: { td: ['Alerts@TD.example'] } }),
+      deps,
+    );
+    expect(put.statusCode).toBe(200);
+    const after = JSON.parse(put.body) as Status;
+    expect(after.bankSenders).toEqual({ td: ['alerts@td.example'] });
+    expect(after.needsSender).toEqual([]);
+    const conn = await loadConnection(db, user);
+    expect(conn?.bankSenders).toEqual({ td: ['alerts@td.example'] });
+
+    // Saving banks without bankSenders keeps them for banks still picked.
+    await handleGmail(gmailEvent('PUT', '/gmail/banks', user, { banks: ['td', 'rbc'], extraSenders: [] }), deps);
+    expect((await loadConnection(db, user))?.bankSenders).toEqual({ td: ['alerts@td.example'] });
+
+    // A user with no Gmail connection gets 404, and bad input is refused.
+    const other = { ...findEvent, requestContext: { authorizer: { userId: SPEND_USER.B }, requestId: 'r' } } as unknown as APIGatewayProxyEvent;
+    expect((await handleGmail(other, deps)).statusCode).toBe(404);
+    const unknown = { ...findEvent, queryStringParameters: { bank: 'nope' } } as unknown as APIGatewayProxyEvent;
+    expect((await handleGmail(unknown, deps)).statusCode).toBe(400);
   });
 });

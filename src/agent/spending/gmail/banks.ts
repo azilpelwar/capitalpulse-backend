@@ -1,11 +1,14 @@
 /**
  * Banks whose alert emails CapitalPulse can search for.
  *
- * The list lives in the `institutions` table (migration 012): a row with
- * gmail_senders is a Gmail bank. Each lists the sender addresses its alert
- * and statement emails come from. The Gmail search only ever asks for these
- * senders (plus any the user adds), so the sync reads bank mail and nothing
- * else.
+ * The list lives in the `institutions` table (migration 012): every bank and
+ * card row (not brokers) is a Gmail bank, plus any row with gmail_senders.
+ * gmail_senders lists the addresses its alert emails are known to come from.
+ * A bank with none is still offered: the user finds its sender in their own
+ * mailbox (discover.ts) and the addresses they confirm are kept per user
+ * (gmail_connections.bank_senders, migration 027). The Gmail search only ever
+ * asks for these senders (plus any the user adds), so the sync reads bank mail
+ * and nothing else.
  *
  * `gmail_parser` names a rule-based parser in parsers.ts. A bank without one is
  * still searchable: its emails land in the review list instead of being
@@ -36,6 +39,9 @@ export type BankCatalogEntry = {
   parser: boolean;
   /** Subject phrases ignored instead of sent to review (institutions.gmail_ignore_subjects). */
   ignoreSubjects?: readonly string[];
+  /** Website domain, used to search the user's mailbox for its sender. */
+  domain?: string | null;
+  aliases?: readonly string[];
 };
 
 /** The banks Gmail can search, built from the institutions table. */
@@ -51,7 +57,7 @@ export class BankCatalog {
   static fromInstitutions(rows: readonly Institution[]): BankCatalog {
     return new BankCatalog(
       rows
-        .filter((i) => i.gmailSenders.length > 0)
+        .filter((i) => i.gmailSenders.length > 0 || i.group !== 'brokers')
         .map((i) => ({
           id: i.id,
           name: i.name,
@@ -61,6 +67,8 @@ export class BankCatalog {
           parserKey: i.gmailParser,
           parser: hasParser(i.gmailParser),
           ignoreSubjects: i.gmailIgnoreSubjects,
+          domain: i.domain,
+          aliases: i.aliases,
         })),
     );
   }
@@ -73,10 +81,18 @@ export class BankCatalog {
     return this.byId.get(id) ?? null;
   }
 
+  /** A selected bank's senders: known ones plus the ones this user confirmed. */
+  sendersFor(id: BankId, sel: SenderSelection): string[] {
+    const bank = this.get(id);
+    if (!bank) return [];
+    const own = (sel.bankSenders?.[id] ?? []).map(normalizeSender).filter((s): s is string => !!s);
+    return [...new Set([...bank.senders, ...own])];
+  }
+
   /** Every sender address to search, deduplicated. Unknown bank ids are skipped. */
   selectedSenders(sel: SenderSelection): string[] {
     const out = new Set<string>();
-    for (const id of sel.banks) for (const s of this.get(id)?.senders ?? []) out.add(s);
+    for (const id of sel.banks) for (const s of this.sendersFor(id, sel)) out.add(s);
     for (const s of sel.extraSenders) {
       const n = normalizeSender(s);
       if (n) out.add(n);
@@ -88,7 +104,7 @@ export class BankCatalog {
   bankForSender(address: string, sel: SenderSelection): BankCatalogEntry | null {
     for (const id of sel.banks) {
       const bank = this.get(id);
-      if (bank?.senders.includes(address)) return bank;
+      if (bank && this.sendersFor(id, sel).includes(address)) return bank;
     }
     return null;
   }
@@ -126,4 +142,18 @@ export function senderAddress(fromHeader: string): string | null {
 export type SenderSelection = {
   banks: readonly BankId[];
   extraSenders: readonly string[];
+  /** Senders this user confirmed for a bank (gmail_connections.bank_senders). */
+  bankSenders?: Readonly<Record<string, readonly string[]>>;
 };
+
+/** Read gmail_connections.bank_senders safely: {bankId: [address]}. */
+export function parseBankSenders(value: unknown): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return out;
+  for (const [id, list] of Object.entries(value as Record<string, unknown>)) {
+    if (!Array.isArray(list)) continue;
+    const clean = [...new Set(list.map(normalizeSender).filter((s): s is string => !!s))];
+    if (clean.length) out[id] = clean;
+  }
+  return out;
+}

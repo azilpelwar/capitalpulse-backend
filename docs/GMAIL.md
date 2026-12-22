@@ -123,6 +123,24 @@ tools to reach Gmail through Google's own MCP servers. Keeping LLMs away from
 Gmail data keeps this an ordinary REST integration. PDF statements are
 uploaded by the user, not read from Gmail, so the Bedrock read is outside it.
 
+## Any bank, even with no known sender (migration 027)
+
+Every bank and card in `institutions` (not brokers) is in the Gmail bank list.
+There is no maintained public list of bank alert sender addresses, so:
+
+- A bank whose row has `gmail_senders` is searched right away.
+- A bank with none shows "Find sender" once Gmail is connected (`status.needsSender`).
+  `GET /gmail/senders?bank=<id>[&q=<words>]` searches the user's mailbox for the last
+  year by the bank's `domain`, name and aliases (or the user's own words, stripped of
+  Gmail operators), reads only the From / Subject / Date headers of up to 60 emails
+  (`format=metadata`, no body), and returns the senders grouped by address, alert-like
+  subjects first. Nothing is stored.
+- The addresses the user ticks are saved with `PUT /gmail/banks {bankSenders: {id: [...]}}`
+  in `gmail_connections.bank_senders`, searched and attributed to that bank like known
+  senders. Unpicking the bank drops them.
+- Their emails then go through the usual order: bank parser, ignore rules, saved
+  mapping, generic read, review ("It's a transaction" maps a new layout once).
+
 ## Owner setup (Personal mode, your Gmail only)
 
 Personal mode means only the Google account that created the OAuth app can

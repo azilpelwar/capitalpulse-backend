@@ -5,7 +5,8 @@
  *   GET    /gmail/status                  -> GmailStatus (connection + bank catalog)
  *   POST   /gmail/auth-url  {banks, extraSenders}       -> {authUrl}
  *   POST   /gmail/connect   {code, state}               -> GmailStatus
- *   PUT    /gmail/banks     {banks, extraSenders}       -> GmailStatus
+ *   PUT    /gmail/banks     {banks, extraSenders, bankSenders?} -> GmailStatus
+ *   GET    /gmail/senders?bank=<id>&q=<words>          -> {senders} (find a bank's alert sender)
  *   POST   /gmail/sync                    -> {fetched, parsed, unmatched, backfill}
  *   GET    /gmail/review                  -> {items:[...], groups:[...]}  (emails no parser matched;
  *                                            groups = one row per sender + subject pattern)
@@ -35,7 +36,8 @@ import {
   type FetchLike,
   type OAuthClientConfig,
 } from '../spending/gmail/api.js';
-import { loadBankCatalog, normalizeSender, type BankCatalog, type BankId } from '../spending/gmail/banks.js';
+import { loadBankCatalog, normalizeSender, parseBankSenders, type BankCatalog, type BankId } from '../spending/gmail/banks.js';
+import { cleanSearchText, discoverSenders, discoveryQuery } from '../spending/gmail/discover.js';
 import {
   clientKeyForUser,
   consumeOAuthState,
@@ -67,6 +69,7 @@ import { getAuthorizerUserId } from './auth.js';
 const CORS = corsHeaders('GET,POST,PUT,DELETE,OPTIONS');
 const MANUAL_SYNC_MIN_GAP_MS = 60_000;
 const MAX_EXTRA_SENDERS = 10;
+const MAX_BANK_SENDERS = 10;
 
 export type GmailStatus = {
   enabled: boolean;
@@ -75,11 +78,16 @@ export type GmailStatus = {
   status: 'active' | 'reconnect' | 'error' | null;
   banks: BankId[];
   extraSenders: string[];
+  /** Senders the user confirmed per bank (found in their mailbox). */
+  bankSenders: Record<string, string[]>;
+  /** Selected banks with no sender to search yet: ask the user to find one. */
+  needsSender: BankId[];
   lastSyncAt: string | null;
   lastSuccessAt: string | null;
   backfill: { status: 'pending' | 'running' | 'done' | 'error'; processed: number };
   counts: { parsed: number; unmatched: number; ignored: number };
-  catalog: { id: BankId; name: string; country: string; parser: boolean }[];
+  /** knownSenders: the institutions table lists this bank's alert senders. */
+  catalog: { id: BankId; name: string; country: string; parser: boolean; knownSenders: boolean }[];
   /** Set when Gmail was connected once and then disconnected (migration 017). */
   disconnected: { email: string; at: string } | null;
   /** Senders whose emails stopped being read lately (likely a new layout). */
@@ -122,6 +130,7 @@ const SelectionSchema = z
   .object({
     banks: z.array(z.string().max(40)).max(50),
     extraSenders: z.array(z.string().max(254)).max(MAX_EXTRA_SENDERS).default([]),
+    bankSenders: z.record(z.string().max(40), z.array(z.string().max(254)).max(MAX_BANK_SENDERS)).optional(),
   })
   .strict();
 
@@ -204,7 +213,7 @@ export function groupReview(
   );
 }
 
-type Selection = { banks: BankId[]; extraSenders: string[] };
+type Selection = { banks: BankId[]; extraSenders: string[]; bankSenders?: Record<string, string[]> };
 
 /** Validate a bank selection; null with a message on bad input. */
 export function parseSelection(
@@ -222,7 +231,22 @@ export function parseSelection(
     if (!extra.includes(n)) extra.push(n);
   }
   if (banks.length === 0 && extra.length === 0) return { ok: false, message: 'Pick at least one bank' };
-  return { ok: true, value: { banks: banks as BankId[], extraSenders: extra } };
+  let bankSenders: Record<string, string[]> | undefined;
+  if (parsed.data.bankSenders) {
+    bankSenders = {};
+    for (const [id, list] of Object.entries(parsed.data.bankSenders)) {
+      if (!catalog.isBankId(id)) return { ok: false, message: 'Unknown bank in bankSenders' };
+      const clean: string[] = [];
+      for (const s of list) {
+        const n = normalizeSender(s);
+        if (!n) return { ok: false, message: 'Each bank sender must be an email address' };
+        if (!clean.includes(n)) clean.push(n);
+      }
+      // Kept only for picked banks; unpicking a bank drops its senders.
+      if (clean.length && banks.includes(id)) bankSenders[id] = clean;
+    }
+  }
+  return { ok: true, value: { banks: banks as BankId[], extraSenders: extra, ...(bankSenders ? { bankSenders } : {}) } };
 }
 
 export function oauthEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -232,7 +256,7 @@ export function oauthEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
 export async function loadGmailStatus(db: SpendingDb, userId: string): Promise<GmailStatus> {
   const catalog = await loadBankCatalog(db);
   const result = await db.query(
-    `SELECT email_address, is_active, sync_status, banks, extra_senders, last_sync, last_success_at,
+    `SELECT email_address, is_active, sync_status, banks, extra_senders, bank_senders, last_sync, last_success_at,
             backfill_status, backfill_processed
        FROM gmail_connections WHERE user_id = $1`,
     [userId],
@@ -256,14 +280,18 @@ export async function loadGmailStatus(db: SpendingDb, userId: string): Promise<G
         : 'active';
   const backfillStatus = String(row?.backfill_status ?? 'pending');
   const disconnected = connected ? null : await loadDisconnectedGmail(db, userId);
+  const banks = connected ? ((row?.banks as string[] | null) ?? []).filter((b) => catalog.isBankId(b)) : [];
+  const bankSenders = connected ? parseBankSenders(row?.bank_senders) : {};
   return {
     disconnected,
     enabled: oauthEnabled(),
     connected,
     email: connected && row ? String(row.email_address) : null,
     status,
-    banks: connected ? ((row?.banks as string[] | null) ?? []).filter((b) => catalog.isBankId(b)) : [],
+    banks,
     extraSenders: connected ? ((row?.extra_senders as string[] | null) ?? []) : [],
+    bankSenders,
+    needsSender: banks.filter((id) => catalog.sendersFor(id, { banks, extraSenders: [], bankSenders }).length === 0),
     lastSyncAt: connected ? toIsoOrNull(row?.last_sync) : null,
     lastSuccessAt: connected ? toIsoOrNull(row?.last_success_at) : null,
     backfill: {
@@ -277,7 +305,13 @@ export async function loadGmailStatus(db: SpendingDb, userId: string): Promise<G
       unmatched: byStatus.get('unmatched') ?? 0,
       ignored: (byStatus.get('ignored') ?? 0) + (byStatus.get('dismissed') ?? 0),
     },
-    catalog: catalog.list.map((b) => ({ id: b.id, name: b.name, country: b.country, parser: b.parser })),
+    catalog: catalog.list.map((b) => ({
+      id: b.id,
+      name: b.name,
+      country: b.country,
+      parser: b.parser,
+      knownSenders: b.senders.length > 0,
+    })),
     drift: connected
       ? (await loadDrift(db, userId)).map((d) => ({
           bankId: d.bankId,
@@ -415,16 +449,52 @@ export async function handleGmail(
         const updated = await db.query(
           `UPDATE gmail_connections
               SET banks = $2::text[], extra_senders = $3::text[],
+                  bank_senders = CASE WHEN $4::jsonb IS NULL
+                                      THEN (SELECT COALESCE(jsonb_object_agg(k, v), '{}'::jsonb)
+                                              FROM jsonb_each(bank_senders) AS e(k, v) WHERE k = ANY($2::text[]))
+                                      ELSE $4::jsonb END,
                   backfill_status = 'pending', backfill_page_token = NULL,
                   updated_at = CURRENT_TIMESTAMP
             WHERE user_id = $1 AND is_active = true
             RETURNING id`,
-          [userId, sel.value.banks, sel.value.extraSenders],
+          [userId, sel.value.banks, sel.value.extraSenders, sel.value.bankSenders ? JSON.stringify(sel.value.bankSenders) : null],
         );
         if (updated.rows.length === 0) {
           return json(CORS, 404, errorBody(event, 'GMAIL_NOT_CONNECTED', 'Gmail is not connected'));
         }
         return json(CORS, 200, await loadGmailStatus(db, userId));
+      }
+
+      case 'GET /gmail/senders': {
+        const catalog = deps.banks ?? (await loadBankCatalog(db));
+        const bankId = event.queryStringParameters?.bank ?? '';
+        const bank = catalog.isBankId(bankId) ? catalog.get(bankId) : null;
+        if (!bank) return json(CORS, 400, errorBody(event, 'INVALID_INPUT', 'Unknown bank'));
+        const rawQ = event.queryStringParameters?.q;
+        const userText = rawQ == null || rawQ === '' ? null : cleanSearchText(rawQ);
+        if (rawQ && !userText) return json(CORS, 400, errorBody(event, 'INVALID_INPUT', 'Search words are too short'));
+        const conn = await loadConnection(db, userId);
+        if (!conn) return json(CORS, 404, errorBody(event, 'GMAIL_NOT_CONNECTED', 'Gmail is not connected'));
+        let api: GmailApi;
+        try {
+          api = await gmailApiFor(db, conn, deps, fetchFn, loadClient);
+        } catch (error) {
+          if (isInvalidGrant(error)) {
+            return json(CORS, 409, errorBody(event, 'GMAIL_RECONNECT', 'Gmail access has expired. Reconnect Gmail.'));
+          }
+          throw error;
+        }
+        const query = discoveryQuery(
+          { domain: bank.domain ?? null, name: bank.name, aliases: bank.aliases ?? [] },
+          userText,
+        );
+        const found = await discoverSenders(api, query, { deadline: Date.now() + 15_000 });
+        const mine = new Set(catalog.sendersFor(bank.id, { banks: [bank.id], extraSenders: [], bankSenders: conn.bankSenders }));
+        return json(CORS, 200, {
+          bank: { id: bank.id, name: bank.name },
+          searched: userText ?? null,
+          senders: found.map((s) => ({ ...s, selected: mine.has(s.address) })),
+        });
       }
 
       case 'POST /gmail/sync': {

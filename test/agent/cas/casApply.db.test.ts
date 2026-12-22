@@ -200,6 +200,7 @@ async function clean(c: Awaited<ReturnType<typeof openSpendingDb>>) {
       getProfile: async () => ({ emailAddress: 'someone@example.test' }),
       listMessages: async () => ({ ids: msgs.map((m) => m.id), nextPageToken: null }),
       getMessage: async (id) => msgs.find((m) => m.id === id)!,
+      getMetadata: async (id) => msgs.find((m) => m.id === id)!,
       getAttachment: async (_id, aid) => ({ data: pdf(aid.slice(3)) }),
     };
     // Only "mine" opens with this user's PAN.

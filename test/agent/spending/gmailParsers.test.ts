@@ -146,8 +146,9 @@ describe('banks', () => {
   });
 
   test('catalog comes from institution rows; unknown or removed banks are skipped', () => {
-    expect(CATALOG.list.map((b) => b.id)).toEqual(['rbc', 'mbna', 'sbi', 'hdfc']);
-    expect(CATALOG.isBankId('td')).toBe(false);
+    // Every bank and card is offered; TD has no known sender (found in the mailbox instead).
+    expect(CATALOG.list.map((b) => b.id)).toEqual(['rbc', 'mbna', 'td', 'sbi', 'hdfc']);
+    expect(CATALOG.get('td')?.senders).toEqual([]);
     expect(CATALOG.get('mbna')).toMatchObject({ parserKey: 'mbna_v1', parser: true, senders: ['noreply@mbna.ca'] });
     expect(CATALOG.get('hdfc')).toMatchObject({ parserKey: null, parser: false });
     expect(CATALOG.selectedSenders({ banks: ['gone'], extraSenders: [] })).toEqual([]);
@@ -163,7 +164,7 @@ describe('banks', () => {
     const mbna = out.find((i) => i.id === 'mbna')!;
     expect(mbna).toMatchObject({ gmail: true, gmailParser: true, statementProfile: 'mbna', group: 'ca-banks' });
     expect(JSON.stringify(out)).not.toContain('@');
-    expect(out.find((i) => i.id === 'td')).toMatchObject({ gmail: false, gmailParser: false });
+    expect(out.find((i) => i.id === 'td')).toMatchObject({ gmail: true, gmailKnownSenders: false, gmailParser: false });
   });
 
   test('logo url: https only, else null', () => {
