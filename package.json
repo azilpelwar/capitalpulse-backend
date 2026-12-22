@@ -8,11 +8,12 @@
     "test": "jest",
     "eval": "node --experimental-strip-types evals/run.ts",
     "kb:ingest": "node --env-file-if-exists=.env --experimental-strip-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/register-ts.mjs scripts/ingest-kb.mts",
+    "kb:check-ui": "node scripts/check-kb-ui-names.js",
     "kb:backfill-transactions": "node --env-file-if-exists=.env --experimental-strip-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/register-ts.mjs scripts/backfill-transaction-embeddings.mts",
     "db:ci-setup": "node scripts/db-ci-setup.js",
     "classify:fetch": "npm --prefix jobs/market-data run build && node jobs/market-data/dist/index.js fetch-sources",
     "build:cas": "scripts/build-cas-parser.sh",
-    "deploy:dev": "yarn build && yarn build:cas && serverless deploy --stage dev",
+    "deploy:dev": "yarn build && yarn build:cas && serverless deploy --stage dev && serverless invoke --stage dev --function kbSync",
     "deploy:prod": "yarn build && serverless deploy --stage prod",
     "local": "serverless offline start",
     "lint": "eslint src/"

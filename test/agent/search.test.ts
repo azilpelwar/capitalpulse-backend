@@ -21,6 +21,11 @@ if (process.env.CI === 'true' && !shouldRunToolsDb) {
   throw new Error('search.test: CI=true but shouldRunToolsDb is false');
 }
 
+/** A single client is already dedicated: hide connect() so ingest doesn't treat it as a pool. */
+const queryOnly = (client: ReturnType<typeof getToolsClient>) => ({
+  query: (sql: string, values?: unknown[]) => client.query(sql, values),
+});
+
 (shouldRunToolsDb ? describe : describe.skip)('M7 search', () => {
   beforeAll(async () => {
     await seedToolsDb();
@@ -43,7 +48,9 @@ if (process.env.CI === 'true' && !shouldRunToolsDb) {
     };
     setEmbedderForTests(fhsaAware);
     registerSearchTools();
-    await ingestKnowledge(client, path.join(__dirname, '../../kb'), fhsaAware);
+    // Unchanged articles are skipped, so drop any left by another suite's embedder.
+    await client.query(`DELETE FROM kb_documents`);
+    await ingestKnowledge(queryOnly(client), path.join(__dirname, '../../kb'), fhsaAware);
     await client.query(
       `UPDATE bank_transactions
           SET description_embedding = $2::vector
@@ -96,13 +103,13 @@ if (process.env.CI === 'true' && !shouldRunToolsDb) {
 
   it('ingest is idempotent', async () => {
     const client = getToolsClient();
-    const once = await ingestKnowledge(client, path.join(__dirname, '../../kb'), async (text) =>
+    const once = await ingestKnowledge(queryOnly(client), path.join(__dirname, '../../kb'), async (text) =>
       deterministicEmbedding(text),
     );
-    const twice = await ingestKnowledge(client, path.join(__dirname, '../../kb'), async (text) =>
+    const twice = await ingestKnowledge(queryOnly(client), path.join(__dirname, '../../kb'), async (text) =>
       deterministicEmbedding(text),
     );
-    expect(twice).toEqual(once);
+    expect(twice).toEqual({ ...once, updated: 0, removed: 0 });
     const count = await client.query(`SELECT count(*)::int AS n FROM kb_chunks`);
     expect(count.rows[0]?.n).toBe(once.chunks);
   });

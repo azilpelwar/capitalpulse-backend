@@ -299,4 +299,27 @@ describe('normalizeForConverse', () => {
     );
     expect(toolUseIds(messages)).not.toContain('t3');
   });
+
+  it('keeps message order when ids gain a digit', async () => {
+    const ctx = ctxFor('A');
+    const client = getToolsClient();
+    const db: ToolDb = { query: (queryText, values) => client.query(queryText, values) };
+    await client.query(`DELETE FROM messages WHERE conversation_id = $1::uuid`, [ctx.conversationId]);
+    // Start three below the next power of ten, so ids run like 998, 999, 1000, 1001.
+    await client.query(
+      `SELECT setval(seq, (10 ^ length((nextval(seq) + 10)::text))::bigint - 3)
+         FROM (SELECT pg_get_serial_sequence('messages', 'id')::regclass AS seq) s`,
+    );
+    const sent = ['one', 'two', 'three', 'four'];
+    for (const value of sent) {
+      await insertMessage(db, {
+        conversationId: ctx.conversationId,
+        userId: TOOLS_USER.A,
+        role: 'user',
+        content: [text(value)],
+      });
+    }
+    const loaded = await loadHistory(db, TOOLS_USER.A, ctx.conversationId, HISTORY_LIMIT);
+    expect(loaded.map((row) => (row.content as Array<{ text: string }>)[0]!.text)).toEqual(sent);
+  });
 });

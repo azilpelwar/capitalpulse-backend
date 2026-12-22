@@ -9,3 +9,21 @@ describe('buildSystemPrompt currency rule', () => {
     expect(prompt).not.toContain('Saved preferences may name a currency; follow that');
   });
 });
+
+describe('buildSystemPrompt product-help guardrails', () => {
+  const prompt = buildSystemPrompt('CAD');
+
+  it('allows CapitalPulse answers only from tool results', () => {
+    expect(prompt).toContain('Answer these only from tool results in this conversation, never from general knowledge');
+    expect(prompt).toContain("The help library doesn't cover that, so I can't confirm it.");
+    expect(prompt).toContain('Do not suggest a screen, button or setting that no tool result mentions.');
+  });
+
+  it('names the live lookups, never asks for secrets and never promises features', () => {
+    for (const tool of ['search_knowledge', 'get_supported_institutions', 'get_connection_status']) {
+      expect(prompt).toContain(tool);
+    }
+    expect(prompt).toContain('Never ask for passwords, tokens, setup codes, PAN');
+    expect(prompt).toContain('Never promise future features or dates.');
+  });
+});

@@ -75,7 +75,7 @@ export async function maybeSummarize(
       WHERE conversation_id = $1::uuid
         AND user_id = $2
         AND NOT (role = 'system' AND content ? 'summaryCost')
-      ORDER BY id ASC`,
+      ORDER BY messages.id ASC`,
     [conversationId, userId],
   );
   const rows = listed.rows as Row[];

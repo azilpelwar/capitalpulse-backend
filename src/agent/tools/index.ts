@@ -97,6 +97,7 @@ export {
 export { renderChartTool, renderChartInput } from './render_chart.js';
 export { buildChart, chartPointCount } from '../charts/buildChart.js';
 export { registerSearchTools } from './registerSearchTools.js';
+export { registerHelpTools } from './registerHelpTools.js';
 export { searchKnowledgeTool } from './search_knowledge.js';
 export { searchTransactionsTool } from './search_transactions.js';
 export { registerMemoryTools } from './registerMemoryTools.js';
@@ -106,6 +107,7 @@ export {
 } from './propose_memory.js';
 
 import { registerChartTools } from './registerChartTools.js';
+import { registerHelpTools } from './registerHelpTools.js';
 import { registerMemoryTools } from './registerMemoryTools.js';
 import { registerReadTools } from './registerReadTools.js';
 import { registerSearchTools } from './registerSearchTools.js';
@@ -116,4 +118,5 @@ registerReadTools();
 registerTxnWatchlistTools();
 registerChartTools();
 registerSearchTools();
+registerHelpTools();
 registerMemoryTools();
