@@ -99,6 +99,18 @@ describe('handlers without a DB', () => {
     expect(opts.statusCode).toBe(404);
   });
 
+  it('widget token list reports whether display links are switched on', async () => {
+    const empty: SpendingDb = { query: async () => ({ rows: [] }) };
+    for (const [env, enabled] of [[{}, false], [{ SPENDING_WIDGET_ENABLED: 'false' }, false], [ON, true]] as const) {
+      const res = await handleWidgetTokens(
+        event({ method: 'GET', path: '/spending/widget-tokens', userId: SPEND_USER.A }),
+        { db: empty, env },
+      );
+      expect(res.statusCode).toBe(200);
+      expect(JSON.parse(res.body)).toEqual({ enabled, tokens: [] });
+    }
+  });
+
   it('widget: missing or malformed token is 401 with a generic message', async () => {
     for (const headers of [{}, { 'X-Widget-Token': 'nope' }, { 'x-widget-token': '' }]) {
       const res = await handleSpendingWidget(event({ method: 'GET', path: '/spending/widget', headers }), {
@@ -219,7 +231,7 @@ describe('handlers without a DB', () => {
     expect(listA.body).not.toContain(hashWidgetToken(body.token));
 
     const listB = await handleWidgetTokens(event({ method: 'GET', path: '/spending/widget-tokens', userId: SPEND_USER.B }), { db });
-    expect(JSON.parse(listB.body)).toEqual({ tokens: [] });
+    expect(JSON.parse(listB.body)).toMatchObject({ tokens: [] });
 
     const otherUserDelete = await handleWidgetTokens(
       event({ method: 'DELETE', path: `/spending/widget-tokens/${body.id}`, userId: SPEND_USER.B, id: body.id }),
@@ -274,6 +286,12 @@ describe('handlers without a DB', () => {
     );
     expect(res.body).not.toContain('777.77');
     expect(res.body).not.toContain('OTHER USER');
+    // The link is readable without signing in: no income, bank names per card or card digits.
+    const feed = JSON.parse(res.body) as Record<string, unknown> & { recent: Array<{ merchant: string; cardLabel: string }> };
+    expect(feed).not.toHaveProperty('moneyIn');
+    expect(feed.byCard).toEqual([]);
+    expect(feed.recent.map((t) => [t.merchant, t.cardLabel])).toEqual([['EXAMPLE GROCER', '']]);
+    expect(res.body).not.toContain('••');
   });
 
   it('summary handler returns the contract shape for the caller only', async () => {

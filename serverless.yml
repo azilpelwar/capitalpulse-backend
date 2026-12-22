@@ -770,6 +770,8 @@ functions:
             allowCredentials: false
     environment:
       FUNCTION_NAME: spending-widget-tokens
+      # Only reported to Settings, so it can say links are switched off.
+      SPENDING_WIDGET_ENABLED: ${env:SPENDING_WIDGET_ENABLED, 'false'}
 
   # Home-screen widget feed. INTENTIONAL, FLAGGED EXCEPTION to the
   # clerkAuthorizer rule: no authorizer, authenticated by a hashed, revocable

@@ -60,8 +60,14 @@ export async function handleSpendingWidget(
       (deps.now ?? (() => new Date()))(),
       tz,
     );
-    // The kiosk / phone widget shows spend only: income stays in the signed-in app.
-    return json(CORS, 200, { ...summary, moneyIn: undefined });
+    // Anyone with the link can read this. Income and card details (bank, last
+    // four digits) stay in the signed-in app; the display doesn't use them.
+    return json(CORS, 200, {
+      ...summary,
+      moneyIn: undefined,
+      byCard: [],
+      recent: summary.recent.map((t) => ({ ...t, cardLabel: '' })),
+    });
   } catch (error) {
     console.error('spending widget failed', { requestId: event.requestContext?.requestId, name: (error as Error)?.name });
     return json(CORS, 500, errorBody(event, 'INTERNAL', INTERNAL_MESSAGE));
