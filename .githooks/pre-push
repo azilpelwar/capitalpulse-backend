@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Runs the checks CI runs before a push, so a broken commit fails here in place
+# of on GitHub. Installed by `yarn install` (package.json "prepare").
+#
+# A commit that already passed is not checked again, so a retried push is quick.
+# Skip once with `git push --no-verify`; CI still runs on the pull request.
+set -uo pipefail
+cd "$(git rev-parse --show-toplevel)" || exit 0
+
+zero='^0+$'
+head=$(git rev-parse HEAD)
+pushing_head=false
+while read -r _ local_sha remote_ref _; do
+  [[ $local_sha =~ $zero ]] && continue             # deleting a branch
+  [[ $remote_ref == refs/heads/* ]] || continue     # tags
+  [ "$(git rev-parse "$local_sha^{commit}")" = "$head" ] && pushing_head=true
+done
+if [ "$pushing_head" = false ]; then
+  echo 'pre-push: the checked-out commit is not being pushed, nothing to check here.' >&2
+  exit 0
+fi
+
+# Git apps that don't load the shell profile may not find Node.
+if ! command -v yarn >/dev/null; then
+  echo 'pre-push: yarn not found, skipping the checks. CI will run them.' >&2
+  exit 0
+fi
+
+passed_file=$(git rev-parse --git-path pre-push-passed-tree)
+tree=$(git rev-parse 'HEAD^{tree}')
+clean() { [ -z "$(git status --porcelain)" ]; }
+if clean; then
+  if [ "$(cat "$passed_file" 2>/dev/null)" = "$tree" ]; then
+    echo 'pre-push: these files already passed the checks.' >&2
+    exit 0
+  fi
+else
+  echo 'pre-push: you have uncommitted changes, and the checks include them.' >&2
+fi
+
+# Git points these at this repository; tests that call git must not inherit them.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX
+
+[ -d node_modules ] || yarn install --frozen-lockfile >&2 || exit 1
+
+if ! scripts/ci-local.sh </dev/null >&2; then
+  echo 'pre-push: checks failed, nothing was pushed.' >&2
+  exit 1
+fi
+if clean; then echo "$tree" >"$passed_file"; fi
