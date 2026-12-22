@@ -226,6 +226,21 @@ functions:
               - Content-Type
               - Authorization
             allowCredentials: false
+      # 30-day price lines for the holdings table (docs/UI_REDESIGN_API.md).
+      - http:
+          path: /portfolio/sparklines
+          method: get
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
     environment:
       FUNCTION_NAME: portfolio-api
 
@@ -780,6 +795,29 @@ functions:
     environment:
       FUNCTION_NAME: institutions
 
+  # Marketing page "Connects to" logo row. INTENTIONAL, FLAGGED EXCEPTION to
+  # the clerkAuthorizer rule: no authorizer, because the signed-out landing
+  # page calls it. It reads no user data and takes no input: names and public
+  # logo URLs of enabled institutions only (at most 24). The list is cached
+  # in the Lambda container (one small query per five minutes however many
+  # requests arrive) and sent with a one-day public Cache-Control
+  # (docs/UI_REDESIGN_API.md).
+  publicInstitutions:
+    handler: dist/handlers/publicInstitutions.handler
+    timeout: 10
+    events:
+      - http:
+          path: /public/institutions
+          method: get
+          # No authorizer - public, read-only, no user data (flagged)
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+            allowCredentials: false
+    environment:
+      FUNCTION_NAME: public-institutions
+
   # iPhone capture setup (Clerk): phone tokens + unread text-alert review.
   spendingCaptureTokens:
     handler: dist/handlers/captureTokens.handler
@@ -1198,6 +1236,34 @@ functions:
       - http:
           path: /spending/statements/import
           method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /spending/matches
+          method: get
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /spending/matches
+          method: put
           authorizer:
             name: clerkAuthorizer
             type: token

@@ -13,6 +13,7 @@ const axios = require('axios');
 const crypto = require('crypto');
 const Joi = require('joi');
 const { getSecrets } = require('../../shared/secrets');
+const { ACCOUNT_TYPE_DEMAT } = require('../../shared/holding-classification');
 
 // Kite Connect API configuration
 const KITE_CONFIG = {
@@ -274,6 +275,8 @@ function transformKiteHolding(kiteHolding) {
         currentPrice: kiteHolding.last_price || kiteHolding.average_price || 0,
         currency: 'INR',
         brokerSource: 'kite',
+        // Kite holdings are the delivery holdings of the user's demat account.
+        accountType: ACCOUNT_TYPE_DEMAT,
         exchange: kiteHolding.exchange || 'NSE',
         instrumentToken: kiteHolding.instrument_token ? String(kiteHolding.instrument_token) : null,
         isin: kiteHolding.isin,

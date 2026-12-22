@@ -40,17 +40,27 @@ Claude Doc "Gmail as a spending source: Google limits and build plan".
   `purchase` / `refund` (spend), `payment` (card side of a card payment),
   `transfer` (between your own accounts, or the bank side of a card payment),
   `income` (money in, shown as "Money in", never offsets spend) and `other`
-  (shown, not counted: a withdrawal with no merchant, money sent to a person).
+  (shown, not counted: a withdrawal with no merchant).
   Indian references: UPI P2M / POS / ECOM debits are purchases; a debit paying
-  a card (BillDesk, NBSM, "credit card") is a transfer; P2A / NEFT / IMPS
+  a card (BillDesk, NBSM, "credit card") is a transfer; NEFT / IMPS
   debits are `other`; every credit starts as `income`.
-- **Pairing** (reconcile.ts, after dedupe): a card `payment` credit and a bank
-  debit of the same amount and currency within 1 day pair (RBC "Payment Made"
-  + "Withdrawal Warning"). A bank debit and an `income` credit on a different
-  own account, same amount and currency within 1 day, are both `transfer`
-  (RBC chequing to savings). An `income` credit whose reference names the user
-  (a token starting with `users.first_name`, e.g. `IMPS/P2A/.../JOHNSMI`) is a
-  transfer on its own. `paired_with` links the halves. Pairs are never counted.
+- **Pairing** (reconcile.ts, after dedupe), in this order, each row used once:
+  - Card payments: a card `payment` credit and a bank debit of the same amount
+    and currency within 5 days (the card can post a payment before a weekend
+    and the bank after it). A debit that names the card's bank wins, then a
+    transfer line, then any line worded as a payment. A debit card
+    purchase never pairs.
+  - Own-account transfers: a bank debit and credit on different own accounts,
+    same amount and currency. A shared reference number (3+ digits) wins, up to
+    5 days apart; otherwise within 1 day.
+  - An `income` credit whose reference names the user (a token starting with
+    `users.first_name`, e.g. `IMPS/P2A/.../JOHNSMI`) is a transfer on its own.
+
+  `paired_with` links the halves. Pairs are never counted. A bank-side payment
+  to a card with no imported file keeps counting as spending when it is worded
+  as a bill payment, and stops counting once the card's file is imported. If a
+  paired or duplicated-against row is deleted, the statement row left behind
+  goes back to its own kind on the next reconcile.
 - **Money in:** `GET /spending/summary` returns `moneyIn` (this month's
   `income` rows, primary currency, plus other currencies). The public kiosk /
   widget feed leaves it out.
@@ -106,6 +116,19 @@ Claude Doc "Gmail as a spending source: Google limits and build plan".
   `duplicate_of` NULL ("superseded"). This removes reversed or re-priced
   pre-authorisations (hotel, fuel, tips). The last 3 days of a range are left
   alone. Plaid syncs and statement imports both run this.
+- **Two files of one account** (a PDF and a CSV, or overlapping downloads):
+  identical lines are skipped by id. Other lines are matched one to one with
+  stored rows dated inside the new file's range: same amount and direction,
+  within 3 days, similar wording. Rows of one file never match each other, so
+  real repeat purchases stay. The second copy is stored as a duplicate, so the
+  user can see the match and undo it (`GET /spending/matches`).
+- **PDF balance check:** the read returns the printed opening and closing
+  balance, and `statement.check` says whether the rows add up to them. A PDF
+  with more transactions than one read can return fails with `TOO_LONG`
+  instead of losing rows.
+- **Statement review:** each account in `GET /spending/accounts` has
+  `statement`: dates covered, months with no rows, refunds, paired rows, and
+  money sent out with no other half (not counted as spending).
 - **CSV statements:** known banks are mapped in the browser with fixed rules.
   Other formats: rules guess, the user confirms, and the confirmed mapping is
   saved per format (`/spending/statements/mappings`). Only if the rules fail

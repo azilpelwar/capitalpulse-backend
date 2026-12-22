@@ -1,6 +1,12 @@
 /**
  * PUT /spending/merchant-category {merchant, category} -> {updated}
  *
+ * PUT /spending/merchant-category {merchant, direction, treatAs} -> {updated}
+ *
+ * The second form says whether money to (debit) or from (credit) a payee
+ * counts: 'count', 'leave_out' or 'refund'; merchant '*' sets the default
+ * for payments to people (payee_rules, see spending/payees.ts).
+ *
  * `category` is a built-in category or one of the caller's custom keys.
  * Saves a per-user override (merchant_categories) and re-labels that user's
  * card rows for the same normalized merchant (category_source = 'user').
@@ -11,6 +17,8 @@ import { z } from 'zod';
 import { getAgentPool } from '../db.js';
 import { isCategoryKey, isSpendingCategory, normalizeMerchantKey } from '../spending/categories.js';
 import { withTransaction, type SpendingDb, type SpendingPool } from '../spending/db.js';
+import { setPayeeRule } from '../spending/payees.js';
+import { applyPayeeRulesForUser } from '../spending/reconcile.js';
 import { corsHeaders, errorBody, INTERNAL_MESSAGE, json, parseJsonBody } from '../spending/http.js';
 import { recategorizeUserRows } from '../spending/recategorize.js';
 import { getAuthorizerUserId } from './auth.js';
@@ -21,6 +29,14 @@ const BodySchema = z
   .object({
     merchant: z.string().trim().min(1).max(200),
     category: z.string().refine(isCategoryKey),
+  })
+  .strict();
+
+const PayeeSchema = z
+  .object({
+    merchant: z.string().trim().min(1).max(200),
+    direction: z.enum(['debit', 'credit']),
+    treatAs: z.enum(['count', 'leave_out', 'refund']),
   })
   .strict();
 
@@ -87,17 +103,19 @@ export async function handleMerchantCategory(
   if (event.httpMethod !== 'PUT') {
     return json(CORS, 400, errorBody(event, 'INVALID_INPUT', 'Unsupported request'));
   }
-  const parsed = BodySchema.safeParse(parseJsonBody(event));
-  if (!parsed.success) {
-    return json(CORS, 400, errorBody(event, 'INVALID_INPUT', 'Expected {merchant, category}'));
+  const body = parseJsonBody(event);
+  const payee = PayeeSchema.safeParse(body);
+  const parsed = BodySchema.safeParse(body);
+  if (!payee.success && !parsed.success) {
+    return json(CORS, 400, errorBody(event, 'INVALID_INPUT', 'Expected {merchant, category} or {merchant, direction, treatAs}'));
   }
   try {
-    const updated = await setMerchantCategory(
-      deps.pool ?? getAgentPool(),
-      userId,
-      parsed.data.merchant,
-      parsed.data.category,
-    );
+    const pool = deps.pool ?? getAgentPool();
+    const updated = payee.success
+      ? await setPayeeRule(pool, userId, payee.data.merchant, payee.data.direction, payee.data.treatAs, (db) =>
+          applyPayeeRulesForUser(db, userId),
+        )
+      : await setMerchantCategory(pool, userId, parsed.data!.merchant, parsed.data!.category);
     if (updated === 'unknown_category') {
       return json(CORS, 400, errorBody(event, 'INVALID_INPUT', 'Unknown category'));
     }

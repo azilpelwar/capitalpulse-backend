@@ -128,3 +128,122 @@ describe('holding-classification SQL builders', () => {
     expect(() => classification.holdingSectorSql(undefined)).toThrow('Invalid SQL alias');
   });
 });
+
+describe('symbols a person can read', () => {
+  const { isSyntheticSymbol, displaySymbol } = classification;
+
+  it('tickers are not synthetic, whatever their suffix or punctuation', () => {
+    for (const s of ['EXAMPLE', 'EXMPL.NS', 'EXMPL.TO', 'BRK.B', 'EX-UN.TO', 'M&M.NS', '500325.BO', 'A']) {
+      expect(isSyntheticSymbol(s)).toBe(false);
+      expect(displaySymbol(s, 'Some Long Company Name Ltd')).toBe(s);
+    }
+  });
+
+  it('any <SCHEME>:<code> symbol and any bare ISIN is synthetic (a rule, not a list)', () => {
+    for (const s of ['MF:100001', 'MF:INF000A01011', 'BOND:INE000A07011', 'CUR:CAD', 'XYZ9:ANYTHING', 'INE000A01011', 'US0000000001', 'mf:100001', '']) {
+      expect(isSyntheticSymbol(s)).toBe(true);
+    }
+    expect(isSyntheticSymbol(null)).toBe(true);
+  });
+
+  it('shows a short form of the name: the part before " - ", cut at a word', () => {
+    expect(displaySymbol('MF:100001', 'Example Flexi Cap Fund - Direct Plan - Growth')).toBe('Example Flexi Cap Fund');
+    expect(displaySymbol('MF:100002', '  Example   Hyphen-Named Fund  ')).toBe('Example Hyphen-Named Fund');
+    const long = displaySymbol('MF:100003', 'Example Emerging Opportunities And Special Situations Fund');
+    expect(long.length).toBeLessThanOrEqual(28);
+    expect(long).toBe('Example Emerging…');
+    expect(displaySymbol('BOND:INE000A07011', 'Example Infra 8.1% 2031')).toBe('Example Infra 8.1% 2031');
+    expect(displaySymbol('INE000A01011', 'Example Industries Ltd')).toBe('Example Industries Ltd');
+  });
+
+  it('falls back to the code without its prefix, and is never empty', () => {
+    expect(displaySymbol('MF:100001', null)).toBe('100001');
+    expect(displaySymbol('BOND:INE000A07011', '   ')).toBe('INE000A07011');
+    expect(displaySymbol('INE000A01011', undefined)).toBe('INE000A01011');
+    expect(displaySymbol('', null)).toBe('Unknown');
+  });
+});
+
+describe('transformHoldingToAPI: review fixes', () => {
+  it('names, display symbol and keys', () => {
+    const fund = transformHoldingToAPI({ ...baseRow, symbol: 'MF:100001', company_name: null, fund_name: 'Example Value Fund - Growth', isin: 'inf000a01011' });
+    expect(fund).toMatchObject({
+      symbol: 'MF:100001', displaySymbol: 'Example Value Fund', symbolIsSynthetic: true,
+      name: 'Example Value Fund - Growth', companyName: 'Example Value Fund - Growth',
+      priceKey: null, securityKey: 'isin_INF000A01011',
+    });
+    const stock = transformHoldingToAPI({ ...baseRow, security_id: 42 });
+    expect(stock).toMatchObject({ displaySymbol: 'EXAMPLE', symbolIsSynthetic: false, name: 'Example Co', priceKey: 'sec_42', securityKey: 'sec_42' });
+    expect(transformHoldingToAPI({ ...baseRow }).securityKey).toBe('sym_EXAMPLE');
+  });
+
+  it('unknown cost (average_price 0) is null with costKnown false; a known cost equal to the price is a real zero', () => {
+    const unknown = transformHoldingToAPI({ ...baseRow, average_price: '0.00', total_invested: null, pnl: null });
+    expect(unknown).toMatchObject({ costKnown: false, averagePurchasePrice: null, totalInvested: null, pnl: null, pnlPercent: null, currentValue: 60 });
+    // Even if a stale total_invested or pnl is still stored, it is not reported.
+    const stale = transformHoldingToAPI({ ...baseRow, average_price: '0.00', total_invested: '0.00', pnl: '60.00' });
+    expect(stale).toMatchObject({ costKnown: false, totalInvested: null, pnl: null, pnlPercent: null });
+
+    const flat = transformHoldingToAPI({ ...baseRow, average_price: '6.00', total_invested: '60.00', pnl: '0.00' });
+    expect(flat).toMatchObject({ costKnown: true, averagePurchasePrice: 6, totalInvested: 60, pnl: 0, pnlPercent: 0 });
+    const gain = transformHoldingToAPI({ ...baseRow, pnl: '10.00' });
+    expect(gain).toMatchObject({ costKnown: true, averagePurchasePrice: 5, totalInvested: 50, pnl: 10, pnlPercent: 20 });
+    // pnl not stored yet: derived from value and cost.
+    expect(transformHoldingToAPI({ ...baseRow })).toMatchObject({ pnl: 10, pnlPercent: 20 });
+  });
+
+  it('accountType is the computed key, else the stored column, else null', () => {
+    expect(transformHoldingToAPI({ ...baseRow, account_type_key: 'tfsa', account_type: null }).accountType).toBe('tfsa');
+    expect(transformHoldingToAPI({ ...baseRow, account_type_key: null, account_type: 'ignored' }).accountType).toBeNull();
+    expect(transformHoldingToAPI({ ...baseRow, account_type: 'manual' }).accountType).toBe('manual');
+    expect(transformHoldingToAPI({ ...baseRow }).accountType).toBeNull();
+  });
+});
+
+describe('calculatePortfolioSummary', () => {
+  const { calculatePortfolioSummary } = _internals;
+
+  it('counts positions and distinct securities, and keeps unknown cost out of invested and gain', () => {
+    const rows = [
+      transformHoldingToAPI({ ...baseRow, security_id: 1, broker_source: 'plaid' }),
+      transformHoldingToAPI({ ...baseRow, security_id: 1, broker_source: 'manual' }),
+      transformHoldingToAPI({ ...baseRow, symbol: 'OTHER', average_price: '0', total_invested: null, pnl: null, current_value: '40.00' }),
+    ];
+    const summary = calculatePortfolioSummary(rows);
+    expect(summary).toMatchObject({ totalHoldings: 3, positionsCount: 3, securitiesCount: 2, costUnknownCount: 1 });
+    expect(summary.currencies.USD).toMatchObject({
+      totalValue: 160, totalInvested: 100, unrealizedGainLoss: 20, gainLossPercentage: 20, costKnownValue: 120, costUnknownCount: 1,
+    });
+    expect(calculatePortfolioSummary([])).toMatchObject({ totalHoldings: 0, positionsCount: 0, securitiesCount: 0, costUnknownCount: 0 });
+  });
+});
+
+describe('account type helpers', () => {
+  it('snake-cases any label and merges several accounts into one type', () => {
+    expect(classification.snakeKey('TFSA')).toBe('tfsa');
+    expect(classification.snakeKey(' Mutual Fund-Folio ')).toBe('mutual_fund_folio');
+    expect(classification.snakeKey('401(k)')).toBe('401_k');
+    expect(classification.snakeKey('  ')).toBeNull();
+    expect(classification.mergeAccountTypes(['TFSA', 'tfsa'])).toBe('tfsa');
+    expect(classification.mergeAccountTypes(['TFSA', 'Margin'])).toBe('mixed');
+    expect(classification.mergeAccountTypes([null, ''])).toBeNull();
+  });
+
+  it('SQL builders reject anything but an alias or a placeholder', () => {
+    expect(() => classification.holdingAccountTypeSql('h; DROP', 'pa')).toThrow();
+    expect(() => classification.holdingCostKnownSql('h h')).toThrow();
+    expect(() => classification.holdingSecurityKeySql("h'")).toThrow();
+    expect(() => classification.currentHoldingsSql('$1; DROP')).toThrow();
+    expect(classification.holdingAccountTypeSql('h', 'pa')).not.toMatch(/Manual/);
+    expect(classification.currentHoldingsSql('$1')).toMatch(/shares > 0/);
+  });
+
+  it('sparkline days: 7 to 90, default 30', () => {
+    const { parseSparklineDays } = _internals;
+    expect(parseSparklineDays(undefined)).toBe(30);
+    expect(parseSparklineDays('')).toBe(30);
+    expect(parseSparklineDays('7')).toBe(7);
+    expect(parseSparklineDays('90')).toBe(90);
+    for (const bad of ['6', '91', '-30', '30.0', '3e1', 'thirty', ' 30']) expect(parseSparklineDays(bad)).toBeNull();
+  });
+});

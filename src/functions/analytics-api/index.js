@@ -84,8 +84,10 @@ async function getAllocationData(userId) {
         companyName: row.company_name || null,
         value: parseFloat(row.value) || 0,
         percentage: parseFloat(row.percentage) || 0,
-        pnl: parseFloat(row.pnl) || 0,
-        pnlPercentage: parseFloat(row.pnl_percentage) || 0,
+        // null when the holding's cost is unknown (costKnown false): not a gain of 0
+        pnl: numberOrNull(row.pnl),
+        pnlPercentage: numberOrNull(row.pnl_percentage),
+        costKnown: row.cost_known !== false,
         currency: row.currency,
         shares: parseFloat(row.shares) || 0
       })),
@@ -108,6 +110,29 @@ async function getAllocationData(userId) {
     console.error('Error fetching allocation data:', error);
     throw new Error(`Failed to fetch allocation data: ${error.message}`);
   }
+}
+
+function numberOrNull(value) {
+  if (value == null || value === '') return null;
+  const n = parseFloat(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+/**
+ * Counts every summary carries, so the numbers on a page add up:
+ * holdingsCount = positionsCount = rows GET /portfolio returns (one per
+ * security per account); securitiesCount = distinct securities;
+ * costUnknownCount = positions with no known cost, which are in the value but
+ * not in invested, gain or return; costKnownValue = value of the rest.
+ */
+function countFields(row) {
+  return {
+    holdingsCount: parseInt(row?.holdings_count, 10) || 0,
+    positionsCount: parseInt(row?.positions_count ?? row?.holdings_count, 10) || 0,
+    securitiesCount: parseInt(row?.securities_count, 10) || 0,
+    costUnknownCount: parseInt(row?.cost_unknown_count, 10) || 0,
+    costKnownValue: parseFloat(row?.cost_known_value) || 0
+  };
 }
 
 /**
@@ -189,10 +214,12 @@ async function getPerformanceData(userId, currency) {
       summary: {
         currency,
         missingFxCount: parseInt(summary.missing_fx_count, 10) || 0,
+        // invested, P&L and return cover holdings with a known cost only
         totalInvested: parseFloat(summary.total_invested) || 0,
         totalValue: parseFloat(summary.total_value) || 0,
         totalPnl: parseFloat(summary.total_pnl) || 0,
         returnPercentage: parseFloat(summary.return_percentage) || 0,
+        ...countFields(summary),
         totalDayChange: parseFloat(summary.total_day_change) || 0,
         dayChangePercentage: parseFloat(summary.day_change_percentage) || 0
       },
@@ -219,7 +246,9 @@ async function getPerformanceData(userId, currency) {
         returnPercentage: parseFloat(row.return_percentage) || 0,
         value: parseFloat(row.value) || 0,
         dayChange: parseFloat(row.day_change) || 0,
-        holdingsCount: parseInt(row.holdings_count, 10) || 0
+        holdingsCount: parseInt(row.holdings_count, 10) || 0,
+        costUnknownCount: parseInt(row.cost_unknown_count, 10) || 0,
+        costKnownValue: parseFloat(row.cost_known_value) || 0
       }))
     };
     
@@ -262,7 +291,7 @@ async function getSummaryData(userId, currency) {
       totalInvested: parseFloat(summary?.total_invested) || 0,
       totalPnl: parseFloat(summary?.total_pnl) || 0,
       returnPercentage: parseFloat(summary?.return_percentage) || 0,
-      holdingsCount: parseInt(summary?.holdings_count) || 0,
+      ...countFields(summary),
       dayChange: parseFloat(summary?.day_change) || 0,
       dayChangePercentage: parseFloat(summary?.day_change_percentage) || 0,
       currencies: currencies || [],

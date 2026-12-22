@@ -6,8 +6,10 @@ import type { APIGatewayProxyEvent } from 'aws-lambda';
 import { handleGmail, oauthEnabled, parseSelection } from '../../../src/agent/handlers/gmail';
 import { BankCatalog } from '../../../src/agent/spending/gmail/banks';
 import type { SpendingDb } from '../../../src/agent/spending/db';
-import { findDuplicates, findSuperseded, rowsMatch, type ReconcileRow } from '../../../src/agent/spending/reconcile';
+import { findDuplicates, findPairs, findSuperseded, rowsMatch, type ReconcileRow } from '../../../src/agent/spending/reconcile';
 import {
+  checkBalances,
+  matchKnownRows,
   parseModelStatement,
   pdfLooksEncrypted,
   statementExternalId,
@@ -217,5 +219,77 @@ describe('reconcile: superseded alerts', () => {
     ];
     expect(findDuplicates(rows)).toEqual([{ id: 'g_ref', duplicateOf: 's_ref' }]);
     expect(findSuperseded(rows, new Set(['g_ref']))).toEqual([]);
+  });
+});
+
+describe('reconcile: pairs', () => {
+  const bankRow = (id: string, over: Partial<ReconcileRow> = {}) =>
+    row({ id, source: 'statement', accountId: 'chq', accountType: 'checking', last4: '2222', kind: 'other', merchant: '', description: 'ONLINE TRANSFER', ...over });
+  const cardRow = (id: string, over: Partial<ReconcileRow> = {}) =>
+    row({ id, source: 'statement', accountId: 'card', accountType: 'credit_card', direction: 'credit', kind: 'payment', bankName: 'Fabrikam', description: 'PAYMENT', ...over });
+
+  it('gives two equal payments to the card each bank line names', () => {
+    const pairs = findPairs([
+      bankRow('b1', { description: 'FABRIKAM PAD W/D', kind: 'purchase', date: '2026-12-12' }),
+      bankRow('b2'),
+      cardRow('c1', { accountId: 'other', bankName: 'Contoso' }),
+      cardRow('c2'),
+    ]);
+    expect(pairs).toEqual(expect.arrayContaining([
+      { id: 'b1', kind: 'transfer', pairedWith: 'c2' },
+      { id: 'b2', kind: 'transfer', pairedWith: 'c1' },
+    ]));
+  });
+
+  it('does not pair a shop purchase or an old debit with a card payment', () => {
+    expect(findPairs([bankRow('b1', { kind: 'purchase', description: 'VISA DEBIT PURCHASE SAMPLE SHOP' }), cardRow('c1')])).toEqual([]);
+    expect(findPairs([bankRow('b1', { date: '2026-12-01' }), cardRow('c1')])).toEqual([]);
+  });
+
+  it('uses the shared reference to choose between equal transfers', () => {
+    const credit = (id: string, ref: string) => bankRow(id, { accountId: `sav${id}`, last4: null, direction: 'credit', description: `TRANSFER IN ${ref}` });
+    const pairs = findPairs([
+      bankRow('b1', { description: 'TRANSFER 7001' }),
+      bankRow('b2', { description: 'TRANSFER 7002' }),
+      credit('c1', '7002'),
+      credit('c2', '7001'),
+    ]);
+    expect(pairs).toEqual(expect.arrayContaining([
+      { id: 'b1', kind: 'transfer', pairedWith: 'c2' },
+      { id: 'b2', kind: 'transfer', pairedWith: 'c1' },
+    ]));
+  });
+});
+
+describe('two full histories without a last 4', () => {
+  it('needs the merchant to agree, and never mixes a card with a bank account', () => {
+    const s = row({ id: 's1', source: 'statement', last4: null, accountType: 'credit_card' });
+    const p = row({ id: 'p1', source: 'plaid', accountType: 'credit_card' });
+    expect(rowsMatch(s, p)).toBe(true);
+    expect(rowsMatch(s, { ...p, merchant: 'OTHER SHOP' })).toBe(false);
+    expect(rowsMatch(s, { ...p, accountType: 'checking' })).toBe(false);
+  });
+});
+
+describe('statement files', () => {
+  const line = (date: string, description: string) => ({ date, description, amount: 5, direction: 'debit' as const });
+
+  it('matches rows of another file one to one', () => {
+    const incoming = [
+      { ...line('2026-12-01', 'SAMPLE CAFE TORONTO'), externalId: 'n1' },
+      { ...line('2026-12-01', 'SAMPLE CAFE TORONTO'), externalId: 'n2' },
+    ];
+    expect([...matchKnownRows(incoming, [{ ...line('2026-12-01', 'SAMPLE CAFE'), id: 'k1', externalId: 'o1' }], () => true)]).toEqual([[0, 'k1']]);
+  });
+
+  it('checks the rows against the printed balances', () => {
+    const rows = [
+      { date: '2026-12-01', description: 'A', amount: 30.1, direction: 'debit' as const },
+      { date: '2026-12-02', description: 'PAYMENT', amount: 100, direction: 'credit' as const },
+    ];
+    expect(checkBalances(rows, 'credit_card', 100, 30.1)).toEqual({ status: 'match', difference: 0 });
+    expect(checkBalances(rows, 'checking', 100, 169.9)).toEqual({ status: 'match', difference: 0 });
+    expect(checkBalances(rows, 'credit_card', 100, 42.1)).toEqual({ status: 'mismatch', difference: 12 });
+    expect(checkBalances(rows, 'credit_card', null, 42.1)).toEqual({ status: 'unknown', difference: null });
   });
 });
