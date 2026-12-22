@@ -39,6 +39,7 @@ import {
   type BankId,
   type SenderSelection,
 } from './banks.js';
+import { HELD_PARSER, messageTrust, type Trust } from './trust.js';
 import { extractEmail } from './mime.js';
 import { loadClientConfig } from './oauth.js';
 import { applyTemplate, parseGeneric, TEMPLATE_KINDS, type FieldPick, type ParseTemplate } from './generic.js';
@@ -92,6 +93,8 @@ export type ConnectionSyncResult = {
   duplicatesFlagged: number;
   /** Review-list emails fetched again with newer parsers. */
   reparsed?: number;
+  /** Already-counted emails moved back to review (Spam or unverified sender). */
+  heldForReview?: number;
 };
 
 const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -416,8 +419,11 @@ export async function processMessage(
   catalog: BankCatalog,
   rules: ReviewRules = new Set(),
   templates: TemplateMap = new Map(),
+  /** The user confirmed this email in review: count it even if it came from Spam or an unverified sender. */
+  opts: { confirmed?: boolean } = {},
 ): Promise<{ outcome: MessageOutcome; receivedAt: number | null }> {
-  const email = extractEmail(await api.getMessage(messageId));
+  const raw = await api.getMessage(messageId);
+  const email = extractEmail(raw);
   const sel: SenderSelection = { banks: conn.banks, extraSenders: conn.extraSenders, bankSenders: conn.bankSenders };
   const sender = senderAddress(email.from) ?? '';
   const allowed = catalog.selectedSenders(sel).includes(sender);
@@ -444,6 +450,14 @@ export async function processMessage(
     );
   }
 
+  // Spam or a sender Gmail couldn't verify: never counted until the user confirms it in review.
+  const trust: Trust = opts.confirmed ? 'ok' : messageTrust(raw, sender);
+  let heldParser: string | null = null;
+  if (allowed && trust !== 'ok' && result.status !== 'ignored') {
+    heldParser = HELD_PARSER[trust];
+    result = { status: 'unmatched' };
+  }
+
   let transactionId: string | null = null;
   if (result.status === 'parsed' && allowed) {
     const accountId = await gmailAccountId(db, conn.userId, bank ?? senderBank(sender), result.alert);
@@ -452,12 +466,12 @@ export async function processMessage(
 
   await db.query(
     `INSERT INTO gmail_messages
-       (user_id, message_id, bank_id, sender, subject, received_at, status, parser, transaction_id, parse_revision)
-     VALUES ($1, $2, $3, $4, $5, to_timestamp($6 / 1000.0), $7, $8, $9, $10)
+       (user_id, message_id, bank_id, sender, subject, received_at, status, parser, transaction_id, parse_revision, trust)
+     VALUES ($1, $2, $3, $4, $5, to_timestamp($6 / 1000.0), $7, $8, $9, $10, $11)
      ON CONFLICT (user_id, message_id) DO UPDATE
        SET bank_id = EXCLUDED.bank_id, status = EXCLUDED.status, parser = EXCLUDED.parser,
            transaction_id = EXCLUDED.transaction_id, parse_revision = EXCLUDED.parse_revision,
-           updated_at = now()
+           trust = EXCLUDED.trust, updated_at = now()
        -- Only a re-read of an email still in the review list; dismissed and
        -- parsed rows are never overwritten.
        WHERE gmail_messages.status = 'unmatched'`,
@@ -469,9 +483,10 @@ export async function processMessage(
       email.subject.slice(0, 300),
       email.receivedAt,
       result.status,
-      result.status === 'unmatched' ? null : result.parser,
+      result.status === 'unmatched' ? heldParser : result.parser,
       transactionId,
       PARSE_REVISION,
+      trust,
     ],
   );
   return { outcome: result.status, receivedAt: email.receivedAt };
@@ -500,7 +515,7 @@ export async function loadDrift(db: SpendingDb, userId: string): Promise<DriftRo
   const result = await db.query(
     `SELECT bank_id, sender,
             COUNT(*) FILTER (WHERE status = 'parsed' AND received_at >= now() - interval '${DRIFT_DAYS} days')::int AS parsed_recent,
-            COUNT(*) FILTER (WHERE status = 'unmatched' AND received_at >= now() - interval '${DRIFT_DAYS} days')::int AS unmatched_recent,
+            COUNT(*) FILTER (WHERE status = 'unmatched' AND COALESCE(parser, '') NOT LIKE 'held\\_%' AND received_at >= now() - interval '${DRIFT_DAYS} days')::int AS unmatched_recent,
             COUNT(*) FILTER (WHERE status = 'parsed' AND received_at < now() - interval '${DRIFT_DAYS} days')::int AS parsed_before,
             MAX(received_at) FILTER (WHERE status = 'parsed') AS last_parsed
        FROM gmail_messages
@@ -538,6 +553,8 @@ export async function reparseReview(
   templates: TemplateMap = new Map(),
   /** Only these review emails (a group just mapped); default: every stale one. */
   onlyIds?: readonly string[],
+  /** The user confirmed these emails: count them even from Spam or an unverified sender. */
+  confirmed = false,
 ): Promise<number> {
   const stale = onlyIds
     ? await db.query(
@@ -563,7 +580,7 @@ export async function reparseReview(
     lastFetch = timing.now();
     const id = String(row.message_id);
     try {
-      await processMessage(db, api, conn, id, categories, catalog, rules, templates);
+      await processMessage(db, api, conn, id, categories, catalog, rules, templates, { confirmed });
     } catch (error) {
       if (!(error instanceof GoogleApiError && error.status === 404)) throw error;
       await db.query(
@@ -575,6 +592,59 @@ export async function reparseReview(
     done += 1;
   }
   return done;
+}
+
+export const VERIFY_BATCH = 40;
+
+/**
+ * Emails counted before the Spam / sender check existed (trust IS NULL): look
+ * at Gmail's labels and Authentication-Results (headers only) and move any
+ * that came from Spam or an unverified sender back to review, removing their
+ * transaction until the user confirms them. Returns how many were moved.
+ */
+export async function verifyCountedEmails(
+  db: SpendingDb,
+  api: GmailApi,
+  userId: string,
+  timing: { now: () => number; sleep: (ms: number) => Promise<void>; pace: number; deadline: number },
+): Promise<number> {
+  const rows = await db.query(
+    `SELECT message_id, sender, transaction_id FROM gmail_messages
+      WHERE user_id = $1 AND status = 'parsed' AND trust IS NULL
+      ORDER BY received_at DESC NULLS LAST
+      LIMIT ${VERIFY_BATCH}`,
+    [userId],
+  );
+  let moved = 0;
+  let lastFetch = 0;
+  for (const r of rows.rows as Array<{ message_id: string; sender: string; transaction_id: string | null }>) {
+    if (timing.now() >= timing.deadline) break;
+    const wait = lastFetch + timing.pace - timing.now();
+    if (wait > 0) await timing.sleep(wait);
+    lastFetch = timing.now();
+    let trust: Trust | 'unchecked';
+    try {
+      trust = messageTrust(await api.getMetadata(String(r.message_id)), String(r.sender));
+    } catch (error) {
+      if (!(error instanceof GoogleApiError && error.status === 404)) throw error;
+      trust = 'unchecked'; // Email gone from Gmail: leave the transaction as it was.
+    }
+    if (trust === 'ok' || trust === 'unchecked') {
+      await db.query(`UPDATE gmail_messages SET trust = $3 WHERE user_id = $1 AND message_id = $2`, [userId, r.message_id, trust]);
+      continue;
+    }
+    if (r.transaction_id) {
+      await db.query(`DELETE FROM bank_transactions WHERE user_id = $1 AND id = $2 AND source = 'gmail'`, [userId, r.transaction_id]);
+    }
+    await db.query(
+      `UPDATE gmail_messages
+          SET status = 'unmatched', parser = $3, transaction_id = NULL, trust = $4, updated_at = now()
+        WHERE user_id = $1 AND message_id = $2`,
+      [userId, r.message_id, HELD_PARSER[trust], trust],
+    );
+    moved += 1;
+  }
+  return moved;
 }
 
 /**
@@ -660,6 +730,9 @@ export async function syncConnection(
     pace,
     deadline: deadline - 15_000,
   }, templates);
+
+  // 1c. Emails counted before the Spam / sender check: check them once.
+  out.heldForReview = await verifyCountedEmails(db, api, conn.userId, { now, sleep, pace: Math.min(pace, 200), deadline: deadline - 20_000 });
 
   // 2. Backfill, resumable.
   let backfillToken = conn.backfillPageToken;

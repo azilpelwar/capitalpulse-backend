@@ -40,13 +40,26 @@ function gmailEvent(method: string, path: string, userId: string, body?: unknown
   } as unknown as APIGatewayProxyEvent;
 }
 
-function message(id: string, subject: string, html: string, internalDate: number): GmailMessage {
+const RBC_AUTH =
+  'mx.google.com; dkim=pass header.i=@alerts.rbc.com header.s=s1; spf=pass smtp.mailfrom=bounce@alerts.rbc.com; dmarc=pass (p=REJECT) header.from=alerts.rbc.com';
+
+function message(
+  id: string,
+  subject: string,
+  html: string,
+  internalDate: number,
+  opts: { auth?: string | null; labels?: string[]; extraHeaders?: Array<{ name: string; value: string }> } = {},
+): GmailMessage {
+  const auth = opts.auth === undefined ? RBC_AUTH : opts.auth;
   return {
     id,
     internalDate: String(internalDate),
+    labelIds: opts.labels ?? ['INBOX'],
     payload: {
       mimeType: 'text/html',
       headers: [
+        ...(auth ? [{ name: 'Authentication-Results', value: auth }] : []),
+        ...(opts.extraHeaders ?? []),
         { name: 'From', value: RBC_FROM },
         { name: 'Subject', value: subject },
       ],
@@ -385,5 +398,107 @@ function fakeApi(messages: GmailMessage[]): FakeApi {
     expect((await handleGmail(other, deps)).statusCode).toBe(404);
     const unknown = { ...findEvent, queryStringParameters: { bank: 'nope' } } as unknown as APIGatewayProxyEvent;
     expect((await handleGmail(unknown, deps)).statusCode).toBe(400);
+  });
+
+  it('holds Spam and unverified alerts in review until confirmed, and "not a transaction" stays removed', async () => {
+    const c = await openSpendingDb();
+    const db = asDb(c);
+    const user = SPEND_USER.A;
+    await c.query(
+      `INSERT INTO gmail_connections (id, user_id, email_address, access_token, refresh_token, token_expiry, banks, sync_status, backfill_status)
+       VALUES ('gc_test_s', $1, 'someone@example.test', 'x', 'y', now() + interval '1 hour', ARRAY['rbc'], 'active', 'done')`,
+      [user],
+    );
+    const t = Date.now() - 2 * 3_600_000;
+    const html = (amount: string, merchant: string) => alertHtml(amount, 'December 18, 2026', merchant);
+    const api = fakeApi([
+      message('s0good', 'You made a purchase.', html('11.00', 'EXAMPLE REAL SHOP'), t),
+      message('s1spam', 'You made a purchase.', html('22.00', 'EXAMPLE SPAM SHOP'), t, { labels: ['SPAM'] }),
+      // Spoofed: Gmail says DKIM/SPF/DMARC failed; a forged "pass" line lower down is ignored.
+      message('s2fake', 'You made a purchase.', html('33.00', 'EXAMPLE FAKE SHOP'), t, {
+        auth: 'mx.google.com; dkim=none; spf=fail smtp.mailfrom=x@evil.example; dmarc=fail (p=REJECT) header.from=alerts.rbc.com',
+        extraHeaders: [{ name: 'Authentication-Results', value: 'mx.google.com; dmarc=pass header.from=alerts.rbc.com' }],
+      }),
+      message('s3noauth', 'You made a purchase.', html('44.00', 'EXAMPLE NOAUTH SHOP'), t, { auth: null }),
+    ]);
+    const conn = await loadConnection(db, user);
+    const deps = { db, sync: { api, now: () => Date.now(), sleep: async () => {}, minMsPerMessage: 0 } };
+    await syncConnection(db, conn!, { api, sleep: async () => {}, minMsPerMessage: 0 });
+
+    const amounts = async () =>
+      (
+        await c.query(`SELECT amount::float AS a FROM bank_transactions WHERE user_id = $1 AND source = 'gmail' ORDER BY a`, [user])
+      ).rows.map((r) => Number(r.a));
+    expect(await amounts()).toEqual([11]);
+
+    const review = JSON.parse((await handleGmail(gmailEvent('GET', '/gmail/review', user), deps)).body) as {
+      groups: Array<{ sender: string; subjectKey: string; count: number; held: string | null }>;
+    };
+    const held = review.groups.map((g) => [g.held, g.count]).sort();
+    expect(held).toEqual([['spam', 1], ['unverified', 2]]);
+
+    // "These are real" on the Spam group counts only that group.
+    const confirmGroup = async (held: string) => {
+      const g = review.groups.find((x) => x.held === held)!;
+      const res = await handleGmail(
+        gmailEvent('POST', '/gmail/review/groups/confirm', user, { sender: g.sender, subjectKey: g.subjectKey, held }),
+        deps,
+      );
+      return JSON.parse(res.body) as unknown;
+    };
+    expect(await confirmGroup('spam')).toEqual({ counted: 1, needsMapping: 0, remaining: 0 });
+    expect(await amounts()).toEqual([11, 22]);
+    expect(await confirmGroup('unverified')).toEqual({ counted: 2, needsMapping: 0, remaining: 0 });
+    expect(await amounts()).toEqual([11, 22, 33, 44]);
+
+    // Not a transaction: removed, and never comes back.
+    const fake = await c.query(`SELECT id FROM bank_transactions WHERE user_id = $1 AND source = 'gmail' AND amount = 33`, [user]);
+    const notTx = { ...gmailEvent('POST', '/gmail/transactions/{id}/not-transaction', user), pathParameters: { id: fake.rows[0].id } } as APIGatewayProxyEvent;
+    expect((await handleGmail(notTx, deps)).statusCode).toBe(200);
+    expect(await amounts()).toEqual([11, 22, 44]);
+    await c.query(`UPDATE gmail_messages SET parse_revision = 0 WHERE user_id = $1`, [user]);
+    await syncConnection(db, (await loadConnection(db, user))!, { api, sleep: async () => {}, minMsPerMessage: 0 });
+    expect(await amounts()).toEqual([11, 22, 44]);
+    // Another user can't remove it.
+    const other = { ...notTx, requestContext: { authorizer: { userId: SPEND_USER.B }, requestId: 'r' } } as unknown as APIGatewayProxyEvent;
+    const keep = await c.query(`SELECT id FROM bank_transactions WHERE user_id = $1 AND amount = 11`, [user]);
+    expect((await handleGmail({ ...other, pathParameters: { id: keep.rows[0].id } } as APIGatewayProxyEvent, deps)).statusCode).toBe(404);
+  });
+
+  it('checks emails counted before the Spam check once and holds the Spam ones', async () => {
+    const c = await openSpendingDb();
+    const db = asDb(c);
+    const user = SPEND_USER.A;
+    await c.query(
+      `INSERT INTO gmail_connections (id, user_id, email_address, access_token, refresh_token, token_expiry, banks, sync_status, backfill_status)
+       VALUES ('gc_test_v', $1, 'someone@example.test', 'x', 'y', now() + interval '1 hour', ARRAY['rbc'], 'active', 'done')`,
+      [user],
+    );
+    const t = Date.now() - 2 * 3_600_000;
+    const api = fakeApi([
+      message('v1ok', 'You made a purchase.', alertHtml('5.00', 'December 18, 2026', 'EXAMPLE A'), t),
+      message('v2spam', 'You made a purchase.', alertHtml('6.00', 'December 18, 2026', 'EXAMPLE B'), t, { labels: ['SPAM'] }),
+    ]);
+    // Simulate a pre-migration sync: both counted, trust unknown.
+    await syncConnection(db, (await loadConnection(db, user))!, { api, sleep: async () => {}, minMsPerMessage: 0 });
+    await c.query(`UPDATE gmail_messages SET trust = NULL WHERE user_id = $1`, [user]);
+    await c.query(`UPDATE gmail_messages SET status = 'parsed', parser = 'rbc_v1' WHERE user_id = $1 AND message_id = 'v2spam'`, [user]);
+    await c.query(
+      `INSERT INTO bank_transactions (id, bank_account_id, user_id, transaction_date, amount, transaction_type, description, source, external_id, spend_kind)
+       SELECT 'gm_v2spam', bank_account_id, user_id, transaction_date, 6, 'debit', 'EXAMPLE B', 'gmail', 'v2spam', 'purchase'
+         FROM bank_transactions WHERE user_id = $1 AND external_id = 'v1ok'`,
+      [user],
+    );
+    await c.query(`UPDATE gmail_messages SET transaction_id = 'gm_v2spam' WHERE user_id = $1 AND message_id = 'v2spam'`, [user]);
+
+    const res = await syncConnection(db, (await loadConnection(db, user))!, { api, sleep: async () => {}, minMsPerMessage: 0 });
+    expect(res.heldForReview).toBe(1);
+    const rows = await c.query(`SELECT message_id, status, parser, trust FROM gmail_messages WHERE user_id = $1 ORDER BY message_id`, [user]);
+    expect(rows.rows).toEqual([
+      { message_id: 'v1ok', status: 'parsed', parser: expect.any(String), trust: 'ok' },
+      { message_id: 'v2spam', status: 'unmatched', parser: 'held_spam', trust: 'spam' },
+    ]);
+    const tx = await c.query(`SELECT external_id FROM bank_transactions WHERE user_id = $1 AND source = 'gmail'`, [user]);
+    expect(tx.rows.map((r) => r.external_id)).toEqual(['v1ok']);
   });
 });

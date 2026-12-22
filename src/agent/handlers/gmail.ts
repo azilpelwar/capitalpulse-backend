@@ -14,6 +14,8 @@
  *   GET    /gmail/review/{id}/preview     -> {subject, text, candidates}  (fetched from Gmail, not stored)
  *   POST   /gmail/review/{id}/map  {amount, date, card, merchant, direction, accountType, kind}
  *          -> {parsed, remaining}  saves the mapping for this sender + subject pattern and re-reads the group
+ *   POST   /gmail/review/groups/confirm {sender, subjectKey, held} -> {counted, needsMapping, remaining}
+ *   POST   /gmail/transactions/{id}/not-transaction  -> {removed}
  *   POST   /gmail/review/groups/ignore  {sender, subjectKey, remember} -> {updated}
  *          remember=true saves an "ignore emails like this" rule for future mail
  *   DELETE /gmail/connection?deleteData=true|false -> {disconnected:true}
@@ -38,6 +40,7 @@ import {
 } from '../spending/gmail/api.js';
 import { loadBankCatalog, normalizeSender, parseBankSenders, type BankCatalog, type BankId } from '../spending/gmail/banks.js';
 import { cleanSearchText, discoverSenders, discoveryQuery } from '../spending/gmail/discover.js';
+import { HELD_PARSER, heldReason } from '../spending/gmail/trust.js';
 import {
   clientKeyForUser,
   consumeOAuthState,
@@ -156,6 +159,14 @@ const MapSchema = z
 
 const PREVIEW_MAX_CHARS = 8000;
 
+const ConfirmGroupSchema = z
+  .object({
+    sender: z.string().min(3).max(254),
+    subjectKey: z.string().max(200),
+    held: z.enum(['spam', 'unverified']),
+  })
+  .strict();
+
 const IgnoreGroupSchema = z
   .object({
     sender: z.string().min(3).max(254),
@@ -176,16 +187,25 @@ export type ReviewGroup = {
   count: number;
   latestAt: string | null;
   suggestion: 'ignore' | 'check';
+  /** Read fine but held back: found in Spam, or Gmail couldn't verify the sender. Counted only once confirmed. */
+  held: 'spam' | 'unverified' | null;
 };
 
 /** Pure: group review-list rows by sender + subject pattern, biggest first. */
 export function groupReview(
-  rows: ReadonlyArray<{ id?: string; sender: string; subject: string; bankId: string | null; receivedAt: string | null }>,
+  rows: ReadonlyArray<{
+    id?: string;
+    sender: string;
+    subject: string;
+    bankId: string | null;
+    receivedAt: string | null;
+    held?: 'spam' | 'unverified' | null;
+  }>,
   bankName: (id: string) => string | null,
 ): ReviewGroup[] {
   const groups = new Map<string, ReviewGroup>();
   for (const r of rows) {
-    const key = reviewRuleKey(r.sender, r.subject);
+    const key = `${reviewRuleKey(r.sender, r.subject)}\n${r.held ?? ''}`;
     const g = groups.get(key);
     if (g) {
       g.count += 1;
@@ -205,7 +225,8 @@ export function groupReview(
       latestId: r.id ?? null,
       count: 1,
       latestAt: r.receivedAt,
-      suggestion: suggestReviewAction(r.subject),
+      suggestion: r.held ? 'check' : suggestReviewAction(r.subject),
+      held: r.held ?? null,
     });
   }
   return [...groups.values()].sort(
@@ -528,7 +549,7 @@ export async function handleGmail(
 
       case 'GET /gmail/review': {
         const result = await db.query(
-          `SELECT message_id, bank_id, sender, subject, received_at
+          `SELECT message_id, bank_id, sender, subject, received_at, parser
              FROM gmail_messages
             WHERE user_id = $1 AND status = 'unmatched'
             ORDER BY received_at DESC NULLS LAST
@@ -541,6 +562,7 @@ export async function handleGmail(
           sender: String(r.sender),
           subject: String(r.subject ?? ''),
           receivedAt: toIsoOrNull(r.received_at),
+          held: heldReason(r.parser == null ? null : String(r.parser)),
         }));
         const catalog = deps.banks ?? (await loadBankCatalog(db));
         return json(CORS, 200, {
@@ -682,6 +704,92 @@ export async function handleGmail(
           );
         }
         return json(CORS, 200, { parsed: ids.length - remaining, remaining });
+      }
+
+      case 'POST /gmail/review/groups/confirm': {
+        // "These are real": count a held group (Spam / unverified sender).
+        const parsed = ConfirmGroupSchema.safeParse(parseJsonBody(event));
+        const sender = parsed.success ? normalizeSender(parsed.data.sender) : null;
+        if (!parsed.success || !sender) {
+          return json(CORS, 400, errorBody(event, 'INVALID_INPUT', 'Expected {sender, subjectKey, held}'));
+        }
+        const rows = await db.query(
+          `SELECT message_id, subject FROM gmail_messages
+            WHERE user_id = $1 AND status = 'unmatched' AND sender = $2 AND parser = $3
+            ORDER BY received_at DESC NULLS LAST LIMIT 5000`,
+          [userId, sender, HELD_PARSER[parsed.data.held]],
+        );
+        const ids = (rows.rows as Array<{ message_id: string; subject: string }>)
+          .filter((r) => subjectKey(String(r.subject ?? '')) === parsed.data.subjectKey)
+          .map((r) => String(r.message_id));
+        if (ids.length === 0) return json(CORS, 200, { counted: 0, needsMapping: 0, remaining: 0 });
+        const conn = await loadConnection(db, userId);
+        if (!conn) return json(CORS, 404, errorBody(event, 'GMAIL_NOT_CONNECTED', 'Gmail is not connected'));
+        let api: GmailApi;
+        try {
+          api = await gmailApiFor(db, conn, deps, fetchFn, loadClient);
+        } catch (error) {
+          if (isInvalidGrant(error)) {
+            return json(CORS, 409, errorBody(event, 'GMAIL_RECONNECT', 'Gmail access has expired. Reconnect Gmail.'));
+          }
+          throw error;
+        }
+        const catalog = deps.banks ?? (await loadBankCatalog(db));
+        const now = deps.sync?.now ?? Date.now;
+        await reparseReview(
+          db,
+          api,
+          conn,
+          await loadCategoryContext(db, userId),
+          catalog,
+          await loadReviewRules(db, userId),
+          {
+            now,
+            sleep: deps.sync?.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))),
+            pace: deps.sync?.minMsPerMessage ?? 300,
+            deadline: now() + 18_000,
+          },
+          await loadParseTemplates(db, userId),
+          ids,
+          true,
+        );
+        await reconcileUser(db, userId, new Date(now() - 735 * 86_400_000).toISOString().slice(0, 10));
+        const after = await db.query(
+          `SELECT status, parser FROM gmail_messages WHERE user_id = $1 AND message_id = ANY($2::text[])`,
+          [userId, ids],
+        );
+        let counted = 0;
+        let needsMapping = 0;
+        let remaining = 0;
+        for (const r of after.rows as Array<{ status: string; parser: string | null }>) {
+          if (r.status === 'parsed') counted += 1;
+          else if (r.status === 'unmatched' && heldReason(r.parser)) remaining += 1;
+          else if (r.status === 'unmatched') needsMapping += 1;
+        }
+        return json(CORS, 200, { counted, needsMapping, remaining });
+      }
+
+      case 'POST /gmail/transactions/{id}/not-transaction': {
+        // A Gmail purchase that isn't real: remove it and keep its email out for good.
+        const id = event.pathParameters?.id ?? '';
+        if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) return json(CORS, 400, errorBody(event, 'INVALID_INPUT', 'Invalid transaction id'));
+        const tx = await db.query(
+          `SELECT id, external_id, transaction_date::text AS date FROM bank_transactions
+            WHERE user_id = $1 AND id = $2 AND source = 'gmail'`,
+          [userId, id],
+        );
+        const row = tx.rows[0] as { id: string; external_id: string | null; date: string } | undefined;
+        if (!row) return json(CORS, 404, errorBody(event, 'NOT_FOUND', 'No email transaction with that id'));
+        // dismissed rows are never re-read or overwritten by a sync, a re-parse or a mapping.
+        await db.query(
+          `UPDATE gmail_messages
+              SET status = 'dismissed', parser = 'not_transaction', transaction_id = NULL, updated_at = now()
+            WHERE user_id = $1 AND (transaction_id = $2 OR message_id = $3)`,
+          [userId, row.id, row.external_id ?? ''],
+        );
+        await db.query(`DELETE FROM bank_transactions WHERE user_id = $1 AND id = $2 AND source = 'gmail'`, [userId, row.id]);
+        await reconcileUser(db, userId, new Date(Date.parse(row.date) - 10 * 86_400_000).toISOString().slice(0, 10));
+        return json(CORS, 200, { removed: true });
       }
 
       case 'POST /gmail/review/groups/ignore': {
