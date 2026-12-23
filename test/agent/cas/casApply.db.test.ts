@@ -244,6 +244,18 @@ async function clean(c: Awaited<ReturnType<typeof openSpendingDb>>) {
     expect(await flagged()).toEqual([]);
   });
 
+  it('keeps value equal to units at the price when folios come from statements of different dates', async () => {
+    const c = await openSpendingDb();
+    await clean(c);
+    await saveIdentity(asDb(c), USER, { pan: PAN });
+    await importStatement(c, registrar('2026-10-31', [['111 / 0', 'INF000000021', '100']]));
+    const later = registrar('2026-12-10', [['222 / 0', 'INF000000021', '50']]);
+    Object.assign(later.folios[0]!, { nav: '12', value: '600', valuationDate: '2026-12-10' });
+    await importStatement(c, later);
+    const h = await c.query(`SELECT shares::float8 AS shares, current_price::float8 AS price, current_value::float8 AS value FROM holdings WHERE user_id = $1`, [USER]);
+    expect(h.rows).toEqual([{ shares: 150, price: 12, value: 1800 }]);
+  });
+
   it('values holdings at a newer stored close or NAV, not the statement price', async () => {
     const c = await openSpendingDb();
     await clean(c);

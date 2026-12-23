@@ -395,6 +395,9 @@ export async function rebuildCasHoldings(db: SpendingDb, userId: string): Promis
   const portfolioId = await portfolioIdFor(db, userId);
   for (const h of bySymbol.values()) {
     const price = h.price ?? (h.units > 0 ? h.value / h.units : 0);
+    // One figure everywhere: the value is units at the holding's price. Lots read from
+    // statements of different dates would otherwise add up to a value no price explains.
+    const value = h.price != null ? round2(h.units * h.price) : round2(h.value);
     // Unknown cost is stored as average_price 0 with total_invested and pnl
     // NULL (the convention of plaid-integration/cost-basis.js; average_price
     // is NOT NULL). It is never filled in with the current price: that reads
@@ -436,8 +439,8 @@ export async function rebuildCasHoldings(db: SpendingDb, userId: string): Promis
         several ? 'Several CAS accounts' : h.accountName,
         h.institution,
         invested != null ? round2(invested) : null,
-        round2(h.value),
-        invested != null ? round2(h.value - invested) : null,
+        value,
+        invested != null ? round2(value - invested) : null,
         notes ? notes.slice(0, 1000) : null,
         securityId,
         mergeAccountTypes([...h.accountTypes]),
