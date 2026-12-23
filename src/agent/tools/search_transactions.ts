@@ -7,6 +7,7 @@
  * STARBUCKS, and 1.0 from rent/grocery one-hots. 0.55 sits in that gap.
  */
 import { z } from 'zod';
+import { aiHiddenSources, visibleToAiSql } from '../aiSources.js';
 import { getEmbedder, vectorLiteral } from '../kb/embed.js';
 import { TOOL_LABELS } from './labels.js';
 import type { ToolContext, ToolDefinition } from './registry.js';
@@ -91,6 +92,7 @@ export const searchTransactionsTool: ToolDefinition<typeof searchTransactionsInp
               AND description_tsv @@ plainto_tsquery('simple', $2)
               AND ($4::date IS NULL OR transaction_date >= $4::date)
               AND ($5::date IS NULL OR transaction_date <= $5::date)
+              AND ${visibleToAiSql('source', '$9')}
          ),
          vec AS (
            SELECT id,
@@ -103,6 +105,7 @@ export const searchTransactionsTool: ToolDefinition<typeof searchTransactionsInp
               AND (description_embedding <=> $3::vector) <= $6::float8
               AND ($4::date IS NULL OR transaction_date >= $4::date)
               AND ($5::date IS NULL OR transaction_date <= $5::date)
+              AND ${visibleToAiSql('source', '$9')}
          ),
          fused AS (
            SELECT COALESCE(fts.id, vec.id) AS id,
@@ -175,6 +178,7 @@ export const searchTransactionsTool: ToolDefinition<typeof searchTransactionsInp
           MAX_COSINE_DISTANCE,
           ctx.displayCurrency,
           SEARCH_ROW_LIMIT + 1,
+          aiHiddenSources(),
         ],
       );
 

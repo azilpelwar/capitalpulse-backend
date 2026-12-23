@@ -174,10 +174,45 @@ Claude Doc "Gmail as a spending source: Google limits and build plan".
 
 ### Why no AI reads the emails
 
-Google's Workspace AI Tools Addendum (from 2027-02-01) requires AI-driven
-tools to reach Gmail through Google's own MCP servers. Keeping LLMs away from
-Gmail data keeps this an ordinary REST integration. PDF statements are
-uploaded by the user, not read from Gmail, so the Bedrock read is outside it.
+Google's Workspace AI Tools Addendum (enforced from 2027-02-01 per Google's
+announcement) says a tool that reaches Gmail must use Google's own MCP servers
+when it "is or is driven by an AI Agent, an AI Harness or an AI model". Here
+the reader is a scheduled job with fixed rules: no model reads an email or
+decides what to fetch, so this stays an ordinary REST integration. PDF
+statements are uploaded by the user, not read from Gmail, so the Bedrock read
+is outside it.
+
+### What AI does see: the transactions made from the emails
+
+The rows the rules write (`bank_transactions`, `source = 'gmail'`: merchant,
+amount, date) are treated like every other transaction afterwards. Ask AI
+(get_transactions, search_transactions, get_spending, get_spending_trend, the
+spending charts), the AI-written Spending insights and the transaction search
+index (`yarn kb:backfill-transactions`) all read them. The addendum says
+nothing direct about a model reading rows an app already stored; this is our
+reading, not a statement from Google.
+
+If that reading ever has to change, set `AI_HIDDEN_SOURCES=gmail` in the
+backend `.env` and deploy (`src/agent/aiSources.ts`; any source name works,
+comma-separated; empty by default):
+
+- Ask AI leaves those rows out. Its totals are then lower than the Spending
+  page's for anyone whose spending arrives by Gmail.
+- AI insights are not written from transaction facts for a user who has such
+  rows; the page keeps its rule insights. Investment insights are unaffected.
+- `yarn kb:backfill-transactions` clears the search-index entries of those
+  rows and makes no new ones. Run it once after turning the switch on.
+
+The Spending page itself is unchanged either way.
+
+### Disconnecting
+
+`DELETE /gmail/connection` revokes the Google token and deletes the
+connection, OAuth states and the stored message records. With
+`deleteData=true` it also deletes every Gmail-made transaction and account
+(their search-index entries go with the rows). Without it the transactions
+stay, at the user's choice. The addendum forbids keeping user data after
+disconnect, so under a strict reading only `deleteData=true` is clean.
 
 ## Any bank, even with no known sender (migration 027)
 

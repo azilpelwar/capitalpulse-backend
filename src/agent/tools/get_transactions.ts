@@ -4,6 +4,7 @@
  * with per-row `currency`.
  */
 import { z } from 'zod';
+import { aiHiddenSources, visibleToAiSql } from '../aiSources.js';
 import { TOOL_LABELS } from './labels.js';
 import type { ToolContext, ToolDefinition } from './registry.js';
 import { TOOL_RESULT_ROW_CAP, toolResult } from './result.js';
@@ -72,8 +73,8 @@ export async function getTransactionsHandler(
     const from = input.from ?? addUtcDays(today, -30);
     const to = input.to ?? today;
 
-    const params: unknown[] = [ctx.userId, from, to];
-    let paramIndex = 4;
+    const params: unknown[] = [ctx.userId, from, to, aiHiddenSources()];
+    let paramIndex = 5;
 
     let sql = `
       SELECT
@@ -91,6 +92,7 @@ export async function getTransactionsHandler(
         AND bt.transaction_date >= $2::date
         AND bt.transaction_date <= $3::date
         AND COALESCE(bt.is_duplicate, false) = false
+        AND ${visibleToAiSql('bt.source', '$4')}
     `;
 
     if (input.text !== undefined && input.text.length > 0) {

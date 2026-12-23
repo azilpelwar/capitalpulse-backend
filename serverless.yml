@@ -442,6 +442,9 @@ functions:
             allowCredentials: false
     environment:
       FUNCTION_NAME: chat
+      # Transaction sources no model may see, comma-separated (for example
+      # gmail). Empty = none hidden. src/agent/aiSources.ts.
+      AI_HIDDEN_SOURCES: ${env:AI_HIDDEN_SOURCES, ''}
       # Model ids and prices: src/agent/models.ts (docs/AI_MODELS.md). Empty =
       # that file's default. Set one only to try a model without a code change.
       CHAT_MODEL_ID: ${env:CHAT_MODEL_ID, ''}
@@ -1854,6 +1857,7 @@ functions:
       AI_CAP_CHAT_MONTHLY_USD: ${env:AI_CAP_CHAT_MONTHLY_USD, '5'}
       AI_CAP_ALL_USERS_DAILY_USD: ${env:AI_CAP_ALL_USERS_DAILY_USD, '5'}
       AI_INSIGHTS_MODE: ${env:AI_INSIGHTS_MODE, 'on'}
+      AI_HIDDEN_SOURCES: ${env:AI_HIDDEN_SOURCES, ''}
       AI_INSIGHTS_MIN_HOURS: ${env:AI_INSIGHTS_MIN_HOURS, '2'}
       AI_INSIGHTS_MAX_AGE_HOURS: ${env:AI_INSIGHTS_MAX_AGE_HOURS, '24'}
       AI_INSIGHTS_MAX_RUNS_PER_DAY: ${env:AI_INSIGHTS_MAX_RUNS_PER_DAY, '3'}
