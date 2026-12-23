@@ -185,6 +185,90 @@ const shouldRun = process.env.CI === 'true' || process.env.RUN_DB_SMOKE === '1';
         await clearSnapshots();
     });
 
+    describe('a statement imported after a snapshot, from a source it already knew', () => {
+        // Night of 04-08: the first statement was in, with MF:ZNW1 only.
+        // BOND:ZNW came with a later import.
+        const ISIN_FUND = 'INF000ZNW011';
+        const ISIN_LATE = 'INE000ZNW029';
+        const SNAPSHOT_CAD = 220 + 1900 * INR_TO_CAD;
+        let importId;
+
+        beforeEach(async () => {
+            importId = (await db.query(
+                `INSERT INTO cas_imports (user_id, source, status) VALUES ($1, 'upload', 'imported') RETURNING id`,
+                [userA]
+            )).rows[0].id;
+            await db.query(`UPDATE holdings SET isin = $2 WHERE user_id = $1 AND symbol = 'MF:ZNW1'`, [userA, ISIN_FUND]);
+            await db.query(`UPDATE holdings SET isin = $2 WHERE user_id = $1 AND symbol = 'BOND:ZNW'`, [userA, ISIN_LATE]);
+            await db.query(
+                `INSERT INTO portfolio_snapshots (user_id, snapshot_date, currency, market_value, holdings_count)
+                 VALUES ($1, '2026-04-08', 'CAD', 220, 2), ($1, '2026-04-08', 'INR', 1900, 1)`,
+                [userA]
+            );
+            await snapshotRows('MF:ZNW1');
+        });
+
+        afterEach(async () => {
+            await clearSnapshots();
+            await db.query(`DELETE FROM mf_transactions WHERE user_id = $1`, [userA]);
+            await db.query(`DELETE FROM cas_imports WHERE user_id = $1`, [userA]);
+            await db.query(`UPDATE holdings SET isin = NULL WHERE user_id = $1`, [userA]);
+        });
+
+        async function snapshotRows(fundSymbol) {
+            await db.query(`DELETE FROM holding_snapshots WHERE user_id = $1`, [userA]);
+            await db.query(
+                `INSERT INTO holding_snapshots (snapshot_date, holding_id, user_id, symbol, currency, shares, price, market_value, broker_source)
+                 VALUES ('2026-04-08', 900001, $1, 'ZNWP.TO', 'CAD', 10, 12, 120, 'manual'),
+                        ('2026-04-08', 900002, $1, 'ZNWQ.TO', 'CAD', 2, 50, 100, 'manual'),
+                        ('2026-04-08', 900003, $1, $2, 'INR', 100, 19, 1900, 'cas')`,
+                [userA, fundSymbol]
+            );
+        }
+
+        async function statement(isin, asOf, { kind = 'MF', amfi = null } = {}) {
+            await db.query(
+                `INSERT INTO cas_positions (import_id, user_id, account_key, as_of, kind, isin, amfi_code, units)
+                 VALUES ($1, $2, 'mf-folios', $3, $4, $5, $6, 3)`,
+                [importId, userA, asOf, kind, isin, amfi]
+            );
+        }
+
+        test('is added when the statement shows it was held by then', async () => {
+            await statement(ISIN_LATE, '2026-03-31', { kind: 'BOND' });
+            const points = await history();
+            expect(points['2026-04-08'].value).toBeCloseTo(SNAPSHOT_CAD + 298.5 * INR_TO_CAD, 2);
+            expect(points['2026-04-08'].estimated).toBe(true);
+        });
+
+        test('is added when a fund transaction shows it was held by then', async () => {
+            await statement(ISIN_LATE, '2026-04-10');
+            await db.query(
+                `INSERT INTO mf_transactions (user_id, folio, isin, txn_date, txn_type, units, balance)
+                 VALUES ($1, 'F1', $2, '2024-01-05', 'PURCHASE', 3, 3)`,
+                [userA, ISIN_LATE]
+            );
+            const points = await history();
+            expect(points['2026-04-08'].value).toBeCloseTo(SNAPSHOT_CAD + 298.5 * INR_TO_CAD, 2);
+        });
+
+        test('is a purchase, and not added, when the first record of it is later', async () => {
+            await statement(ISIN_LATE, '2026-04-09', { kind: 'BOND' });
+            const points = await history();
+            expect(points['2026-04-08']).toMatchObject({ estimated: false });
+            expect(points['2026-04-08'].value).toBeCloseTo(SNAPSHOT_CAD, 2);
+        });
+
+        test('is not counted twice when the fund had another symbol that night', async () => {
+            await statement(ISIN_FUND, '2026-03-31', { amfi: '999001' });
+            for (const before of [`MF:${ISIN_FUND}`, 'MF:999001']) {
+                await snapshotRows(before);
+                const points = await history();
+                expect(points['2026-04-08'].value).toBeCloseTo(SNAPSHOT_CAD, 2);
+            }
+        });
+    });
+
     test('a snapshot total with no per-holding detail is trusted', async () => {
         await db.query(
             `INSERT INTO portfolio_snapshots (user_id, snapshot_date, currency, market_value, holdings_count)

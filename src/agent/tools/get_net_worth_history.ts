@@ -53,7 +53,7 @@ const EMPTY_MESSAGE = 'No net worth history found for this account.';
 export const NET_WORTH_POSITIONS_SQL = `
 held AS (
   SELECT h.id AS holding_id, h.plaid_account_id AS acct, h.security_id,
-         COALESCE(h.broker_source, '') AS src, h.currency, h.shares,
+         COALESCE(h.broker_source, '') AS src, h.currency, h.shares, h.symbol, h.isin,
          COALESCE(h.current_value, h.shares * h.current_price) AS carried,
          (s.id IS NOT NULL AND s.is_active AND s.currency = h.currency
           AND EXISTS (SELECT 1 FROM security_prices p WHERE p.security_id = s.id)) AS priced
@@ -173,6 +173,40 @@ late AS (
     )
   GROUP BY v.d, v.currency
 ),
+proof AS (
+  SELECT src, isin, MIN(d) AS since, array_remove(array_agg(DISTINCT amfi), NULL) AS amfi
+  FROM (
+    SELECT 'cas' AS src, isin, as_of AS d, amfi_code AS amfi
+    FROM cas_positions WHERE user_id = $1 AND isin IS NOT NULL AND units > 0
+    UNION ALL
+    SELECT 'cas', isin, txn_date, NULL
+    FROM mf_transactions WHERE user_id = $1 AND (balance > 0 OR (balance IS NULL AND units > 0))
+  ) e
+  GROUP BY src, isin
+),
+missed AS (
+  SELECT sd.d, h.currency,
+         SUM(COALESCE(CASE WHEN h.priced THEN h.shares * COALESCE(
+           (SELECT p.close FROM security_prices p
+             WHERE p.security_id = h.security_id AND p.price_date <= sd.d
+             ORDER BY p.price_date DESC LIMIT 1),
+           (SELECT p.close FROM security_prices p
+             WHERE p.security_id = h.security_id AND p.price_date > sd.d
+             ORDER BY p.price_date ASC LIMIT 1)) END, h.carried)) AS value
+  FROM (SELECT DISTINCT d FROM snap) sd
+  JOIN held h ON h.acct IS NULL
+  JOIN proof ON proof.src = h.src AND proof.isin = h.isin AND proof.since <= sd.d
+  WHERE EXISTS (SELECT 1 FROM known k WHERE k.d = sd.d AND k.acct IS NULL AND k.src = h.src)
+    AND NOT EXISTS (
+      SELECT 1 FROM holding_snapshots hs
+      WHERE hs.user_id = $1 AND hs.snapshot_date = sd.d AND hs.plaid_account_id IS NULL
+        AND COALESCE(hs.broker_source, '') = h.src
+        AND (hs.security_id = h.security_id
+             OR hs.symbol IN (h.symbol, h.isin, 'MF:' || h.isin, 'BOND:' || h.isin)
+             OR hs.symbol IN (SELECT 'MF:' || code FROM unnest(proof.amfi) AS code))
+    )
+  GROUP BY sd.d, h.currency
+),
 nw AS (
   SELECT d, currency, value, CASE WHEN estimated THEN 'estimated' ELSE 'rebuilt' END AS kind
   FROM est
@@ -181,6 +215,8 @@ nw AS (
   SELECT d, currency, value, 'actual' FROM snap
   UNION ALL
   SELECT d, currency, value, 'estimated' FROM late
+  UNION ALL
+  SELECT d, currency, value, 'estimated' FROM missed WHERE value IS NOT NULL
 )`;
 
 /**
