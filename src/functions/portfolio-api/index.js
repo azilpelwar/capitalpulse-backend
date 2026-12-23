@@ -518,9 +518,27 @@ async function updateHolding(userId, symbol, updateData) {
         // Units, prices and names of a linked or statement holding come from
         // its source: an edit here would be undone by the next sync, and until
         // then the total would be wrong. Notes, tags and the sector stay editable.
-        const SOURCE_FIELDS = ['shares', 'averagePurchasePrice', 'currentPrice', 'companyName', 'broker'];
-        if (!isTypedIn(currentHolding) && SOURCE_FIELDS.some((field) => updateData[field] !== undefined)) {
+        // The edit form sends every field back, so only a value that really
+        // differs from the stored one counts as a change.
+        const SOURCE_FIELDS = {
+            shares: 'shares', averagePurchasePrice: 'average_price', currentPrice: 'current_price',
+            companyName: 'company_name', broker: 'broker_source'
+        };
+        const changesSourceField = Object.entries(SOURCE_FIELDS).some(([field, column]) => {
+            const next = updateData[field];
+            if (next === undefined) return false;
+            const stored = currentHolding[column];
+            const numeric = field !== 'companyName' && field !== 'broker';
+            return numeric
+                ? Math.abs(Number(next) - Number(stored == null ? 0 : stored)) > 1e-8
+                : String(next == null ? '' : next).trim() !== String(stored == null ? '' : stored).trim();
+        });
+        if (!isTypedIn(currentHolding) && changesSourceField) {
             throw new Error('Holding is kept up to date by its connection and cannot be edited here');
+        }
+        if (!isTypedIn(currentHolding)) {
+            // Unchanged copies of the source's own fields are not written back.
+            updateData = { notes: updateData.notes, tags: updateData.tags, sector: updateData.sector };
         }
         
         // Map API fields to database fields

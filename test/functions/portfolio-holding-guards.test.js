@@ -61,6 +61,14 @@ describe('PUT /portfolio/{symbol}', () => {
     expect(holdingsModel.updateHolding).toHaveBeenCalledWith(USER, 1, { notes: 'long term', tags: ['core'] });
   });
 
+  it('accepts the edit form sending the unchanged values back with new notes', async () => {
+    holdingsModel.getHoldingBySymbol.mockResolvedValue(fromPlaid);
+    const res = await handler(event('PUT', { shares: 10, averagePurchasePrice: 5, currentPrice: 6, broker: 'plaid', notes: 'keep' }));
+    expect(res.statusCode).toBe(200);
+    // Only the note is written: the source's own fields are left to the source.
+    expect(holdingsModel.updateHolding).toHaveBeenCalledWith(USER, 1, { notes: 'keep' });
+  });
+
   it('changes units of a holding typed in by hand', async () => {
     holdingsModel.getHoldingBySymbol.mockResolvedValue(typedIn);
     const res = await handler(event('PUT', { shares: 20 }));

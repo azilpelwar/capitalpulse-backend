@@ -18,8 +18,10 @@ returns
   "notChecked": ["code of a check that could not run"] }
 ```
 
-`amount` is in the display currency of the request; an item's amount is in its
-own currency. `status` is `attention` when any issue is `high` or `medium`.
+`amount` is in the display currency of the request; an item's amounts are in
+its own currency. Money is always a number field (`amount`, `stored`,
+`computed`, `reported`, `counted`), never part of a text, so the app can format
+it and mask it when amounts are hidden. `status` is `attention` when any issue is `high` or `medium`.
 
 | Code | Severity | What it compares |
 | --- | --- | --- |

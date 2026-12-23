@@ -93,7 +93,7 @@ const shouldRun = process.env.CI === 'true' || process.env.RUN_DB_SMOKE === '1';
         const issue = find(await getAccuracyChecks(userId, 'INR'), 'value_mismatch');
         expect(issue.severity).toBe('high');
         expect(issue.amount).toBe(1000);
-        expect(issue.items[0].label).toBe('Some Fund');
+        expect(issue.items[0]).toEqual({ label: 'Some Fund', source: 'cas', stored: 2000, computed: 1000, currency: 'INR' });
     });
 
     test('no price, missing rate, short positions and unknown cost are each reported', async () => {
@@ -164,7 +164,7 @@ const shouldRun = process.env.CI === 'true' || process.env.RUN_DB_SMOKE === '1';
         );
         const issue = find(await getAccuracyChecks(userId, 'CAD'), 'account_total');
         // TFSA: 1000 USD = 1400 CAD matches. RRSP: 100 held, 600 reported.
-        expect(issue.items).toEqual([expect.objectContaining({ label: 'Broker RRSP', amount: 500, currency: 'CAD' })]);
+        expect(issue.items).toEqual([{ label: 'Broker RRSP', reported: 600, counted: 100, amount: 500, currency: 'CAD' }]);
     });
 
     test("never reads another user's rows", async () => {

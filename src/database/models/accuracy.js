@@ -119,8 +119,10 @@ async function valueMismatch(userId, currency) {
         {
             amount: total(rows, 'diff_display'), currency,
             item: (r) => ({
+                // Amounts travel as numbers, never inside text, so the app can
+                // format them and mask them when amounts are hidden.
                 label: holdingLabel(r), source: r.source,
-                detail: `stored ${round2(r.current_value)} ${r.currency}, units x price ${round2(r.computed)} ${r.currency}`,
+                stored: round2(r.current_value), computed: round2(r.computed), currency: r.currency,
             }),
         }
     );
@@ -395,7 +397,7 @@ async function accountTotals(userId) {
         {
             item: (r) => ({
                 label: r.label || 'Account',
-                detail: `institution reports ${round2(r.reported_value)} ${r.currency}, the app adds up to ${round2(r.our_value)} ${r.currency}`,
+                reported: round2(r.reported_value), counted: round2(r.our_value),
                 amount: round2(Number(r.reported_value) - Number(r.our_value)), currency: r.currency,
             }),
         }
