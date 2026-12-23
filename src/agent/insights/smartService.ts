@@ -12,7 +12,8 @@
  * The same facts are never sent twice.
  *
  * A run also needs the feature to be on and the user and the app to be inside
- * the AI budget. In every other case the stored run (or nothing) comes back
+ * the AI budget, and the facts to hold no rows of a source that is hidden from
+ * AI (`AI_HIDDEN_SOURCES`, ../aiSources.ts). In every other case the stored run (or nothing) comes back
  * and the page keeps its rule-based insights for whatever it does not cover.
  *
  * `savedOnly` never calls a model: it returns what is stored and says in
@@ -23,6 +24,7 @@
  * adds those rows to the user's chat spend, so insights and Ask AI share one
  * budget.
  */
+import { aiHiddenSources, userHasHiddenRows } from '../aiSources.js';
 import { checkUsageCaps } from '../loop/caps.js';
 import { costUsd } from '../loop/cost.js';
 import type { BedrockClient } from '../loop/types.js';
@@ -58,7 +60,7 @@ export type SmartStatus =
   /** Nothing to show: the page uses its rules. `reason` says why. */
   | 'none';
 
-export type SmartReason = 'off' | 'budget' | 'few_facts' | 'model_failed' | 'not_set_up';
+export type SmartReason = 'off' | 'budget' | 'few_facts' | 'model_failed' | 'not_set_up' | 'sources_hidden';
 
 export type SmartResponse = {
   status: SmartStatus;
@@ -126,6 +128,13 @@ export async function smartInsights(
   const now = deps.now ?? new Date();
   const none = (reason: SmartReason): SmartResponse => ({ status: 'none', reason, generatedAt: null, insights: [] });
   if (!insightsEnabled(env)) return none('off');
+  // The page worked the facts out from every row, so the server cannot take a
+  // hidden source's rows back out of them. Investment facts hold no
+  // transaction rows; for every other topic, a user with rows from a hidden
+  // source gets no AI insights (stored ones included) and keeps the rules.
+  if (pack.topic !== 'investments' && (await userHasHiddenRows(deps.db, userId, aiHiddenSources(env)))) {
+    return none('sources_hidden');
+  }
 
   let last: RunRow | undefined;
   try {

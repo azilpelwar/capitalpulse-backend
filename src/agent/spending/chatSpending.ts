@@ -9,6 +9,7 @@
  * own builders run, so every total, comparison and list they produce is for
  * the filtered rows.
  */
+import { aiHiddenSources } from '../aiSources.js';
 import { findCategory, type CategoryOption } from './categoryLookup.js';
 import type { SpendingDb } from './db.js';
 import { merchantGroup } from './merchantGroup.js';
@@ -79,6 +80,16 @@ export function filterSpendData(data: SpendData, filter: ResolvedSpendFilter): S
   return { ...data, rows };
 }
 
+/**
+ * Drop the rows of sources no model may see (`AI_HIDDEN_SOURCES`, see
+ * aiSources.ts). A row from another source that was marked a duplicate of a
+ * hidden row stays a duplicate, so it is not counted either.
+ */
+export function hideAiSources(data: SpendData, hidden: readonly string[] = aiHiddenSources()): SpendData {
+  if (hidden.length === 0) return data;
+  return { ...data, rows: data.rows.filter((r) => !hidden.includes(r.source)) };
+}
+
 export type ChatSpendingPeriod = {
   ok: true;
   filter: ResolvedSpendFilter;
@@ -98,7 +109,7 @@ export async function loadChatSpendingPeriod(
   const resolved = resolvePeriod(request, localDate(now, timezone));
   if (!resolved.ok) return { ok: false, code: 'INVALID_INPUT', message: resolved.message };
   const { period, previous } = resolved.value;
-  const data = await loadSpendData(db, userId, previous ? previous.from : period.from, period.to);
+  const data = hideAiSources(await loadSpendData(db, userId, previous ? previous.from : period.from, period.to));
   const filter = resolveFilter(filterInput, data.customCategories);
   if (!filter.ok) return filter;
   return {
@@ -125,7 +136,7 @@ export async function loadChatSpendingMonthly(
 ): Promise<ChatSpendingMonthly | ChatSpendingError> {
   const timezone = isValidTimeZone(tz) ? tz : DEFAULT_TIMEZONE;
   const today = localDate(now, timezone);
-  const data = await loadSpendData(db, userId, monthlyStart(today, months), today);
+  const data = hideAiSources(await loadSpendData(db, userId, monthlyStart(today, months), today));
   const filter = resolveFilter(filterInput, data.customCategories);
   if (!filter.ok) return filter;
   return {

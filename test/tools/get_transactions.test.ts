@@ -297,6 +297,32 @@ function idsOf(result: TxResult): string[] {
     expect(result.message).toMatch(/no transactions/i);
   });
 
+  it('leaves out rows of a source hidden from AI (AI_HIDDEN_SOURCES)', async () => {
+    const client = getToolsClient();
+    const before = process.env.AI_HIDDEN_SOURCES;
+    const ids = ['bt_tools_b_01'];
+    const original = await client.query<{ id: string; source: string | null }>(
+      `SELECT id, source FROM bank_transactions WHERE id = ANY($1::text[])`,
+      [ids],
+    );
+    try {
+      await client.query(`UPDATE bank_transactions SET source = 'made_up_feed' WHERE id = ANY($1::text[])`, [ids]);
+      // Not listed: still returned.
+      const shown = (await runTool('get_transactions', {}, ctxFor('B'))) as TxResult;
+      expect(idsOf(shown).sort()).toEqual(['bt_tools_b_01', 'bt_tools_b_02']);
+
+      process.env.AI_HIDDEN_SOURCES = 'Made_Up_Feed, other';
+      const hidden = (await runTool('get_transactions', {}, ctxFor('B'))) as TxResult;
+      expect(idsOf(hidden)).toEqual(['bt_tools_b_02']);
+    } finally {
+      if (before === undefined) delete process.env.AI_HIDDEN_SOURCES;
+      else process.env.AI_HIDDEN_SOURCES = before;
+      for (const row of original.rows) {
+        await client.query(`UPDATE bank_transactions SET source = $2 WHERE id = $1`, [row.id, row.source]);
+      }
+    }
+  });
+
   it('fails a write attempted inside the read-only transaction [test]', async () => {
     const db = ctxFor('A').db;
     await expect(

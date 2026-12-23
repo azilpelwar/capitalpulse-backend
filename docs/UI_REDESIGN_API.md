@@ -1425,6 +1425,7 @@ follows the chat model.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `AI_INSIGHTS_MODE` | `on` | `off` turns AI insights off; pages keep their rule insights. |
+| `AI_HIDDEN_SOURCES` | empty | Transaction sources no model may see (comma-separated, for example `gmail`). A user with rows from one gets `status: none`, `reason: sources_hidden` for every topic but `investments`. See `docs/GMAIL.md`. |
 | `AI_INSIGHTS_MIN_HOURS` | `2` | Shortest time between two runs for one user and page. |
 | `AI_INSIGHTS_MAX_AGE_HOURS` | `24` | How long a run is kept when nothing real changed. |
 | `AI_INSIGHTS_MAX_RUNS_PER_DAY` | `3` | Most runs for one user and page in a UTC day. |

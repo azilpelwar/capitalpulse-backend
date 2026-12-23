@@ -101,6 +101,35 @@ const queryOnly = (client: ReturnType<typeof getToolsClient>) => ({
     expect(descriptions).toEqual(['STARBUCKS #1234', 'TIM HORTONS #0567']);
   });
 
+  it('leaves out rows of a source hidden from AI, in both the text and the vector arm', async () => {
+    const client = getToolsClient();
+    const before = process.env.AI_HIDDEN_SOURCES;
+    const original = await client.query<{ id: string; source: string | null }>(
+      `SELECT id, source FROM bank_transactions WHERE user_id = $1 AND description = 'STARBUCKS #1234'`,
+      [TOOLS_USER.A],
+    );
+    expect(original.rows.length).toBeGreaterThan(0);
+    const run = async (query: string) =>
+      ((await runTool('search_transactions', { query }, ctxFor('A'))) as { rows: Array<{ description: string }> }).rows
+        .map((row) => row.description)
+        .sort();
+    try {
+      await client.query(
+        `UPDATE bank_transactions SET source = 'made_up_feed' WHERE id = ANY($1::text[])`,
+        [original.rows.map((row) => row.id)],
+      );
+      process.env.AI_HIDDEN_SOURCES = 'made_up_feed';
+      expect(await run('coffee')).toEqual(['TIM HORTONS #0567']);
+      expect(await run('STARBUCKS')).not.toContain('STARBUCKS #1234');
+    } finally {
+      if (before === undefined) delete process.env.AI_HIDDEN_SOURCES;
+      else process.env.AI_HIDDEN_SOURCES = before;
+      for (const row of original.rows) {
+        await client.query(`UPDATE bank_transactions SET source = $2 WHERE id = $1`, [row.id, row.source]);
+      }
+    }
+  });
+
   it('ingest is idempotent', async () => {
     const client = getToolsClient();
     const once = await ingestKnowledge(queryOnly(client), path.join(__dirname, '../../kb'), async (text) =>
