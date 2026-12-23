@@ -197,6 +197,30 @@ There is no maintained public list of bank alert sender addresses, so:
 - Their emails then go through the usual order: bank parser, ignore rules, saved
   mapping, generic read, review ("It's a transaction" maps a new layout once).
 
+## Spam, spoofed senders and "Not a transaction" (migration 033)
+
+- **Search scope:** every sync searches All Mail including Spam and Trash
+  (`includeSpamTrash`), so tabs, labels and archive are covered.
+- **Held, not counted:** an email Gmail labelled `SPAM`, or whose sender Gmail
+  could not verify, is read but held in review (`status = 'unmatched'`,
+  `parser = 'held_spam' | 'held_unverified'`, `trust` column). Verified means the
+  top-most `Authentication-Results: mx.google.com; ...` header (Gmail prepends its
+  own; lower ones may be forged by the sender) has `dmarc=pass` for the From
+  domain, or `dkim=pass` / `spf=pass` for a domain aligned with it (same domain or
+  a subdomain either way). Before this, a spoofed "From: alerts@bank" email
+  outside Spam was counted. Code: `gmail/trust.ts`.
+- **Confirm:** `POST /gmail/review/groups/confirm {sender, subjectKey}` re-reads
+  the held emails of a group with the hold lifted. Returns
+  `{counted, needsMapping, remaining}`. Review groups carry `held`.
+- **Already counted:** each sync checks up to 40 `parsed` rows with `trust IS NULL`
+  (labels + Authentication-Results via `format=metadata`). Spam or unverified ones
+  lose their transaction and go back to review as held. Emails gone from Gmail are
+  marked `unchecked` and left alone.
+- **Not a transaction:** `POST /gmail/transactions/{id}/not-transaction` deletes a
+  `source = 'gmail'` transaction and marks its email `dismissed` /
+  `not_transaction`. Dismissed emails are never re-read by the sync, a parser
+  revision or a mapping, so the transaction doesn't come back.
+
 ## Owner setup (Personal mode, your Gmail only)
 
 Personal mode means only the Google account that created the OAuth app can

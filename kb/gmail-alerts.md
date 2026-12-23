@@ -1,7 +1,7 @@
 ---
 status: supported
 feature: gmail_alerts
-covers: [src/agent/handlers/gmail.ts, src/agent/spending/gmail/sync.ts, src/agent/spending/gmail/parsers.ts]
+covers: [src/agent/handlers/gmail.ts, src/agent/spending/gmail/sync.ts, src/agent/spending/gmail/parsers.ts, src/agent/spending/gmail/trust.ts]
 ---
 # Gmail bank alerts
 
@@ -28,9 +28,17 @@ Emails that CapitalPulse can't read yet are listed under **Emails to review** on
 
 If a bank changes its email format, the Gmail line shows a notice so that you can map the new layout.
 
+## Spam and fake senders
+
+Alerts that Gmail put in **Spam**, and alerts whose sender Gmail could not confirm as the bank (anyone can type a bank's address into an email), are read but never counted on their own. They wait in **Emails to review**, marked "Found in Spam" or "Sender not verified". Check them with **Open in Gmail**, then choose **These are real** to count them, or **Always ignore**. Alerts counted before this check was added are checked once and moved to review if they came from Spam or an unverified sender.
+
+## Removing a wrong transaction
+
+On **Spending**, a purchase marked **Email** has **Not a transaction** in its category menu. It removes that purchase, and the email it came from is never read into a transaction again. Deleting the email in Gmail does not remove the purchase.
+
 ## Limits
 
-- Only alerts that the bank emails are seen. Deleted alerts, or purchases under your alert threshold, are missed.
+- Only alerts that the bank emails are seen. Alerts deleted forever before CapitalPulse reads them, or purchases under your alert threshold, are missed. Alerts in Trash or Spam are still read.
 - A refund that has no alert only shows after a Plaid sync or a statement import.
 - Gmail only. Outlook, Yahoo and other mailboxes are not supported.
 - One Gmail account per CapitalPulse account.
