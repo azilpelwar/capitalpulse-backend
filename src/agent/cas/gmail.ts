@@ -15,11 +15,13 @@
  * The PDF is read from Gmail, parsed in memory by the casParser Lambda and
  * never stored. No model reads any email or attachment.
  */
-import type { SpendingPool } from '../spending/db.js';
+import { withTransaction, type SpendingPool } from '../spending/db.js';
 import { createGmailApi, type GmailApi } from '../spending/gmail/api.js';
 import { senderAddress } from '../spending/gmail/banks.js';
 import { header, type GmailMessage, type GmailMessagePart } from '../spending/gmail/mime.js';
 import { accessTokenFor, type GmailConnectionRow, type GmailSyncDeps } from '../spending/gmail/sync.js';
+import { rebuildCasHoldings } from './apply.js';
+import { settleFolios } from './folios.js';
 import { loadIdentity } from './identity.js';
 import type { CasParser } from './parserClient.js';
 import { MAX_CAS_PDF_BYTES, processCasPdf, type ImportStatus } from './process.js';
@@ -131,6 +133,11 @@ export async function syncCasGmail(
 
   const identity = await loadIdentity(pool, conn.userId);
   if (!identity) return out;
+
+  // Folio rows stored before a rule changed are settled even when no new statement arrives.
+  await withTransaction(pool, async (tx) => {
+    if ((await settleFolios(tx, conn.userId)) > 0) await rebuildCasHoldings(tx, conn.userId);
+  });
 
   const api = deps.api ?? createGmailApi(deps.fetch ?? fetch, await accessTokenFor(pool, conn, deps));
   const senders = casSenders();
