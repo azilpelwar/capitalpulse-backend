@@ -15,8 +15,7 @@ const US_MICS = new Set(['XNAS', 'XNGS', 'XNMS', 'XNCM', 'XNYS', 'ARCX', 'BATS',
 
 function plaidHoldingMoney(holding, security = {}, accountCurrency = null) {
   const shares = parseFloat(holding.quantity) || 0;
-  const currentPrice = parseFloat(holding.institution_price) || 0;
-  const currentValue = shares * currentPrice;
+  const quotedPrice = parseFloat(holding.institution_price) || 0;
 
   // The price is in the security's currency (Plaid: security.iso_currency_code is
   // "the currency code of the price given"). The holding's own code can be the
@@ -26,11 +25,27 @@ function plaidHoldingMoney(holding, security = {}, accountCurrency = null) {
   const priceCurrency = plaidPriceCurrency(security, holding.iso_currency_code || accountCurrency);
   const holdingCurrency = holding.iso_currency_code || accountCurrency || priceCurrency;
 
+  // What the institution says the position is worth. Units x price is not
+  // always that: an option is priced per share and held per contract, a bond
+  // per 100 of face value, and some institutions send no price at all. When
+  // the two are in the same currency and disagree, the institution's own
+  // value is the position's value, and the price becomes that value per unit
+  // so units x price stays true everywhere it is recomputed.
+  const institutionValue = parseFloat(holding.institution_value);
+  let currentPrice = quotedPrice;
+  let currentValue = shares * quotedPrice;
+  if (holdingCurrency === priceCurrency && Number.isFinite(institutionValue) && shares !== 0) {
+    const gap = Math.abs(institutionValue - currentValue);
+    if (quotedPrice === 0 || gap > Math.max(0.01, Math.abs(institutionValue) * 0.005)) {
+      currentValue = institutionValue;
+      currentPrice = institutionValue / shares;
+    }
+  }
+
   let costBasis = holding.cost_basis == null ? NaN : parseFloat(holding.cost_basis);
   // cost_basis and institution_value are in the holding's currency. When that
   // differs from the price currency, convert cost with the rate implied by
   // the institution's own numbers (value in holding ccy vs shares * price).
-  const institutionValue = parseFloat(holding.institution_value);
   if (Number.isFinite(costBasis) && holdingCurrency !== priceCurrency) {
     if (Number.isFinite(institutionValue) && institutionValue > 0 && currentValue > 0) {
       costBasis = costBasis * (currentValue / institutionValue);

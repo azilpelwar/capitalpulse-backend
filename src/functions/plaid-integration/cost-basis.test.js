@@ -82,3 +82,17 @@ describe('currency (Wealthsimple: US stocks in a CAD account, 2026-12-20)', () =
         expect(m.currency).toBe('CAD');
     });
 });
+
+test("uses the institution's value when units x price disagrees with it", () => {
+    // A bond quoted per 100 of face value: 1000 x 98.5 is not what it is worth.
+    const m = plaidHoldingMoney({ quantity: 1000, institution_price: 98.5, institution_value: 985, cost_basis: 1000 });
+
+    expect(m.currentValue).toBe(985);
+    expect(m.pnl).toBe(-15);
+});
+
+test('keeps units x price when the institution value only differs by rounding', () => {
+    const m = plaidHoldingMoney({ quantity: 3, institution_price: 33.333, institution_value: 100, cost_basis: 90 });
+
+    expect(m.currentValue).toBeCloseTo(99.999, 3);
+});

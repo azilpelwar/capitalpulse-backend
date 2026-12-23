@@ -6,7 +6,7 @@ const PlaidItems = require('../../database/models/plaidItems');
 const PlaidAccounts = require('../../database/models/plaidAccounts');
 const Holdings = require('../../database/models/holdings');
 const portfoliosModel = require('../../database/models/portfolios');
-const { plaidHoldingMoney } = require('./cost-basis');
+const { planPlaidHoldings, plaidSymbol, answeredAccounts, reportedTotals } = require('./holding-plan');
 const { upsertCashAccounts } = require('./cash-accounts');
 const { syncInvestmentTransactions } = require('./investment-transactions');
 const { startPricingIfNeeded } = require('./price-new-holdings');
@@ -69,9 +69,16 @@ const getUserIdFromToken = (event) => {
  * Main Lambda Handler
  * Handles all Plaid-related operations via action parameter
  */
-exports.handler = async (event) => {
+exports.handler = async (event, context) => {
   console.log('Plaid Integration Event (summary):', JSON.stringify(requestSummary(event)));
   
+  // The daily schedule (serverless.yml) sends { plaidJob: 'refresh' }. A request
+  // through API Gateway always has httpMethod, so it can never reach this.
+  if (!event.httpMethod && event.plaidJob === 'refresh') {
+    await ensurePlaidClient();
+    return refreshAllItems(context);
+  }
+
   // Handle CORS preflight requests
   if (event.httpMethod === 'OPTIONS') {
     return response(200, { message: 'CORS preflight successful' });
@@ -336,6 +343,8 @@ async function syncHoldings(userId, itemId) {
   }
   
   const client = await getPool().connect();
+  // Set once the item is known to be this user's; only then is a failure recorded on it.
+  let ownItemId = null;
   
   try {
     // Get Plaid item
@@ -343,6 +352,7 @@ async function syncHoldings(userId, itemId) {
     if (!item || item.user_id !== userId) {
       throw new Error('Item not found or access denied');
     }
+    ownItemId = item.id;
     
     // Card-spending items have no investments product; Plaid would reject the call.
     if (!hasInvestmentsProduct(item)) {
@@ -365,10 +375,31 @@ async function syncHoldings(userId, itemId) {
     
   } catch (error) {
     console.error('Sync holdings error:', error);
+    if (ownItemId != null) await recordHoldingsSyncError(client, ownItemId, error);
     throw error;
   } finally {
     client.release();
   }
+}
+
+/**
+ * Record a failed holdings sync on the item, so the app can say which
+ * institution is out of date and why. Stores Plaid's error code, never text.
+ * @returns {Promise<boolean>} true when the user must sign in again
+ */
+async function recordHoldingsSyncError(client, itemId, error) {
+  const code = error?.plaidErrorCode || error?.response?.data?.error_code || null;
+  const needsLogin = code === 'ITEM_LOGIN_REQUIRED' || code === 'PENDING_EXPIRATION' || code === 'PENDING_DISCONNECT';
+  try {
+    await client.query(
+      `UPDATE plaid_items SET status = $2, error_code = $3, updated_at = CURRENT_TIMESTAMP
+        WHERE id = $1 AND status IN ('active', 'error', 'login_required')`,
+      [itemId, needsLogin ? 'login_required' : 'error', String(code || 'SYNC_FAILED').slice(0, 100)]
+    );
+  } catch (dbError) {
+    console.error('Could not record the sync failure on the item', { itemId, name: dbError?.name });
+  }
+  return needsLogin;
 }
 
 /**
@@ -397,6 +428,7 @@ async function syncAllHoldings(userId) {
     // Sync each item (card-spending items have no investments product)
     // One institution failing (e.g. needs re-login) must not stop the others.
     let itemsSynced = 0;
+    const failed = [];
     for (const item of items) {
       if (!hasInvestmentsProduct(item)) continue;
       try {
@@ -411,17 +443,32 @@ async function syncAllHoldings(userId) {
         });
       } catch (itemError) {
         console.error('Sync all: item failed', { itemId: item.id, message: itemError.message });
+        const needsLogin = await recordHoldingsSyncError(client, item.id, itemError);
+        failed.push({ institution: item.institution_name, needsLogin });
         syncResults.push({
           institution: item.institution_name,
           accounts: 0,
-          sync: { success: false, message: 'Sync failed for this institution' }
+          sync: {
+            success: false,
+            needsLogin,
+            message: needsLogin
+              ? 'Sign in to this institution again to keep it up to date'
+              : 'Sync failed for this institution'
+          }
         });
       }
     }
     
+    // A sync that updated nothing is not a success: the numbers on screen are
+    // as old as the last one that worked.
+    const names = failed.map((f) => f.institution).join(', ');
     return response(200, {
-      success: true,
-      message: `Synced ${itemsSynced} institution(s) with ${totalAccounts} account(s)`,
+      success: failed.length === 0 || itemsSynced > 0,
+      message: failed.length === 0
+        ? `Synced ${itemsSynced} institution(s) with ${totalAccounts} account(s)`
+        : `Synced ${itemsSynced} institution(s). Not updated: ${names}`,
+      items_failed: failed.length,
+      failed,
       items_synced: itemsSynced,
       holdingsSynced: totalHoldingsSynced,
       accounts_synced: totalAccounts,
@@ -967,204 +1014,128 @@ async function syncHoldingsForItem(accessToken, plaidItemId, client, plaidAccoun
       access_token: accessToken,
     });
     
-    const holdings = holdingsResponse.data.holdings;
-    const securities = holdingsResponse.data.securities;
+    const holdings = holdingsResponse.data.holdings || [];
+    const securities = holdingsResponse.data.securities || [];
+    // Only accounts this answer covers can lose holdings (holding-plan.js).
+    const answered = answeredAccounts(accounts, holdingsResponse.data.accounts, holdings);
     
-    // Fix 1: Add logging after getting response
-    console.log(`📈 Plaid returned ${holdings.length} holdings and ${securities.length} securities`);
-    
-    // Fix 2: Handle empty holdings gracefully
-    if (holdings.length === 0) {
-      console.warn('⚠️  No holdings returned from Plaid');
-      console.warn('⚠️  This is normal for Sandbox mode unless using custom_user credentials');
-      
-      // Log available accounts for debugging
-      try {
-        const accountsResponse = await plaidClient.accountsGet({
-          access_token: accessToken,
-        });
-        
-        console.log('📊 Available accounts from Plaid:', 
-          JSON.stringify(accountsResponse.data.accounts.map(a => ({
-            id: a.account_id,
-            name: a.name,
-            type: a.type,
-            subtype: a.subtype,
-            mask: a.mask
-          })), null, 2)
-        );
-      } catch (accountsError) {
-        console.error('Failed to fetch accounts for debugging:', accountsError.message);
-      }
-      
-      // Plaid says these accounts hold nothing now: drop positions we stored earlier.
-      await removeStaleHoldings(client, item.user_id, accounts, new Map());
-      // Past trades still matter for history even when nothing is held today.
-      const investmentTransactions = await importInvestmentTransactions(accessToken, client, item, accounts, new Map());
-      const pricingJob = await startPricingIfNeeded(client, item.user_id);
-      
-      // Update last_sync even if no holdings
-      await client.query(
-        'UPDATE plaid_items SET last_sync = CURRENT_TIMESTAMP WHERE id = $1',
-        [plaidItemId]
-      );
-      
-      return {
-        success: true,
-        message: 'No holdings found in Plaid account (common in Sandbox mode)',
-        accountsSynced: accounts.length,
-        cashAccountsSynced,
-        investmentTransactions,
-        pricingJob,
-        holdingsSynced: 0,
-        holdingsSkipped: 0
-      };
-    }
-    
-    console.log(`✅ Processing ${holdings.length} holdings across ${accounts.length} accounts`);
+    console.log(`📈 Plaid returned ${holdings.length} holdings and ${securities.length} securities for ${answered.length} of ${accounts.length} accounts`);
     
     // Plaid account_id -> our plaid_accounts row
     const accountMap = {};
     accounts.forEach(acc => {
       accountMap[acc.plaid_account_id] = acc;
     });
-    // Our account id -> symbols Plaid returned this run (for stale-row cleanup)
-    const seenSymbols = new Map();
-    // `${our account id}:${Plaid security_id}` -> stored symbol, so transactions use the same symbol
-    const symbolBySecurity = new Map();
-    
     // Create map of security_id -> security details
     const securityMap = {};
     securities.forEach(sec => {
       securityMap[sec.security_id] = sec;
     });
     
-    // Get or create default portfolio for user (required for holdings)
-    const portfolio = await portfoliosModel.getOrCreateDefaultPortfolio(item.user_id);
+    // Every holding of our accounts becomes a row: none is dropped for
+    // lacking a ticker or security details.
+    const { rows, notOurs } = planPlaidHoldings(holdings, securityMap, accountMap);
     
-    // Fix 3: Add sync statistics tracking
+    // Our account id -> symbols Plaid returned this run (for stale-row cleanup)
+    const seenSymbols = new Map();
+    // `${our account id}:${Plaid security_id}` -> stored symbol, so transactions use the same symbol
+    const symbolBySecurity = new Map();
+    
+    // Get or create default portfolio for user (required for holdings)
+    const portfolio = rows.length > 0 ? await portfoliosModel.getOrCreateDefaultPortfolio(item.user_id) : null;
+    
     let syncedCount = 0;
-    let skippedCount = 0;
     let updatedCount = 0;
     let insertedCount = 0;
+    let removedCount = 0;
     
-    // Process each holding
-    for (const holding of holdings) {
-      const ourAccount = accountMap[holding.account_id];
-      if (!ourAccount) {
-        // Fix 4: Add holding-level logging
-        console.warn(`⚠️  Skipping holding - no matching account for ${holding.account_id}`);
-        skippedCount++;
-        continue;
+    // The whole list goes in as one transaction: a reader sees the old list
+    // or the new one, and a failure half way leaves the old one.
+    await client.query('BEGIN');
+    try {
+      for (const row of rows) {
+        // Codes only (no amounts): enough to check currency handling per institution.
+        console.log(`  💼 Processing: ${row.symbol}`, JSON.stringify({ stored: row.currency }));
+        
+        // Atomic UPSERT on the unique index (user_id, symbol, plaid_account_id, broker_source)
+        // WHERE plaid_account_id IS NOT NULL AND broker_source = 'plaid'
+        const upsertResult = await client.query(
+          `INSERT INTO holdings 
+           (user_id, portfolio_id, symbol, company_name, shares, average_price, current_price, currency, 
+            broker_source, plaid_account_id, account_name, institution_name,
+            total_invested, current_value, pnl, isin)
+           VALUES 
+           ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+           ON CONFLICT (user_id, symbol, plaid_account_id, broker_source) 
+           WHERE plaid_account_id IS NOT NULL AND broker_source = 'plaid'
+           DO UPDATE SET
+             shares = EXCLUDED.shares,
+             current_price = EXCLUDED.current_price,
+             average_price = EXCLUDED.average_price,
+             currency = EXCLUDED.currency,
+             company_name = COALESCE(EXCLUDED.company_name, holdings.company_name),
+             total_invested = EXCLUDED.total_invested,
+             current_value = EXCLUDED.current_value,
+             pnl = EXCLUDED.pnl,
+             isin = COALESCE(EXCLUDED.isin, holdings.isin),
+             account_name = EXCLUDED.account_name,
+             institution_name = EXCLUDED.institution_name,
+             portfolio_id = EXCLUDED.portfolio_id,
+             updated_at = CURRENT_TIMESTAMP
+           RETURNING id, (xmax = 0) AS inserted`,
+          [
+            item.user_id,
+            portfolio.id,
+            row.symbol,
+            row.name,
+            row.shares,
+            row.averagePrice,
+            row.currentPrice,
+            row.currency,
+            'plaid',
+            row.account.id,
+            row.account.account_name || 'Unknown Account',
+            item.institution_name,
+            row.totalInvested,
+            row.currentValue,
+            row.pnl,
+            row.isin,
+          ]
+        );
+        
+        // xmax = 0 means it was an INSERT, xmax > 0 means it was an UPDATE
+        if (upsertResult.rows[0]?.inserted) insertedCount++;
+        else updatedCount++;
+        syncedCount++;
+        row.holdingId = upsertResult.rows[0]?.id;
+        if (!seenSymbols.has(row.account.id)) seenSymbols.set(row.account.id, []);
+        seenSymbols.get(row.account.id).push(row.symbol);
+        symbolBySecurity.set(`${row.account.id}:${row.securityId}`, row.symbol);
       }
       
-      const security = securityMap[holding.security_id];
-      if (!security) {
-        // Fix 4: Add holding-level logging
-        console.warn(`⚠️  Skipping holding - no security info for ${holding.security_id}`);
-        skippedCount++;
-        continue;
-      }
-      
-      if (!security.ticker_symbol) {
-        // Fix 4: Add holding-level logging
-        console.warn(`⚠️  Skipping holding - no ticker symbol for ${security.name}`);
-        skippedCount++;
-        continue;
-      }
-      
-      // cost_basis is Plaid's total cost for the position; average = cost_basis / quantity.
-      // Unknown cost -> average_price 0, total_invested/pnl NULL (never fake it with the current price).
-      const { currency, currentPrice, averagePrice, totalInvested, currentValue, pnl } = plaidHoldingMoney(holding, security, ourAccount.currency);
-      
-      const symbol = plaidSymbol(security, currency, seenSymbols.get(ourAccount.id));
-      const shares = parseFloat(holding.quantity) || 0;
-      // Codes only (no amounts): enough to check currency handling per institution.
-      console.log(`  💼 Processing: ${symbol} (${shares} shares)`, JSON.stringify({
-        holdingCcy: holding.iso_currency_code ?? null,
-        securityCcy: security.iso_currency_code ?? null,
-        mic: security.market_identifier_code ?? null,
-        type: security.type ?? null,
-        stored: currency,
-      }));
-      
-      const ourAccountId = ourAccount.id;
-      const accountName = ourAccount.account_name || 'Unknown Account';
-      
-      // Use atomic UPSERT to prevent duplicates and race conditions
-      // This uses the unique index: (user_id, symbol, plaid_account_id, broker_source)
-      // WHERE plaid_account_id IS NOT NULL AND broker_source = 'plaid'
-      // FIXED: Added portfolio_id to INSERT
-      const upsertResult = await client.query(
-        `INSERT INTO holdings 
-         (user_id, portfolio_id, symbol, company_name, shares, average_price, current_price, currency, 
-          broker_source, plaid_account_id, account_name, institution_name,
-          total_invested, current_value, pnl)
-         VALUES 
-         ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
-         ON CONFLICT (user_id, symbol, plaid_account_id, broker_source) 
-         WHERE plaid_account_id IS NOT NULL AND broker_source = 'plaid'
-         DO UPDATE SET
-           shares = EXCLUDED.shares,
-           current_price = EXCLUDED.current_price,
-           average_price = EXCLUDED.average_price,
-           currency = EXCLUDED.currency,
-           company_name = EXCLUDED.company_name,
-           total_invested = EXCLUDED.total_invested,
-           current_value = EXCLUDED.current_value,
-           pnl = EXCLUDED.pnl,
-           account_name = EXCLUDED.account_name,
-           institution_name = EXCLUDED.institution_name,
-           portfolio_id = EXCLUDED.portfolio_id,
-           updated_at = CURRENT_TIMESTAMP
-         RETURNING id, (xmax = 0) AS inserted`,
-        [
-          item.user_id,
-          portfolio.id,
-          symbol,
-          security.name,
-          shares,
-          averagePrice,
-          currentPrice,
-          currency,
-          'plaid',
-          ourAccountId,
-          accountName,
-          item.institution_name,
-          totalInvested,
-          currentValue,
-          pnl,
-        ]
-      );
-      
-      // Check if it was an insert or update using xmax system column
-      // xmax = 0 means it was an INSERT, xmax > 0 means it was an UPDATE
-      const wasInserted = upsertResult.rows[0]?.inserted;
-      if (wasInserted) {
-        insertedCount++;
-        console.log(`  ✅ Inserted ${symbol}`);
-      } else {
-        updatedCount++;
-        console.log(`  ✅ Updated ${symbol}`);
-      }
-      syncedCount++;
-      if (!seenSymbols.has(ourAccountId)) seenSymbols.set(ourAccountId, []);
-      seenSymbols.get(ourAccountId).push(symbol);
-      symbolBySecurity.set(`${ourAccountId}:${holding.security_id}`, symbol);
+      // Positions sold since the last sync are no longer in Plaid's list.
+      removedCount = await removeStaleHoldings(client, item.user_id, answered, seenSymbols);
+      await keepNewerMarketPrices(client, item.user_id, rows);
+      await storeReportedTotals(client, item, reportedTotals(accounts, holdingsResponse.data.accounts));
+      await client.query('COMMIT');
+    } catch (writeError) {
+      try { await client.query('ROLLBACK'); } catch { /* the first error matters */ }
+      throw writeError;
     }
-    
-    // Positions sold since the last sync are no longer in Plaid's list.
-    const removedCount = await removeStaleHoldings(client, item.user_id, accounts, seenSymbols);
     
     const investmentTransactions = await importInvestmentTransactions(accessToken, client, item, accounts, symbolBySecurity);
     // New securities get prices, history and a snapshot now, not at the next weekday run.
     const pricingJob = await startPricingIfNeeded(client, item.user_id);
     
-    // Update last_sync timestamp
+    // Update last_sync timestamp; a sync that worked clears an earlier failure.
     await client.query(
-      'UPDATE plaid_items SET last_sync = CURRENT_TIMESTAMP WHERE id = $1',
+      `UPDATE plaid_items SET last_sync = CURRENT_TIMESTAMP,
+              status = CASE WHEN status IN ('error', 'login_required') THEN 'active' ELSE status END,
+              error_code = NULL
+        WHERE id = $1`,
       [plaidItemId]
     );
+    const skippedCount = notOurs;
     
     // Fix 5: Add summary logging and return stats
     console.log(`✅ Sync complete for item ${plaidItemId}:`, {
@@ -1201,7 +1172,9 @@ async function syncHoldingsForItem(accessToken, plaidItemId, client, plaidAccoun
     });
     
     // CRITICAL: Re-throw so calling function knows sync failed
-    throw new Error(`Failed to sync holdings: ${error.response?.data?.error_message || error.message}`);
+    const failure = new Error(`Failed to sync holdings: ${error.response?.data?.error_message || error.message}`);
+    failure.plaidErrorCode = error.response?.data?.error_code || null;
+    throw failure;
   }
 }
 
@@ -1240,28 +1213,127 @@ async function importInvestmentTransactions(accessToken, client, item, accounts,
   return result && { stored: result.stored, removed: result.removed, since: result.since };
 }
 
-/** Yahoo-style suffix for Canadian venues, so the price job looks them up there. */
-const MIC_SUFFIX = { XTSE: '.TO', XTSX: '.V', NEOE: '.NE', XNEO: '.NE', XCNQ: '.CN' };
+/**
+ * A broker's price is as old as its `institution_price_as_of`. Where a newer
+ * market close is already stored for the same security, value the holding at
+ * that, so a Sync after the nightly price job never puts back an older price.
+ * Only where the broker's value is units x its price: a holding valued by the
+ * broker's own total (an option, a bond) keeps it.
+ */
+async function keepNewerMarketPrices(client, userId, rows) {
+  const held = rows.filter((row) => row.holdingId != null);
+  if (held.length === 0) return 0;
+  const ids = held.map((row) => row.holdingId);
+  const dates = held.map((row) => (row.priceAsOf ? String(row.priceAsOf).slice(0, 10) : null));
+  await client.query('SAVEPOINT price_dates');
+  try {
+    // The day each price is from (NULL when the institution gave none), so the
+    // nightly job never puts an older close back over it.
+    await client.query(
+      `UPDATE holdings h SET price_as_of = st.as_of
+         FROM unnest($2::int[], $3::date[]) AS st(holding_id, as_of)
+        WHERE h.id = st.holding_id AND h.user_id = $1`,
+      [userId, ids, dates]
+    );
+    const result = await client.query(
+      `UPDATE holdings h
+          SET current_price = lp.close,
+              current_value = round(h.shares * lp.close, 2),
+              pnl = round(h.shares * lp.close, 2) - h.total_invested,
+              price_as_of = lp.price_date
+         FROM securities s, latest_security_prices lp
+        WHERE h.id = ANY($2::int[]) AND h.user_id = $1 AND h.price_as_of IS NOT NULL
+          AND s.id = h.security_id AND s.is_active AND s.currency = h.currency
+          AND lp.security_id = s.id AND lp.price_date > h.price_as_of`,
+      [userId, ids]
+    );
+    await client.query('RELEASE SAVEPOINT price_dates');
+    return result.rowCount || 0;
+  } catch (error) {
+    // Migration 035 not applied yet: the sync itself must still succeed.
+    await client.query('ROLLBACK TO SAVEPOINT price_dates');
+    console.error('Price dates not stored (sync continues):', { name: error?.name, code: error?.code });
+    return 0;
+  }
+}
 
 /**
- * Symbol to store for a Plaid security. A Canadian listing gets its venue
- * suffix (ZMMK -> ZMMK.TO). If the account already has this ticker in another
- * currency this run (a CAD-listed CDR next to the US share, both "AMZN"), the
- * CAD one gets .NE so the two positions don't overwrite each other.
+ * What the institution says each account is worth, kept for the accuracy
+ * check (account_reported_totals, migration 035). Never fails the sync.
  */
-function plaidSymbol(security, currency, seenInAccount = []) {
-  let symbol = String(security.ticker_symbol).trim().toUpperCase();
-  const suffix = MIC_SUFFIX[security.market_identifier_code];
-  if (suffix && !symbol.includes('.')) symbol += suffix;
-  if (seenInAccount.includes(symbol) && currency === 'CAD' && !symbol.includes('.')) {
-    symbol += '.NE';
+async function storeReportedTotals(client, item, totals) {
+  for (const total of totals) {
+    await client.query('SAVEPOINT reported_total');
+    try {
+      await client.query(
+        `INSERT INTO account_reported_totals (user_id, source, account_ref, label, currency, reported_value, reported_at)
+         VALUES ($1, 'plaid', $2, $3, $4, $5, now())
+         ON CONFLICT (user_id, source, account_ref) DO UPDATE SET
+           label = EXCLUDED.label, currency = EXCLUDED.currency,
+           reported_value = EXCLUDED.reported_value, reported_at = EXCLUDED.reported_at`,
+        [
+          item.user_id,
+          String(total.account.id),
+          `${item.institution_name} ${total.account.account_name || ''}`.trim().slice(0, 255),
+          total.currency,
+          total.value,
+        ]
+      );
+      await client.query('RELEASE SAVEPOINT reported_total');
+    } catch (error) {
+      await client.query('ROLLBACK TO SAVEPOINT reported_total');
+      console.error('Reported account total not stored (sync continues):', { name: error?.name, code: error?.code });
+      return;
+    }
   }
-  return symbol;
+}
+
+/** Leave this much of the run for the item in progress to finish and commit. */
+const REFRESH_RESERVE_MS = 25000;
+
+/**
+ * Daily refresh of every investments connection, for every user. Without it
+ * holdings and cash are as old as the last press of Sync. The longest-waiting
+ * connections go first, so a run that stops for time picks up the rest next
+ * time. One failing institution is recorded on its item (the accuracy checks
+ * show it) and never stops the others.
+ */
+async function refreshAllItems(context) {
+  const client = await getPool().connect();
+  const result = { items: 0, synced: 0, failed: 0, leftForNextRun: 0 };
+  try {
+    const { rows } = await client.query(
+      `SELECT * FROM plaid_items
+        WHERE COALESCE(status, 'active') IN ('active', 'error')
+        ORDER BY last_sync ASC NULLS FIRST, id`
+    );
+    const items = rows.filter(hasInvestmentsProduct);
+    result.items = items.length;
+    for (const [index, item] of items.entries()) {
+      const remaining = typeof context?.getRemainingTimeInMillis === 'function' ? context.getRemainingTimeInMillis() : Infinity;
+      if (remaining < REFRESH_RESERVE_MS) {
+        result.leftForNextRun = items.length - index;
+        break;
+      }
+      try {
+        await syncHoldingsForItem(await decryptToken(item.access_token), item.id, client);
+        result.synced++;
+      } catch (error) {
+        result.failed++;
+        await recordHoldingsSyncError(client, item.id, error);
+      }
+    }
+    console.log('Plaid daily refresh:', JSON.stringify(result));
+    return result;
+  } finally {
+    client.release();
+  }
 }
 
 /**
  * Delete Plaid holdings for these accounts whose symbol Plaid did not return
  * this run. `seenSymbols`: our plaid_accounts.id -> symbols synced now.
+ * `accounts` must be the accounts Plaid answered for (answeredAccounts).
  */
 async function removeStaleHoldings(client, userId, accounts, seenSymbols) {
   let removed = 0;

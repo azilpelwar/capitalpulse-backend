@@ -233,6 +233,7 @@ describe('account request validation (no DB)', () => {
         ['connections.captureLinks', doc.connections.captureLinks],
         ['accounts.investment', doc.accounts.investment],
         ['accounts.bank', doc.accounts.bank],
+        ['accounts.reportedTotals', doc.accounts.reportedTotals],
         ['portfolios', doc.portfolios],
         ['holdings', doc.holdings],
         ['watchlist', doc.watchlist],

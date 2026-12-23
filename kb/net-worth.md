@@ -9,6 +9,9 @@ On Overview, net worth is the market value of your holdings plus the cash in lin
 - A holding with no price is left out of the total and listed as missing.
 - Positions with zero shares are left out.
 - Credit card balances, loans and mortgages are not subtracted.
+- Bank accounts and cards that come from email alerts have no balance, so they are not included.
+
+Overview lists anything that makes the total unreliable, such as a connection that is behind or a holding with no price. See how CapitalPulse checks its own numbers.
 
 ## Why chat and Overview can show different totals
 

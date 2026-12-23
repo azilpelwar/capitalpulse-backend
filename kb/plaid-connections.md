@@ -15,9 +15,11 @@ If one bank has both, for example a bank with a brokerage arm, add it once for e
 
 ## Keeping it up to date
 
-Plaid links do not refresh by themselves today. On **Connections**, press **Sync holdings** for investments and **Sync transactions** for spending, or open one row and sync only that link. **Sync now** on the Spending page does the same for transactions.
+Investment links refresh by themselves once a day, early in the morning Toronto time. Spending links do not. To refresh at any time, on **Connections**, press **Sync holdings** for investments and **Sync transactions** for spending, or open one row and sync only that link. **Sync now** on the Spending page does the same for transactions.
 
 A new spending link asks for about 90 days of history. How much arrives is up to the bank. For older history, import a statement. Banks can also be hours behind, so a purchase from today may not show yet.
+
+If an update fails, the link is marked and Overview says the figures from it are behind until the next update that works. A sync that updated nothing is reported as failed, not as done.
 
 ## Why a bank may fail in Plaid
 

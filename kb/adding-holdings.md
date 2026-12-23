@@ -18,6 +18,8 @@ Use the symbol of the exchange. Canadian listings usually end in .TO, for exampl
 
 ## Edit or delete
 
-Use edit or delete on the holding in the same page. A holding that came from a broker is overwritten the next time that broker syncs, so correct it at the broker instead.
+Use edit or delete on the holding in the same page. This works for holdings you typed in. Units, price and name of a holding that came from a connection or a statement can't be changed or deleted here, because the next sync would undo it. Correct it at the broker instead. You can still change its notes, tags and sector.
+
+A holding you type in never adds to one that a connection wrote. If the same symbol already comes from a connection under that broker name, choose another broker name.
 
 A new symbol gets its first price at the next evening update if it isn't priced right away.

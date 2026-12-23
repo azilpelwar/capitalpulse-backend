@@ -633,37 +633,26 @@ async function syncHoldings(event) {
         // Get or create default portfolio
         const portfolio = await portfoliosModel.getOrCreateDefaultPortfolio(userId);
         
-        // Delete existing Kite holdings
-        await holdingsModel.deleteHoldingsByBroker(userId, 'kite');
-        
-        // Transform and store holdings
-        const syncedHoldings = [];
-        const errors = [];
-        
+        // Read the whole list first, then swap it in as one transaction
+        // (holdingsModel.replaceBrokerHoldings). Nothing is deleted before the
+        // new list is known to be complete: a holding that cannot be read
+        // fails the sync and leaves the stored list as it was, because a
+        // partly written list would be a wrong total that looks right.
+        const rows = [];
         for (const kiteHolding of kiteHoldings) {
-            try {
-                // Skip holdings with zero quantity
-                if (kiteHoldingShares(kiteHolding) <= 0) {
-                    continue;
-                }
-                
-                const holdingData = transformKiteHolding(kiteHolding);
-                holdingData.portfolioId = portfolio.id;
-                
-                const holding = await holdingsModel.createHolding(userId, holdingData);
-                syncedHoldings.push(holding);
-                
-                // Rate limiting
-                await delay(RATE_LIMIT_DELAY);
-                
-            } catch (error) {
-                console.error(`Error processing holding ${kiteHolding.tradingsymbol}:`, error);
-                errors.push({
-                    symbol: kiteHolding.tradingsymbol,
-                    error: 'Failed to sync this holding'
-                });
+            // Skip holdings with zero quantity
+            if (kiteHoldingShares(kiteHolding) <= 0) {
+                continue;
             }
+            const holdingData = transformKiteHolding(kiteHolding);
+            if (!holdingData.symbol || !Number.isFinite(Number(holdingData.shares))) {
+                throw new Error('Kite returned a holding that could not be read');
+            }
+            holdingData.portfolioId = portfolio.id;
+            rows.push(holdingData);
         }
+        const syncedHoldings = await holdingsModel.replaceBrokerHoldings(userId, 'kite', rows);
+        const errors = [];
         
         // Update last sync time
         await brokersModel.updateLastSync(userId, 'kite');

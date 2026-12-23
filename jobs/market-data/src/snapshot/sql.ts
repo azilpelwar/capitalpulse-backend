@@ -45,12 +45,17 @@ UPDATE holdings h SET
                             THEN h.shares * (lp.close - lp.prev_close) ELSE 0 END,
   day_change_percent = CASE WHEN lp.price_date = mkt.last_date AND lp.prev_close > 0
                             THEN (lp.close - lp.prev_close) / lp.prev_close * 100 ELSE 0 END,
+  price_as_of        = lp.price_date,
   updated_at         = now()
 FROM securities s
 JOIN lp  ON lp.security_id = s.id
 JOIN mkt ON mkt.market = s.market
 WHERE h.security_id = s.id AND h.shares > 0 AND s.currency = h.currency
   AND s.is_active
+  -- Newer wins. When the holding's own source (broker, statement) priced it
+  -- after the stored close, a close that has stopped updating must not put the
+  -- older price back. price_as_of is NULL when the source gave no date.
+  AND (h.price_as_of IS NULL OR lp.price_date >= h.price_as_of)
 `;
 
 export const DELETE_HOLDING_SNAPSHOTS_SQL = `
@@ -71,7 +76,7 @@ SELECT
   h.currency,
   h.shares,
   CASE WHEN usable.ok THEN lp.close ELSE h.current_price END,
-  CASE WHEN usable.ok THEN lp.price_date ELSE NULL END,
+  CASE WHEN usable.ok THEN lp.price_date ELSE h.price_as_of END,
   h.shares * CASE WHEN usable.ok THEN lp.close ELSE h.current_price END,
   h.total_invested,
   h.broker_source,
@@ -85,6 +90,7 @@ CROSS JOIN LATERAL (
     AND s.is_active
     AND s.currency = h.currency
     AND lp.price_date IS NOT NULL
+    AND (h.price_as_of IS NULL OR lp.price_date >= h.price_as_of)
   ) AS ok
 ) usable
 WHERE h.shares > 0

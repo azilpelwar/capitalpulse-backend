@@ -11,6 +11,7 @@ export const SECRET_MARK = 'SECRETMARK';
 /** Every table that holds per-user rows as of migration 032. */
 export const KNOWN_USER_TABLES = [
   'ai_usage',
+  'account_reported_totals',
   'ai_insight_runs',
   'bank_accounts',
   'bank_transactions',
@@ -189,6 +190,10 @@ export async function seedFullUser(c: Client, userId: string, tag: string, secur
     [userId],
   );
   await q(`INSERT INTO match_decisions (user_id, row_a, decision) VALUES ($1, 'bt_example', 'separate')`, [userId]);
+  await q(
+    `INSERT INTO account_reported_totals (user_id, source, account_ref, label, currency, reported_value) VALUES ($1, 'plaid', 'example-account', 'Example Broker TFSA', 'CAD', 1234.56)`,
+    [userId],
+  );
   await q(`INSERT INTO payee_rules (user_id, payee_key, direction, treat_as) VALUES ($1, 'EXAMPLE PERSON', 'debit', 'leave_out')`, [userId]);
   await q(`INSERT INTO widget_tokens (user_id, label, token_hash) VALUES ($1, 'Kitchen display', $2)`, [userId, hash64('b')]);
   await q(`INSERT INTO capture_tokens (user_id, label, token_hash) VALUES ($1, 'Phone', $2)`, [userId, hash64('c')]);

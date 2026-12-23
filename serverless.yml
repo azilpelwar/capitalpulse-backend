@@ -355,7 +355,8 @@ functions:
   # Plaid Integration for Investment Account Connections
   plaidIntegration:
     handler: src/functions/plaid-integration/index.handler
-    timeout: 30
+    # API Gateway still answers within 29 s; the daily refresh may use the rest.
+    timeout: 300
     events:
       - http:
           path: /plaid
@@ -371,6 +372,14 @@ functions:
               - Content-Type
               - Authorization
             allowCredentials: false
+      # Daily refresh of every investments connection (holdings and cash), so
+      # the figures are never older than a day without a press of Sync.
+      # 09:30 UTC is before the Canadian and US markets open.
+      - schedule:
+          rate: cron(30 9 * * ? *)
+          enabled: true
+          input:
+            plaidJob: refresh
     environment:
       FUNCTION_NAME: plaid-integration
       PLAID_CLIENT_ID: ${env:PLAID_CLIENT_ID}

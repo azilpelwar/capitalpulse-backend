@@ -5,6 +5,7 @@
 
 const { requestSummary } = require('../../shared/request-log');
 const analyticsModel = require('../../database/models/analytics');
+const accuracyModel = require('../../database/models/accuracy');
 const { parseDisplayCurrency } = require('../../database/models/fx-sql');
 
 // ============================================================================
@@ -276,11 +277,13 @@ async function getSummaryData(userId, currency) {
     console.log(`Fetching summary data for user: ${userId}`);
     
     // Execute all queries in parallel
-    const [summary, currencies, brokers, freshness] = await Promise.all([
+    const [summary, currencies, brokers, freshness, accuracy] = await Promise.all([
       analyticsModel.getOverallSummary(userId, currency),
       analyticsModel.getCurrencies(userId),
       analyticsModel.getBrokers(userId),
-      analyticsModel.getDataFreshness(userId)
+      analyticsModel.getDataFreshness(userId),
+      // Never throws: a check that cannot run is listed in accuracy.notChecked.
+      accuracyModel.getAccuracyChecks(userId, currency)
     ]);
     
     const response = {
@@ -304,7 +307,9 @@ async function getSummaryData(userId, currency) {
       stalePriceCount: freshness.stalePriceCount,
       fxAsOf: freshness.fxAsOf,
       lastSnapshotDate: freshness.lastSnapshotDate,
-      lastSync: freshness.lastSync
+      lastSync: freshness.lastSync,
+      // Can these figures be trusted, and if not why (docs/ACCURACY.md).
+      accuracy
     };
     
     // If no holdings found, return zeros with message
