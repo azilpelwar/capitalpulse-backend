@@ -44,6 +44,11 @@ until `CAS_IMPORT_ENABLED=true`.
      as history (`cas_positions`) and does not change holdings;
    - folios keep their latest units in `mf_folios`, transactions in
      `mf_transactions` (deduplicated);
+   - one folio counts once, however a statement writes it (`12345678/0`,
+     `12345678 / 0`, `12345678`) and in whatever order statements arrive: the
+     newest statement of a folio wins, and a folio the newest depository
+     statement no longer lists counts as redeemed (`src/agent/cas/folios.ts`).
+     Different folios add up. The daily sync re-checks stored folios;
    - holdings are rebuilt as `broker_source = 'cas'`, currency INR. A share or
      scheme in two accounts becomes one row (holdings allows one row per user,
      symbol and source); the notes say where it is held.
@@ -56,7 +61,10 @@ until `CAS_IMPORT_ENABLED=true`.
    Mutual funds (`MF:<amfi code>`) are priced daily from AMFI's NAV file
    (`casJob: nav`, 18:30 UTC Mon–Sat); bonds keep the statement price. The
    market-data job skips `MF:` and `BOND:` symbols, and the snapshot falls
-   back to `holdings.current_price` for them.
+   back to `holdings.current_price` for them. An import values a holding at
+   the stored market close or NAV when that is newer than the statement. AMFI's
+   files are read by column name; a layout without the needed columns fails
+   the job.
 
 ## When statements do not arrive
 

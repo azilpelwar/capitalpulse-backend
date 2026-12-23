@@ -19,6 +19,7 @@
  *   skipped.
  */
 import type { SpendingDb } from '../spending/db.js';
+import { readAmfiFile } from './amfiFile.js';
 import { parseAmfiDate } from './nav.js';
 
 export const AMFI_NAV_HISTORY_URL = 'https://portal.amfiindia.com/DownloadNAVHistoryReport_Po.aspx';
@@ -44,25 +45,17 @@ export function amfiDateParam(iso: string): string {
 }
 
 /**
- * Parse one day of AMFI's history download. Lines are
- * `Scheme Code;Scheme Name;ISIN Div Payout/ISIN Growth;ISIN Div Reinvestment;Net Asset Value;Repurchase Price;Sale Price;Date`
- * (the scheme name comes BEFORE the ISINs here, unlike NAVAll.txt). Headings,
- * blank lines, "N.A." NAVs and rows of another date are skipped.
- * Returns ISIN -> NAV for `date`; an empty map for a day with no NAVs (AMFI
- * answers a holiday with an HTML page).
+ * Parse one day of AMFI's history download (columns found by header name, see
+ * amfiFile.ts). Rows of another date are skipped. Returns ISIN -> NAV for
+ * `date`; an empty map for a day with no NAVs (AMFI answers a holiday with an
+ * HTML page).
  */
 export function parseNavHistoryFile(text: string, date: string): Map<string, number> {
   const out = new Map<string, number>();
-  for (const line of text.split(/\r?\n/)) {
-    const cols = line.split(';');
-    if (cols.length < 8 || !/^\d+$/.test(cols[0].trim())) continue;
-    const nav = Number(cols[4].trim());
-    if (!Number.isFinite(nav) || nav <= 0 || parseAmfiDate(cols[7]) !== date) continue;
-    for (const raw of [cols[2], cols[3]]) {
-      const isin = raw.trim().toUpperCase();
-      if (ISIN_RE.test(isin)) out.set(isin, nav);
-    }
-  }
+  if (!/^\s*Scheme Code;/i.test(text)) return out;
+  readAmfiFile(text, (row) => {
+    if (parseAmfiDate(row.date) === date) for (const isin of row.isins) out.set(isin, row.nav);
+  });
   return out;
 }
 

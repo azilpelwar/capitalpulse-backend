@@ -157,6 +157,92 @@ async function clean(c: Awaited<ReturnType<typeof openSpendingDb>>) {
     await c.query(`DELETE FROM mf_schemes WHERE isin = 'INF000000021'`);
   });
 
+  // One statement per call, with the import row the real flow writes first.
+  async function importStatement(c: Awaited<ReturnType<typeof openSpendingDb>>, parsed: ParsedCas) {
+    const id = await newImport(c);
+    await c.query(`UPDATE cas_imports SET issuer = $2, cas_type = $3 WHERE id = $1::uuid`, [id, parsed.issuer, parsed.casType]);
+    return applyParsedCas(asDb(c), USER, id, parsed, '2026-12-21');
+  }
+  const depository = (periodTo: string, funds: Array<[folio: string, isin: string, amfi: string, units: string]>) =>
+    cas(periodTo, [{
+      kind: 'mf_folios', depository: null, dpId: null, clientId: null, brokerName: null, jointHolders: 0, equities: [], bonds: [],
+      mutualFunds: funds.map(([f, isin, amfi, units]) => ({ isin, name: `Fund ${amfi}`, amfi, folio: f, units, nav: '10', value: String(Number(units) * 10), cost: null })),
+    }]);
+  const registrar = (periodTo: string, funds: Array<[string, string, string]>): ParsedCas => ({
+    ...cas(periodTo, [], funds.map(([f, isin, units]) => folio(f, isin, units, '10'))), issuer: 'CAMS', casType: 'DETAILED',
+  });
+  const units = async (c: Awaited<ReturnType<typeof openSpendingDb>>) =>
+    (await c.query(`SELECT symbol, shares::float AS u FROM holdings WHERE user_id = $1 AND broker_source = 'cas' ORDER BY symbol`, [USER])).rows
+      .map((r) => `${(r as { symbol: string }).symbol}=${(r as { u: number }).u}`);
+
+  it('counts one folio once across statement types, and adds different folios up', async () => {
+    const c = await openSpendingDb();
+    await clean(c);
+    await saveIdentity(asDb(c), USER, { pan: PAN });
+    const cdsl = depository('2026-11-30', [['12345678/0', 'INF000000021', '100001', '100']]);
+    const cams = registrar('2026-11-30', [['12345678 / 0', 'INF000000021', '100']]);
+    await importStatement(c, cdsl);
+    await importStatement(c, cams);
+    expect(await units(c)).toEqual(['MF:100001=100']);
+    await importStatement(c, cdsl);
+    expect(await units(c)).toEqual(['MF:100001=100']);
+    // A second folio of the same fund, even with equal units, is more units.
+    await importStatement(c, registrar('2026-12-10', [['12345678 / 0', 'INF000000021', '110'], ['99999999 / 0', 'INF000000021', '110']]));
+    expect(await units(c)).toEqual(['MF:100001=220']);
+    // A later redemption in one form clears the folio, whatever the other form said.
+    await importStatement(c, registrar('2026-12-15', [['12345678 / 0', 'INF000000021', '0']]));
+    expect(await units(c)).toEqual(['MF:100001=110']);
+  });
+
+  it('gives the same holdings whatever order statements arrive in', async () => {
+    const statements = [
+      depository('2026-11-30', [['12345678/0', 'INF000000021', '100001', '100']]),
+      depository('2026-06-30', [['12345678/0', 'INF000000021', '100001', '60'], ['5556667/1', 'INF000000039', '100002', '70']]),
+      registrar('2026-09-30', [['12345678 / 0', 'INF000000021', '80'], ['7778889 / 0', 'INF000000047', '5']]),
+    ];
+    const c = await openSpendingDb();
+    for (const order of [[0, 1, 2], [2, 1, 0], [1, 0, 2]]) {
+      await clean(c);
+      await saveIdentity(asDb(c), USER, { pan: PAN });
+      for (const i of order) await importStatement(c, statements[i]!);
+      expect(await units(c)).toEqual(['MF:100001=100']);
+    }
+  });
+
+  it('values holdings at a newer stored close or NAV, not the statement price', async () => {
+    const c = await openSpendingDb();
+    await clean(c);
+    await saveIdentity(asDb(c), USER, { pan: PAN });
+    const sec = await c.query(
+      `INSERT INTO securities (market, symbol, exchange, isin, currency, name)
+       VALUES ('IN', 'CASPRICET', 'NSE', 'INE000000102', 'INR', 'Price Test Ltd')
+       ON CONFLICT (market, symbol) DO UPDATE SET isin = EXCLUDED.isin RETURNING id`,
+    );
+    const id = sec.rows[0].id;
+    try {
+      await c.query(`INSERT INTO security_prices (security_id, price_date, close, prev_close, source) VALUES ($1, '2026-12-22', 162, 160, 'nse_bhavcopy')`, [id]);
+      await c.query(`INSERT INTO mf_nav_history (isin, nav_date, nav) VALUES ('INF000000021', '2026-12-22', 12.5) ON CONFLICT (isin, nav_date) DO UPDATE SET nav = EXCLUDED.nav`);
+      const st = depository('2026-11-30', [['1/0', 'INF000000021', '100001', '10']]);
+      st.accounts.push(demat('00000010', [['INE000000102', 'CASPRICET', '2']]));
+      const read = async () => (await c.query(
+        `SELECT symbol, current_price::float AS p, current_value::float AS v, day_change::float AS d FROM holdings
+          WHERE user_id = $1 AND broker_source = 'cas' ORDER BY symbol`, [USER])).rows;
+      await importStatement(c, st);
+      expect(await read()).toEqual([
+        { symbol: 'CASPRICET.NS', p: 162, v: 324, d: 4 },
+        { symbol: 'MF:100001', p: 12.5, v: 125, d: null },
+      ]);
+      // A statement newer than the stored prices keeps its own.
+      st.periodTo = '2026-12-31';
+      await importStatement(c, st);
+      expect((await read()).map((r) => (r as { p: number }).p)).toEqual([100, 10]);
+    } finally {
+      await c.query(`DELETE FROM mf_nav_history WHERE isin = 'INF000000021'`);
+      await c.query(`DELETE FROM holdings WHERE security_id = $1`, [id]);
+      await c.query(`DELETE FROM securities WHERE id = $1`, [id]);
+    }
+  });
+
   it('links CAS shares to their securities row on every rebuild', async () => {
     const c = await openSpendingDb();
     await clean(c);

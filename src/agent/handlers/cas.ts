@@ -24,6 +24,7 @@ import { createHash } from 'node:crypto';
 import type { APIGatewayProxyEvent, APIGatewayProxyResult } from 'aws-lambda';
 import { getAgentPool } from '../db.js';
 import { rebuildCasHoldings } from '../cas/apply.js';
+import { settleFolios } from '../cas/folios.js';
 import { casImportEnabled, syncCasGmail, type CasGmailResult } from '../cas/gmail.js';
 import {
   deleteCasData,
@@ -40,7 +41,7 @@ import { applyNavs, fetchNavFile } from '../cas/nav.js';
 import { backfillNavHistory, type NavBackfillResult } from '../cas/navBackfill.js';
 import { lambdaCasParser, type CasParser } from '../cas/parserClient.js';
 import { MAX_CAS_PDF_BYTES, processCasPdf } from '../cas/process.js';
-import type { SpendingPool } from '../spending/db.js';
+import { withTransaction, type SpendingPool } from '../spending/db.js';
 import { loadActiveConnections, loadConnection, type GmailSyncDeps } from '../spending/gmail/sync.js';
 import { corsHeaders, errorBody, INTERNAL_MESSAGE, json, parseJsonBody } from '../spending/http.js';
 import { decryptToken, encryptToken } from '../tokenCrypto.js';
@@ -228,6 +229,10 @@ export async function syncAllCas(db: SpendingPool, parser: CasParser, gmail: Gma
     if (Date.now() > deadline - 60_000) break;
     total.users += 1;
     try {
+      // Folio rows stored before a rule changed are settled even when no new statement arrives.
+      await withTransaction(db, async (tx) => {
+        if ((await settleFolios(tx, conn.userId)) > 0) await rebuildCasHoldings(tx, conn.userId);
+      });
       const r = await syncCasGmail(db, conn, { ...gmail, parser, deadline });
       total.imported += r.imported;
       total.notMine += r.notMine;
