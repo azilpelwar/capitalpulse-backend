@@ -1,15 +1,45 @@
 name: CI
 
+# Branches are checked through their pull request; without the main filter every
+# push to an open pull request would run twice.
 on:
   push:
+    branches: [main]
   pull_request:
 
 # Least privilege: CI only reads the repo (safe for PRs from forks once public).
 permissions:
   contents: read
 
+# A newer push to the same pull request or branch makes the older run pointless.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  # After a merge: skip the checks when the pull request already passed them on
+  # exactly these files. See .github/scripts/already-tested.sh.
+  already-tested:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+    outputs:
+      skip: ${{ steps.check.outputs.skip }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - id: check
+        run: .github/scripts/already-tested.sh >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   build-and-test:
+    needs: already-tested
+    # Runs unless the job above said to skip, also when that job failed.
+    if: ${{ !cancelled() && needs.already-tested.outputs.skip != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
 

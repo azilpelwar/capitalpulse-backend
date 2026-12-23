@@ -21,12 +21,15 @@ CapitalPulse is a multi-currency (USD / CAD / INR) portfolio tracker with an AI 
 | Typecheck (src + evals) | `yarn typecheck` |
 | Unit tests | `yarn test` (DB-backed suites skip without Postgres; CI runs them against `pgvector/pgvector:pg16`) |
 | Local CI DB setup | `yarn db:ci-setup` (disposable Postgres only) |
+| Everything CI runs | `yarn ci:local` (also runs before every `git push`; starts its own Postgres in Docker) |
 | Evals (mock) | `yarn eval` |
 | Evals (live, dev) | `EVAL_BASE_URL=… EVAL_TOKEN=… yarn eval` — see `evals/README.md` |
 | Check a model against real Bedrock | `yarn model:check [model id]` — see `docs/AI_MODELS.md` |
 | KB ingest | `yarn kb:ingest` (also automatic after a deploy and daily), `yarn kb:check-ui`, `yarn kb:backfill-transactions` |
 | Run locally | `yarn local` (serverless offline) |
 | Deploy | `yarn deploy:dev` — **owner only, see guardrails** |
+
+`git push` runs these checks first (`.githooks/pre-push`, installed by the install command) and stops if they fail. It takes about a minute. Without Docker the database tests are skipped, and only CI runs them. Give the push command a timeout of 10 minutes. Open a pull request only after the checks passed.
 
 ## Layout
 

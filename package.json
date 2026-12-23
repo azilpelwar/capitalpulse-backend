@@ -3,6 +3,8 @@
   "version": "1.0.0",
   "description": "AI-powered portfolio manager backend with AWS services",
   "scripts": {
+    "prepare": "git config core.hooksPath .githooks || true",
+    "ci:local": "scripts/ci-local.sh",
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.evals.json --noEmit",
     "test": "jest",
