@@ -22,9 +22,10 @@ import { header, type GmailMessage, type GmailMessagePart } from '../spending/gm
 import { accessTokenFor, type GmailConnectionRow, type GmailSyncDeps } from '../spending/gmail/sync.js';
 import { rebuildCasHoldings } from './apply.js';
 import { settleFolios } from './folios.js';
-import { loadIdentity } from './identity.js';
+import { loadIdentity, passwordCandidates, type IndiaIdentity } from './identity.js';
 import type { CasParser } from './parserClient.js';
 import { MAX_CAS_PDF_BYTES, processCasPdf, type ImportStatus } from './process.js';
+import { saveTotalCheck } from './totals.js';
 import type { CasSource } from './types.js';
 
 export const CAS_SENDERS: Readonly<Record<string, Exclude<CasSource, 'upload'>>> = {
@@ -120,6 +121,32 @@ async function importMessage(
   return processCasPdf(pool, deps.parser, { importId, identity, pdf, source, today });
 }
 
+/**
+ * The newest depository statement decides which older folios were redeemed,
+ * so its totals must be checked. One imported before that check existed is
+ * read from Gmail once more, for the check only.
+ */
+async function recheckNewest(pool: SpendingPool, api: GmailApi, parser: CasParser, identity: IndiaIdentity): Promise<void> {
+  const r = await pool.query(
+    `SELECT id::text AS id, gmail_message_id, total_check IS NOT NULL AS checked
+       FROM cas_imports
+      WHERE user_id = $1 AND status IN ('imported', 'history') AND cas_type IS NULL AND issuer IS NOT NULL AND period_to IS NOT NULL
+      ORDER BY period_to DESC, created_at DESC LIMIT 1`,
+    [identity.userId],
+  );
+  const row = r.rows[0] as { id: string; gmail_message_id: string | null; checked: boolean } | undefined;
+  if (!row || row.checked || !row.gmail_message_id) return;
+  const pdfRef = findPdf((await api.getMessage(row.gmail_message_id)).payload);
+  if (!pdfRef) return;
+  const data = pdfRef.data ?? (pdfRef.attachmentId ? (await api.getAttachment(row.gmail_message_id, pdfRef.attachmentId)).data : '');
+  const result = await parser({
+    pdf: Buffer.from(data, 'base64url'),
+    passwords: passwordCandidates(identity, 'depository').map((c) => c.value),
+    pan: identity.pan,
+  });
+  if (result.ok) await saveTotalCheck(pool, row.id, result);
+}
+
 /** Import new CAS emails for one Gmail connection. Never throws for one bad message. */
 export async function syncCasGmail(
   pool: SpendingPool,
@@ -134,12 +161,17 @@ export async function syncCasGmail(
   const identity = await loadIdentity(pool, conn.userId);
   if (!identity) return out;
 
+  const api = deps.api ?? createGmailApi(deps.fetch ?? fetch, await accessTokenFor(pool, conn, deps));
+  try {
+    await recheckNewest(pool, api, deps.parser, identity);
+  } catch (error) {
+    console.error('cas total check failed', { name: (error as Error)?.name });
+  }
   // Folio rows stored before a rule changed are settled even when no new statement arrives.
   await withTransaction(pool, async (tx) => {
     if ((await settleFolios(tx, conn.userId)) > 0) await rebuildCasHoldings(tx, conn.userId);
   });
 
-  const api = deps.api ?? createGmailApi(deps.fetch ?? fetch, await accessTokenFor(pool, conn, deps));
   const senders = casSenders();
   const q = buildCasQuery(senders, identity.gmailBackfillDone ? { newerThanDays: 45 } : {});
   const today = new Date(now()).toISOString().slice(0, 10);

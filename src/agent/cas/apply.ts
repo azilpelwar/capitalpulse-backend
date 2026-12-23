@@ -315,14 +315,17 @@ export async function rebuildCasHoldings(db: SpendingDb, userId: string): Promis
     [userId],
   );
 
-  type Row = { kind: string; isin: string | null; name: string | null; symbol: string | null; exchange: string | null; amfi: string | null; units: string; price: string | null; value: string | null; cost: string | null; folio: string | null; as_of: string | null };
+  type Row = { kind: string; isin: string | null; name: string | null; symbol: string | null; exchange: string | null; amfi: string | null; units: string; price: string | null; value: string | null; cost: string | null; folio: string | null; as_of: string | null; statement_date: string | null; unconfirmed: boolean };
   type Agg = {
     symbol: string; kind: string; isin: string | null; name: string | null; exchange: string | null;
     units: number; value: number; cost: number | null; price: number | null;
     accountKey: string; accountName: string; institution: string; places: Set<string>; folios: Set<string>;
     accountTypes: Set<string>;
-    /** Newest statement date behind this holding. */
+    /** Date of the newest price among its lots. */
     asOf: string | null;
+    /** Oldest statement behind it: the units are only known to be right as of then. */
+    statementDate: string | null;
+    unconfirmed: boolean;
   };
   const bySymbol = new Map<string, Agg>();
 
@@ -331,14 +334,14 @@ export async function rebuildCasHoldings(db: SpendingDb, userId: string): Promis
     if (a.kind === 'mf_folios') {
       const r = await db.query(
         `SELECT 'MF' AS kind, isin, scheme AS name, NULL AS symbol, NULL AS exchange, amfi_code AS amfi,
-                units::text, nav::text AS price, value::text, cost::text, folio, COALESCE(nav_date, as_of)::text AS as_of
+                units::text, nav::text AS price, value::text, cost::text, folio, COALESCE(nav_date, as_of)::text AS as_of, as_of::text AS statement_date, unconfirmed
            FROM mf_folios WHERE user_id = $1 AND units > 0 ORDER BY scheme, folio`,
         [userId],
       );
       rows = r.rows as Row[];
     } else if (a.import_id) {
       const r = await db.query(
-        `SELECT kind, isin, name, symbol, exchange, amfi_code AS amfi, units::text, price::text, value::text, cost::text, folio, as_of::text
+        `SELECT kind, isin, name, symbol, exchange, amfi_code AS amfi, units::text, price::text, value::text, cost::text, folio, as_of::text, as_of::text AS statement_date, false AS unconfirmed
            FROM cas_positions WHERE import_id = $1::uuid AND user_id = $2 AND account_key = $3 AND units > 0 ORDER BY id`,
         [a.import_id, userId, a.account_key],
       );
@@ -368,6 +371,7 @@ export async function rebuildCasHoldings(db: SpendingDb, userId: string): Promis
           places: new Set([accountName]), folios: new Set(r.folio ? [r.folio] : []),
           accountTypes: new Set([accountType]),
           asOf: r.as_of ?? a.as_of,
+          statementDate: r.statement_date, unconfirmed: r.unconfirmed,
         });
         continue;
       }
@@ -379,6 +383,8 @@ export async function rebuildCasHoldings(db: SpendingDb, userId: string): Promis
       const asOf = r.as_of ?? a.as_of;
       if (price != null && (agg.price == null || (asOf ?? '') > (agg.asOf ?? ''))) agg.price = price;
       if ((asOf ?? '') > (agg.asOf ?? '')) agg.asOf = asOf;
+      if (r.statement_date && (!agg.statementDate || r.statement_date < agg.statementDate)) agg.statementDate = r.statement_date;
+      agg.unconfirmed = agg.unconfirmed || r.unconfirmed;
       agg.places.add(accountName);
       agg.accountTypes.add(accountType);
       if (r.folio) agg.folios.add(r.folio);
@@ -412,8 +418,9 @@ export async function rebuildCasHoldings(db: SpendingDb, userId: string): Promis
       `INSERT INTO holdings
          (user_id, portfolio_id, symbol, company_name, shares, average_price, current_price, currency,
           broker_source, broker_account_id, isin, exchange, product, account_name, institution_name,
-          total_invested, current_value, pnl, notes, security_id, account_type)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, 'INR', 'cas', $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)`,
+          total_invested, current_value, pnl, notes, security_id, account_type,
+          statement_date, unconfirmed)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'INR', 'cas', $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20::date, $21)`,
       [
         userId,
         portfolioId,
@@ -434,6 +441,8 @@ export async function rebuildCasHoldings(db: SpendingDb, userId: string): Promis
         notes ? notes.slice(0, 1000) : null,
         securityId,
         mergeAccountTypes([...h.accountTypes]),
+        h.statementDate,
+        h.unconfirmed,
       ],
     );
   }

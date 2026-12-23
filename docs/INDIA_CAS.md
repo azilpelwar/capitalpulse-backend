@@ -46,9 +46,15 @@ until `CAS_IMPORT_ENABLED=true`.
      `mf_transactions` (deduplicated);
    - one folio counts once, however a statement writes it (`12345678/0`,
      `12345678 / 0`, `12345678`) and in whatever order statements arrive: the
-     newest statement of a folio wins, and a folio the newest depository
-     statement no longer lists counts as redeemed (`src/agent/cas/folios.ts`).
-     Different folios add up. The daily sync re-checks stored folios;
+     newest statement of a folio wins (`src/agent/cas/folios.ts`). Different
+     folios add up. The daily sync re-checks stored folios;
+   - a folio is dropped only with proof: a closing balance of 0, a later
+     transaction that leaves 0 units, or a newer depository statement that does
+     not list it and whose rows add up to the total printed on it
+     (`src/agent/cas/totals.ts`, `cas_imports.total_check`, migration 034).
+     Without proof it stays counted and is marked unconfirmed
+     (`unconfirmedFunds` in `GET /cas/status`, `unconfirmed` on the holding).
+     Every holding carries the date of its statement (`statementDate`);
    - holdings are rebuilt as `broker_source = 'cas'`, currency INR. A share or
      scheme in two accounts becomes one row (holdings allows one row per user,
      symbol and source); the notes say where it is held.

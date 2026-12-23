@@ -113,6 +113,14 @@ function priceKeyOf(holding) {
     return null;
 }
 
+/** A DATE column (Date at local midnight, or text) as YYYY-MM-DD; null when empty. */
+function isoDay(value) {
+    if (value == null) return null;
+    if (!(value instanceof Date)) return String(value).slice(0, 10);
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`;
+}
+
 /**
  * Transform PostgreSQL holding to API format
  * @param {Object} holding - Database holding object
@@ -181,7 +189,11 @@ function transformHoldingToAPI(holding) {
         // The same value for the same security in every account.
         securityKey: securityKey(holding),
         // Its page on public quote sites, main one first; [] when none is sure.
-        quoteLinks: quoteLinksOf(holding)
+        quoteLinks: quoteLinksOf(holding),
+        // Holdings read from a statement: its date (YYYY-MM-DD), and whether a
+        // newer statement leaves the holding out without proof it was sold.
+        statementDate: isoDay(holding.statement_date),
+        unconfirmed: holding.unconfirmed === true
     };
 
     // Kind of account, lower snake case; null = not known. Rows a write

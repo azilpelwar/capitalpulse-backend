@@ -39,6 +39,8 @@ export type ParsedAccount = {
   clientId: string | null;
   brokerName: string | null;
   jointHolders: number;
+  /** The account's value as printed on the statement's summary; the rows must add up to it. */
+  reportedValue?: string | null;
   equities: ParsedEquity[];
   mutualFunds: ParsedDematMf[];
   bonds: ParsedBond[];

@@ -3,6 +3,7 @@
  * RUN_DB_SMOKE=1). Synthetic users, ISINs and identifiers only.
  */
 import { applyParsedCas, rebuildCasHoldings } from '../../../src/agent/cas/apply';
+import { saveTotalCheck } from '../../../src/agent/cas/totals';
 import { applyNavs } from '../../../src/agent/cas/nav';
 import { loadIdentity, saveIdentity, setCamsPassword } from '../../../src/agent/cas/identity';
 import type { ParsedAccount, ParsedCas, ParsedFolioScheme } from '../../../src/agent/cas/types';
@@ -161,11 +162,13 @@ async function clean(c: Awaited<ReturnType<typeof openSpendingDb>>) {
   async function importStatement(c: Awaited<ReturnType<typeof openSpendingDb>>, parsed: ParsedCas) {
     const id = await newImport(c);
     await c.query(`UPDATE cas_imports SET issuer = $2, cas_type = $3 WHERE id = $1::uuid`, [id, parsed.issuer, parsed.casType]);
+    await saveTotalCheck(asDb(c), id, parsed);
     return applyParsedCas(asDb(c), USER, id, parsed, '2026-12-21');
   }
   const depository = (periodTo: string, funds: Array<[folio: string, isin: string, amfi: string, units: string]>) =>
     cas(periodTo, [{
       kind: 'mf_folios', depository: null, dpId: null, clientId: null, brokerName: null, jointHolders: 0, equities: [], bonds: [],
+      reportedValue: String(funds.reduce((sum, f) => sum + Number(f[3]) * 10, 0)),
       mutualFunds: funds.map(([f, isin, amfi, units]) => ({ isin, name: `Fund ${amfi}`, amfi, folio: f, units, nav: '10', value: String(Number(units) * 10), cost: null })),
     }]);
   const registrar = (periodTo: string, funds: Array<[string, string, string]>): ParsedCas => ({
@@ -207,6 +210,38 @@ async function clean(c: Awaited<ReturnType<typeof openSpendingDb>>) {
       for (const i of order) await importStatement(c, statements[i]!);
       expect(await units(c)).toEqual(['MF:100001=100']);
     }
+  });
+
+  it('drops a fund only with proof, and flags one it cannot settle', async () => {
+    const c = await openSpendingDb();
+    const old = depository('2025-06-30', [['12345678/0', 'INF000000021', '100001', '60'], ['5556667/1', 'INF000000039', '100002', '70']]);
+    const flagged = async () => (await casStatus(asDb(c), USER)).unconfirmedFunds;
+
+    // The newer statement's rows do not add up to its printed total: it proves nothing about the missing fund.
+    await clean(c);
+    await saveIdentity(asDb(c), USER, { pan: PAN });
+    await importStatement(c, old);
+    const misread = depository('2026-11-30', [['12345678/0', 'INF000000021', '100001', '100']]);
+    misread.accounts[0]!.reportedValue = '1700';
+    await importStatement(c, misread);
+    expect(await units(c)).toEqual(['MF:100001=100', 'MF:100002=70']);
+    expect(await flagged()).toEqual([{ name: 'Fund 100002', units: 70, value: 700, lastSeen: '2025-06-30' }]);
+    const h = await c.query(`SELECT unconfirmed, statement_date::text AS d FROM holdings WHERE user_id = $1 ORDER BY symbol`, [USER]);
+    expect(h.rows).toEqual([{ unconfirmed: false, d: '2026-11-30' }, { unconfirmed: true, d: '2025-06-30' }]);
+    expect((await casStatus(asDb(c), USER)).attention).toEqual(expect.arrayContaining(['unconfirmed_funds', 'statement_mismatch']));
+
+    // A registrar statement can be for chosen fund houses: it does not prove it either.
+    await importStatement(c, registrar('2026-12-10', [['12345678 / 0', 'INF000000021', '100']]));
+    expect(await units(c)).toEqual(['MF:100001=100', 'MF:100002=70']);
+
+    // A transaction that leaves 0 units does.
+    await c.query(
+      `INSERT INTO mf_transactions (user_id, folio, isin, txn_date, txn_type, units, balance) VALUES ($1, '5556667 / 1', 'INF000000039', '2025-08-01', 'SWITCH_OUT', -70, 0)`,
+      [USER],
+    );
+    await rebuildCasHoldings(asDb(c), USER);
+    expect(await units(c)).toEqual(['MF:100001=100']);
+    expect(await flagged()).toEqual([]);
   });
 
   it('values holdings at a newer stored close or NAV, not the statement price', async () => {
@@ -359,6 +394,46 @@ async function clean(c: Awaited<ReturnType<typeof openSpendingDb>>) {
     const status = await casStatus(db, USER);
     expect(status.imports).toHaveLength(1);
     expect(status.otherInvestorStatements).toBe(1);
+    await c.query(`DELETE FROM gmail_connections WHERE user_id = $1`, [USER]);
+  });
+
+  it('checks the totals of a statement imported before the check existed, and then settles old folios', async () => {
+    const c = await openSpendingDb();
+    await clean(c);
+    const db = asDb(c);
+    await saveIdentity(db, USER, { pan: PAN });
+    const newest = depository('2026-11-30', [['12345678/0', 'INF000000021', '100001', '100']]);
+    await importStatement(c, newest);
+    await importStatement(c, depository('2025-06-30', [['5556667/1', 'INF000000039', '100002', '70']]));
+    await c.query(
+      `UPDATE cas_imports SET source = 'gmail', status = 'imported', total_check = NULL,
+              gmail_message_id = 'g' || left(id::text, 8), period_to = CASE WHEN total_check -> 'mf-folios' ->> 'printed' = '1000' THEN DATE '2026-11-30' ELSE DATE '2025-06-30' END
+        WHERE user_id = $1`,
+      [USER],
+    );
+    await c.query(`UPDATE mf_folios SET units = 70, unconfirmed = false WHERE user_id = $1 AND isin = 'INF000000039'`, [USER]);
+    await rebuildCasHoldings(db, USER);
+    expect(await units(c)).toEqual(['MF:100001=100', 'MF:100002=70']);
+
+    await c.query(
+      `INSERT INTO gmail_connections (id, user_id, email_address, access_token, refresh_token, token_expiry, banks, sync_status)
+       VALUES ('gc_cas_b', $1, 'someone@example.test', 'x', 'y', now() + interval '1 hour', ARRAY['rbc'], 'active')`,
+      [USER],
+    );
+    let read = 0;
+    const api: GmailApi = {
+      getProfile: async () => ({ emailAddress: 'someone@example.test' }),
+      listMessages: async () => ({ ids: [], nextPageToken: null }),
+      getMessage: async (id) => ({ id, payload: { mimeType: 'application/pdf', filename: 'cas.pdf', body: { attachmentId: 'a' } } }) as never,
+      getMetadata: async (id) => ({ id }) as never,
+      getAttachment: async () => ({ data: Buffer.from('%PDF-1.7').toString('base64url') }),
+    };
+    const parser: CasParser = async () => { read += 1; return newest; };
+    const conn = (await loadConnection(db, USER))!;
+    await syncCasGmail(db, conn, { api, parser });
+    await syncCasGmail(db, conn, { api, parser });
+    expect(read).toBe(1);
+    expect(await units(c)).toEqual(['MF:100001=100']);
     await c.query(`DELETE FROM gmail_connections WHERE user_id = $1`, [USER]);
   });
 
