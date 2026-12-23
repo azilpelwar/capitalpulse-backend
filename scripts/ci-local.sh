@@ -10,6 +10,11 @@ cd "$(dirname "$0")/.."
 IMAGE=pgvector/pgvector:pg16
 SHARDS=3
 export SLS_TELEMETRY_DISABLED=1
+# Same time zone and language on every machine, like CI. To try another zone:
+# `TZ=Asia/Kolkata yarn ci:local`.
+export TZ="${TZ:-UTC}"
+# Node reads the name; bash warns when the machine doesn't have that locale.
+{ export LC_ALL=en_US.UTF-8; } 2>/dev/null
 
 logs=$(mktemp -d)
 container=
@@ -61,12 +66,19 @@ start() {
   names+=("$name")
 }
 
-# with_db <database> <command...>: a fresh database with schema and migrations.
+# One database gets the schema and migrations; every suite gets its own copy.
+# Migrating several at once fails now and then ("tuple concurrently updated"),
+# because roles and grants are shared by the whole server.
+create_template() {
+  docker exec "$container" createdb -U postgres ci_template && DB_NAME=ci_template yarn -s db:ci-setup
+}
+
+# with_db <database> <command...>: run with a copy of the migrated database.
 with_db() {
   export DB_NAME=$1
   shift
   if [ "$have_db" = true ]; then
-    docker exec "$container" createdb -U postgres "$DB_NAME" && yarn -s db:ci-setup || return 1
+    docker exec "$container" createdb -U postgres -T ci_template "$DB_NAME" || return 1
   fi
   "$@"
 }
@@ -92,6 +104,11 @@ unset CI RUN_DB_SMOKE "${!DB_@}"
 if start_postgres; then
   have_db=true
   export CI=true DB_HOST=127.0.0.1 DB_PORT DB_USER=postgres DB_PASSWORD=postgres DB_SSL=false
+  if ! create_template >"$logs/setup" 2>&1; then
+    echo 'FAILED  Schema and migrations'
+    cat "$logs/setup"
+    exit 1
+  fi
 else
   echo 'No Docker, so the database tests are skipped here. CI runs them.'
 fi
