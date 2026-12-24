@@ -1,14 +1,14 @@
 import { loadCommandConfig, requireProviderKeys, type Config } from './config.js';
 import { acquireJobLock, createPool, releaseJobLock } from './db.js';
 import { todayToronto, windowStart } from './dates.js';
-import { upsertFx } from './fx.js';
+import { heldCurrencies, upsertFx } from './fx.js';
 import { alphaVantageCallsToday, finishJobRun, insertJobRun } from './job-run.js';
 import { log, safeError } from './logger.js';
 import { runPrices } from './price-run.js';
-import { fetchFrankfurter } from './providers/frankfurter.js';
+import { BASE_QUOTES, fetchFrankfurter, fxQuotes } from './providers/frankfurter.js';
 import { syncSecurities } from './securities.js';
 import { emptyStats } from './stats.js';
-import type { JobStats, RunOptions } from './types.js';
+import type { FxObservation, JobStats, RunOptions } from './types.js';
 
 export function finishStatus(stats: JobStats, options: RunOptions): 'succeeded' | 'partial' | 'failed' {
   const pricesExpected = !options.fxOnly && stats.securitiesTotal > 0;
@@ -79,10 +79,25 @@ export async function run(command: 'sync' | 'backfill', options: RunOptions): Pr
 
     if (!options.pricesOnly) {
       const days = command === 'sync' ? 7 : (options.days ?? 365);
+      const onCall = (): void => {
+        stats.providerCalls.frankfurter += 1;
+      };
+      const from = windowStart(runDate, days);
       try {
-        const rows = await fetchFrankfurter(windowStart(runDate, days), runDate, () => {
-          stats.providerCalls.frankfurter += 1;
-        });
+        // Every currency money is held in, not a fixed list: a holding or
+        // account in a new currency gets its rate with no code change.
+        const quotes = fxQuotes(await heldCurrencies(pool));
+        let rows: FxObservation[];
+        try {
+          rows = await fetchFrankfurter(from, runDate, onCall, quotes);
+        } catch (err) {
+          if (quotes.length === BASE_QUOTES.length) {
+            throw err;
+          }
+          // One currency the provider does not quote must not cost the others.
+          stats.failed.push({ market: 'FX', symbol: quotes.filter((q) => !(BASE_QUOTES as readonly string[]).includes(q)).join(','), error: safeError(err) });
+          rows = await fetchFrankfurter(from, runDate, onCall);
+        }
         stats.fxRows += await upsertFx(pool, rows, dryRun);
       } catch (err) {
         stats.failed.push({ market: 'FX', symbol: 'USD', error: safeError(err) });

@@ -19,7 +19,12 @@ jest.mock('../../database/models/analytics', () => ({
     getCashAccounts: jest.fn()
 }));
 
+jest.mock('../../database/models/accuracy', () => ({
+    getAccuracyChecks: jest.fn(async () => ({ status: 'ok', issues: [], notChecked: [] }))
+}));
+
 const analyticsModel = require('../../database/models/analytics');
+const accuracyModel = require('../../database/models/accuracy');
 const { handler } = require('./index');
 
 function authed(query) {
@@ -222,6 +227,21 @@ describe('analytics summary and performance display currency', () => {
         expect(body.totalValue).toBe(280);
         expect(body.missingFxCount).toBe(1);
         expect(body.message).toBeUndefined();
+    });
+
+    test('summary carries the accuracy checks, in the same currency', async () => {
+        analyticsModel.getOverallSummary.mockResolvedValue({ total_value: '280.00', holdings_count: '3' });
+        const checks = {
+            status: 'attention',
+            issues: [{ code: 'counted_twice', severity: 'high', title: 'Same position from two sources', detail: 'x', count: 1, amount: 250, currency: 'INR', items: [] }],
+            notChecked: []
+        };
+        accuracyModel.getAccuracyChecks.mockResolvedValueOnce(checks);
+
+        const response = await handler(authed({ action: 'summary', currency: 'INR' }));
+
+        expect(accuracyModel.getAccuracyChecks).toHaveBeenCalledWith('user_123', 'INR');
+        expect(JSON.parse(response.body).accuracy).toEqual(checks);
     });
 
     test('summary passes an explicit currency through', async () => {

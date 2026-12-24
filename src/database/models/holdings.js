@@ -36,12 +36,41 @@ const FUND_NAME_SQL = `CASE WHEN h.product = 'MF' OR h.symbol LIKE 'MF:%' THEN C
 // ============================================================================
 
 /**
+ * The holding is there already and the same one is typed in again: the units
+ * and the cost add up. An unknown cost on either side leaves the cost unknown
+ * (total_invested NULL), never "invested 0".
+ */
+const ADD_ON_CONFLICT = `
+            shares = holdings.shares + EXCLUDED.shares,
+            average_price = COALESCE((holdings.total_invested + EXCLUDED.total_invested) / NULLIF(holdings.shares + EXCLUDED.shares, 0), 0),
+            current_price = EXCLUDED.current_price,
+            total_invested = holdings.total_invested + EXCLUDED.total_invested,
+            current_value = (holdings.shares + EXCLUDED.shares) * COALESCE(EXCLUDED.current_price, EXCLUDED.average_price),
+            pnl = ((holdings.shares + EXCLUDED.shares) * COALESCE(EXCLUDED.current_price, EXCLUDED.average_price)) - (holdings.total_invested + EXCLUDED.total_invested)`;
+
+/** A source's own list: what it reports now replaces what was stored. */
+const REPLACE_ON_CONFLICT = `
+            shares = EXCLUDED.shares,
+            average_price = EXCLUDED.average_price,
+            current_price = EXCLUDED.current_price,
+            total_invested = EXCLUDED.total_invested,
+            current_value = EXCLUDED.current_value,
+            pnl = EXCLUDED.pnl,
+            company_name = COALESCE(EXCLUDED.company_name, holdings.company_name),
+            isin = COALESCE(EXCLUDED.isin, holdings.isin),
+            exchange = COALESCE(EXCLUDED.exchange, holdings.exchange),
+            product = COALESCE(EXCLUDED.product, holdings.product),
+            instrument_token = COALESCE(EXCLUDED.instrument_token, holdings.instrument_token),
+            broker_account_id = COALESCE(EXCLUDED.broker_account_id, holdings.broker_account_id)`;
+
+/**
  * Create a new holding
  * @param {string} userId - User ID
  * @param {Object} holdingData - Holding data
+ * @param {{onConflict?: 'add'|'replace', client?: Object}} [options] - `client`: a pg client inside a transaction
  * @returns {Promise<Object>} - Created holding
  */
-async function createHolding(userId, holdingData) {
+async function createHolding(userId, holdingData, options = {}) {
     const {
         portfolioId = null,
         symbol,
@@ -61,6 +90,9 @@ async function createHolding(userId, holdingData) {
         tags = [],
         accountType = null
     } = holdingData;
+    // 'add' (a holding typed in again adds to the one there) or 'replace'
+    // (a source's own list: what it says now is the whole position).
+    const { onConflict = 'add', client = db } = options;
     
     // Calculate derived fields. A cost of 0 means the source did not report
     // one: unknown cost is average_price 0 with total_invested and pnl NULL
@@ -82,19 +114,17 @@ async function createHolding(userId, holdingData) {
         -- (user_id, symbol, broker_source) WHERE plaid_account_id IS NULL;
         -- without the predicate Postgres cannot infer the index and every insert fails.
         ON CONFLICT (user_id, symbol, broker_source) WHERE plaid_account_id IS NULL
-        DO UPDATE SET
-            shares = holdings.shares + EXCLUDED.shares,
-            average_price = COALESCE((holdings.total_invested + EXCLUDED.total_invested) / (holdings.shares + EXCLUDED.shares), 0),
-            current_price = EXCLUDED.current_price,
-            total_invested = holdings.total_invested + EXCLUDED.total_invested,
-            current_value = (holdings.shares + EXCLUDED.shares) * COALESCE(EXCLUDED.current_price, EXCLUDED.average_price),
-            pnl = ((holdings.shares + EXCLUDED.shares) * COALESCE(EXCLUDED.current_price, EXCLUDED.average_price)) - (holdings.total_invested + EXCLUDED.total_invested),
+        DO UPDATE SET ${onConflict === 'replace' ? REPLACE_ON_CONFLICT : ADD_ON_CONFLICT},
             account_type = COALESCE(holdings.account_type, EXCLUDED.account_type),
             updated_at = CURRENT_TIMESTAMP
+        ${onConflict === 'replace' ? '' : `-- Adding is for two entries of one kind. A holding typed in by hand never
+        -- adds to one a connection wrote under the same name (no row comes back).
+        WHERE holdings.account_type IS NULL OR holdings.account_type IS NOT DISTINCT FROM EXCLUDED.account_type`}
         RETURNING *
     `;
     
-    return await db.queryOne(query, [
+    const run = client === db ? db.queryOne : async (text, params) => (await client.query(text, params)).rows[0] || null;
+    return await run(query, [
         userId, portfolioId, symbol.toUpperCase(), companyName, shares,
         averagePrice, currentPrice, currency.toUpperCase(), purchaseDate,
         brokerSource, brokerAccountId, instrumentToken, isin, exchange, product,
@@ -114,12 +144,23 @@ async function getHoldingById(userId, holdingId) {
 }
 
 /**
- * Get holding by user and symbol
+ * A holding the user typed in, as SQL on alias h: account_type 'manual',
+ * which only POST /portfolio writes (migration 023), whatever broker name the
+ * user chose for it. Holdings written by a link or a statement belong to that
+ * source: the next sync or import writes them again, so they are never edited
+ * or deleted by hand.
+ */
+const TYPED_IN_SQL = `h.plaid_account_id IS NULL AND h.account_type = 'manual'`;
+
+/**
+ * Get holding by user and symbol. A symbol can be held through several
+ * sources: the one typed in by hand comes first, then the newest.
  * @param {string} userId - User ID
  * @param {string} symbol - Stock symbol
+ * @param {{typedInOnly?: boolean}} [options] - only a holding typed in by hand
  * @returns {Promise<Object|null>} - Holding object or null
  */
-async function getHoldingBySymbol(userId, symbol) {
+async function getHoldingBySymbol(userId, symbol, options = {}) {
     const query = `
         SELECT h.*,
             ${holdingSectorOrNullSql('h')} AS sector,
@@ -131,7 +172,8 @@ async function getHoldingBySymbol(userId, symbol) {
         LEFT JOIN plaid_accounts pa ON h.plaid_account_id = pa.id
         LEFT JOIN securities sec ON sec.id = h.security_id
         WHERE h.user_id = $1 AND h.symbol = $2
-        ORDER BY h.created_at DESC
+          ${options.typedInOnly ? `AND ${TYPED_IN_SQL}` : ''}
+        ORDER BY (${TYPED_IN_SQL}) DESC, h.created_at DESC
         LIMIT 1
     `;
     return await db.queryOne(query, [userId, symbol.toUpperCase()]);
@@ -259,13 +301,23 @@ async function updateHolding(userId, holdingId, updates) {
         return await getHoldingById(userId, holdingId);
     }
     
-    // Add recalculation of derived fields if needed
-    // (Postgres evaluates SET expressions against the old row, as before.)
-    // A cost of 0 is an unknown cost: total_invested and pnl stay NULL.
+    // Derived fields follow the values being written. Postgres evaluates SET
+    // expressions against the old row, so the new value of each column is
+    // passed again as a parameter (COALESCE: a column not in this update
+    // keeps its stored value). A cost of 0 is an unknown cost: total_invested
+    // and pnl stay NULL.
     if (needsRecalc) {
-        setClause.push(`total_invested = CASE WHEN average_price > 0 THEN shares * average_price END`);
-        setClause.push(`current_value = shares * COALESCE(current_price, average_price)`);
-        setClause.push(`pnl = CASE WHEN average_price > 0 THEN (shares * COALESCE(current_price, average_price)) - (shares * average_price) END`);
+        const next = (column) => {
+            if (updates[column] === undefined) return column;
+            values.push(updates[column]);
+            return `$${paramIndex++}::numeric`;
+        };
+        const shares = next('shares');
+        const average = next('average_price');
+        const price = next('current_price');
+        setClause.push(`total_invested = CASE WHEN ${average} > 0 THEN ${shares} * ${average} END`);
+        setClause.push(`current_value = ${shares} * COALESCE(${price}, ${average})`);
+        setClause.push(`pnl = CASE WHEN ${average} > 0 THEN (${shares} * COALESCE(${price}, ${average})) - (${shares} * ${average}) END`);
     }
     
     values.push(holdingId, userId);
@@ -307,15 +359,16 @@ async function deleteHolding(userId, holdingId) {
 }
 
 /**
- * Delete holding by symbol
+ * Delete the holding the user typed in for this symbol. The same symbol in
+ * a linked account or a statement is left alone.
  * @param {string} userId - User ID
  * @param {string} symbol - Stock symbol
  * @returns {Promise<boolean>} - True if deleted
  */
 async function deleteHoldingBySymbol(userId, symbol) {
     const query = `
-        DELETE FROM holdings 
-        WHERE user_id = $1 AND symbol = $2
+        DELETE FROM holdings h
+        WHERE h.user_id = $1 AND h.symbol = $2 AND ${TYPED_IN_SQL}
         RETURNING *
     `;
     const result = await db.queryOne(query, [userId, symbol.toUpperCase()]);
@@ -337,6 +390,53 @@ async function bulkUpsertHoldings(userId, holdings) {
     }
     
     return results;
+}
+
+/**
+ * Replace everything one source holds for a user with the list it reports
+ * now, as one transaction: readers see the old list or the new one, never an
+ * empty or half-written one, and a failure leaves the old list in place.
+ * Two syncs of the same source run one after the other (advisory lock), so
+ * they cannot add each other's rows up. A symbol listed twice is one holding
+ * with the units and the cost added.
+ * @param {string} userId - User ID
+ * @param {string} brokerSource - Source ('kite', ...)
+ * @param {Array} holdings - createHolding inputs
+ * @returns {Promise<Array>} - The stored holdings
+ */
+async function replaceBrokerHoldings(userId, brokerSource, holdings) {
+    const bySymbol = new Map();
+    for (const holding of holdings) {
+        const key = String(holding.symbol).toUpperCase();
+        const seen = bySymbol.get(key);
+        if (!seen) {
+            bySymbol.set(key, { ...holding });
+            continue;
+        }
+        const units = Number(seen.shares) + Number(holding.shares);
+        const bothCosts = Number(seen.averagePrice) > 0 && Number(holding.averagePrice) > 0;
+        seen.averagePrice = bothCosts && units > 0
+            ? (Number(seen.shares) * Number(seen.averagePrice) + Number(holding.shares) * Number(holding.averagePrice)) / units
+            : 0;
+        seen.shares = units;
+    }
+    const client = await db.getPool().connect();
+    try {
+        await client.query('BEGIN');
+        await client.query('SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))', [userId, `holdings:${brokerSource}`]);
+        await client.query('DELETE FROM holdings WHERE user_id = $1 AND broker_source = $2', [userId, brokerSource]);
+        const stored = [];
+        for (const holding of bySymbol.values()) {
+            stored.push(await createHolding(userId, { ...holding, brokerSource }, { onConflict: 'replace', client }));
+        }
+        await client.query('COMMIT');
+        return stored;
+    } catch (error) {
+        try { await client.query('ROLLBACK'); } catch { /* the first error matters */ }
+        throw error;
+    } finally {
+        client.release();
+    }
 }
 
 /**
@@ -505,6 +605,7 @@ module.exports = {
     deleteHolding,
     deleteHoldingBySymbol,
     bulkUpsertHoldings,
+    replaceBrokerHoldings,
     deleteHoldingsByBroker,
     getPortfolioSummary,
     updateCurrentPrices

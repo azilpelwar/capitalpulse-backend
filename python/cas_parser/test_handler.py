@@ -121,6 +121,7 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(out["accounts"][0]["clientId"], "00000001")
         self.assertEqual(out["accounts"][0]["equities"][0]["units"], "10")
         self.assertEqual(out["accounts"][1]["mutualFunds"][0]["folio"], "F123")
+        self.assertEqual([a["reportedValue"] for a in out["accounts"]], ["1500", "2000"])
         self.assertNotIn(ME, str(out))
 
     def test_tries_passwords_in_order(self):

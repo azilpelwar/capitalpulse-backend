@@ -108,10 +108,10 @@ function fakeDb({ items = [], accounts = [], holdings = [] } = {}) {
         (h) => h.user_id === user_id && h.symbol === symbol && h.plaid_account_id === plaid_account_id,
       );
       if (existing) {
-        Object.assign(existing, { shares, currency, account_name });
+        Object.assign(existing, { shares, currency, account_name, current_price: params[6], current_value: params[13] });
         return { rows: [{ id: existing.id, inserted: false }] };
       }
-      const row = { id: db.holdings.length + 1, user_id, symbol, shares, currency, plaid_account_id, account_name, broker_source: 'plaid' };
+      const row = { id: db.holdings.length + 1, user_id, symbol, shares, currency, plaid_account_id, account_name, broker_source: 'plaid', current_price: params[6], current_value: params[13], isin: params[15] };
       db.holdings.push(row);
       return { rows: [{ id: row.id, inserted: true }] };
     }
@@ -129,6 +129,23 @@ function fakeDb({ items = [], accounts = [], holdings = [] } = {}) {
       const row = { user_id, bank_name, account_type, last4, currency, balance, meta: JSON.parse(meta), plaid_account_id, is_active: true };
       if (existing) Object.assign(existing, row);
       else db.cash.push(row);
+      return { rows: [], rowCount: 1 };
+    }
+    if (sql.startsWith('SELECT * FROM plaid_items WHERE COALESCE(status')) {
+      return { rows: db.items.filter((i) => ['active', 'error'].includes(i.status || 'active')) };
+    }
+    if (sql.startsWith('UPDATE plaid_items SET status = $2, error_code = $3')) {
+      const item = db.items.find((i) => i.id === params[0]);
+      if (item) Object.assign(item, { status: params[1], error_code: params[2] });
+      return { rows: [], rowCount: item ? 1 : 0 };
+    }
+    if (sql.startsWith('UPDATE plaid_items SET last_sync = CURRENT_TIMESTAMP')) {
+      const item = db.items.find((i) => i.id === params[0]);
+      if (item) Object.assign(item, { status: ['error', 'login_required'].includes(item.status) ? 'active' : item.status, error_code: null, synced: true });
+      return { rows: [], rowCount: item ? 1 : 0 };
+    }
+    if (sql.startsWith('INSERT INTO account_reported_totals')) {
+      db.reported = (db.reported || []).concat([{ ref: params[1], label: params[2], currency: params[3], value: params[4] }]);
       return { rows: [], rowCount: 1 };
     }
     if (sql.startsWith('UPDATE bank_accounts SET is_active = false')) {
@@ -390,5 +407,173 @@ describe('duplicate links', () => {
     db.items[0].user_id = 'someone_else';
     const res = await handler(event({ action: 'exchange_token', public_token: 'public-x' }));
     expect(res.statusCode).toBe(200);
+  });
+});
+
+describe('holdings are never dropped or deleted without evidence', () => {
+  function linkedDb(holdings = []) {
+    return fakeDb({
+      items: [{ id: 3, user_id: USER, institution_name: 'Wealthsimple', access_token: 'enc:access-prod-ws', products: null, status: 'active' }],
+      accounts: [
+        { id: 5, plaid_item_id: 3, plaid_account_id: 'pgqj9XEN', account_name: 'TFSA', currency: 'CAD' },
+        { id: 6, plaid_item_id: 3, plaid_account_id: 'nomVgqOK', account_name: 'RRSP', currency: 'CAD' },
+      ],
+      holdings,
+    });
+  }
+  const held = (symbol, account) => ({ id: 90 + account, user_id: USER, symbol, shares: 3, plaid_account_id: account, broker_source: 'plaid' });
+
+  it('keeps a position that has no ticker, under a code from its ISIN, with its value', async () => {
+    const db = linkedDb();
+    mockPlaid.investmentsHoldingsGet.mockResolvedValue({
+      data: {
+        holdings: [{ account_id: 'pgqj9XEN', security_id: 's-gic', quantity: 1, institution_price: 5000, institution_value: 5000, cost_basis: 5000, iso_currency_code: 'CAD' }],
+        securities: [{ security_id: 's-gic', ticker_symbol: null, name: 'One-year GIC', isin: 'CA0000000001', iso_currency_code: 'CAD' }],
+      },
+    });
+    const res = await handler(event({ action: 'sync_holdings', item_id: '3' }));
+    expect(JSON.parse(res.body).holdingsSynced).toBe(1);
+    expect(db.holdings).toEqual([expect.objectContaining({ symbol: 'SEC:CA0000000001', current_value: 5000, isin: 'CA0000000001' })]);
+  });
+
+  it('keeps a position whose security details are missing from the answer', async () => {
+    const db = linkedDb();
+    mockPlaid.investmentsHoldingsGet.mockResolvedValue({
+      data: { holdings: [{ account_id: 'pgqj9XEN', security_id: 's-unknown', quantity: 2, institution_price: 10, iso_currency_code: 'CAD' }], securities: [] },
+    });
+    await handler(event({ action: 'sync_holdings', item_id: '3' }));
+    expect(db.holdings.map((h) => h.symbol)).toEqual(['SEC:s-unknown']);
+  });
+
+  it('an answer that leaves an account out never deletes that account\'s holdings', async () => {
+    const db = linkedDb([held('SHOP', 5), held('BNS', 6)]);
+    mockPlaid.investmentsHoldingsGet.mockResolvedValue({
+      data: {
+        accounts: [{ account_id: 'pgqj9XEN', balances: { current: 300, iso_currency_code: 'CAD' } }],
+        holdings: [HOLDINGS[0]],
+        securities: SECURITIES,
+      },
+    });
+    await handler(event({ action: 'sync_holdings', item_id: '3' }));
+    // TFSA was answered: SHOP is gone, XEQT is in. RRSP was not: BNS stays.
+    expect(db.holdings.map((h) => h.symbol).sort()).toEqual(['BNS', 'XEQT']);
+  });
+
+  it('an account Plaid answers for with no positions is emptied (everything was sold)', async () => {
+    const db = linkedDb([held('SHOP', 5)]);
+    mockPlaid.investmentsHoldingsGet.mockResolvedValue({
+      data: { accounts: [{ account_id: 'pgqj9XEN', balances: { current: 0, iso_currency_code: 'CAD' } }], holdings: [], securities: [] },
+    });
+    await handler(event({ action: 'sync_holdings', item_id: '3' }));
+    expect(db.holdings).toEqual([]);
+  });
+
+  it('an empty answer that names no account deletes nothing', async () => {
+    const db = linkedDb([held('SHOP', 5)]);
+    mockPlaid.investmentsHoldingsGet.mockResolvedValue({ data: { holdings: [], securities: [] } });
+    await handler(event({ action: 'sync_holdings', item_id: '3' }));
+    expect(db.holdings.map((h) => h.symbol)).toEqual(['SHOP']);
+  });
+
+  it("stores what the institution says each account is worth, for the accuracy check", async () => {
+    const db = linkedDb();
+    mockPlaid.investmentsHoldingsGet.mockResolvedValue({
+      data: {
+        accounts: [
+          { account_id: 'pgqj9XEN', balances: { current: 300.5, iso_currency_code: 'CAD' } },
+          { account_id: 'nomVgqOK', balances: { current: 700, iso_currency_code: 'CAD' } },
+        ],
+        holdings: HOLDINGS,
+        securities: SECURITIES,
+      },
+    });
+    await handler(event({ action: 'sync_holdings', item_id: '3' }));
+    expect(db.reported).toEqual([
+      { ref: '5', label: 'Wealthsimple TFSA', currency: 'CAD', value: 300.5 },
+      { ref: '6', label: 'Wealthsimple RRSP', currency: 'CAD', value: 700 },
+    ]);
+  });
+
+  it("uses the institution's value when it disagrees with units x price (bonds quoted per 100)", async () => {
+    const db = linkedDb();
+    mockPlaid.investmentsHoldingsGet.mockResolvedValue({
+      data: {
+        holdings: [{ account_id: 'pgqj9XEN', security_id: 's-bond', quantity: 1000, institution_price: 98.5, institution_value: 985, iso_currency_code: 'CAD' }],
+        securities: [{ security_id: 's-bond', ticker_symbol: 'BONDX', name: 'A bond', iso_currency_code: 'CAD' }],
+      },
+    });
+    await handler(event({ action: 'sync_holdings', item_id: '3' }));
+    expect(db.holdings[0]).toMatchObject({ current_value: 985, current_price: 0.985 });
+  });
+});
+
+describe('a sync that updated nothing is not reported as a success', () => {
+  const loginRequired = () => { throw Object.assign(new Error('login'), { response: { data: { error_code: 'ITEM_LOGIN_REQUIRED' } } }); };
+
+  it('sync_all says so, names the institution and marks the connection', async () => {
+    const db = fakeDb({ items: [{ id: 2, user_id: USER, institution_name: 'Broken', access_token: 'enc:bad', products: ['investments'], status: 'active' }] });
+    mockPlaid.investmentsHoldingsGet.mockImplementation(loginRequired);
+    const body = JSON.parse((await handler(event({ action: 'sync_all' }))).body);
+    expect(body).toMatchObject({ success: false, items_synced: 0, items_failed: 1, failed: [{ institution: 'Broken', needsLogin: true }] });
+    expect(body.message).toContain('Not updated: Broken');
+    expect(db.items[0]).toMatchObject({ status: 'login_required', error_code: 'ITEM_LOGIN_REQUIRED' });
+  });
+
+  it('a failed single sync marks the connection, and the next good sync clears it', async () => {
+    const db = fakeDb({
+      items: [{ id: 3, user_id: USER, institution_name: 'Wealthsimple', access_token: 'enc:access-prod-ws', products: null, status: 'active' }],
+      accounts: [{ id: 5, plaid_item_id: 3, plaid_account_id: 'pgqj9XEN', account_name: 'TFSA', currency: 'CAD' }],
+    });
+    mockPlaid.investmentsHoldingsGet.mockRejectedValueOnce(new Error('network'));
+    expect((await handler(event({ action: 'sync_holdings', item_id: '3' }))).statusCode).toBe(500);
+    expect(db.items[0]).toMatchObject({ status: 'error', error_code: 'SYNC_FAILED' });
+
+    expect((await handler(event({ action: 'sync_holdings', item_id: '3' }))).statusCode).toBe(200);
+    expect(db.items[0]).toMatchObject({ status: 'active', error_code: null });
+  });
+
+  it("never marks another user's connection", async () => {
+    const db = fakeDb({ items: [{ id: 3, user_id: 'someone_else', institution_name: 'W', access_token: 'enc:a', products: null, status: 'active' }] });
+    await handler(event({ action: 'sync_holdings', item_id: '3' }));
+    expect(db.items[0].status).toBe('active');
+  });
+});
+
+describe('daily refresh (schedule)', () => {
+  const context = { getRemainingTimeInMillis: () => 200000 };
+
+  it('refreshes every investments connection and keeps going when one fails', async () => {
+    const db = fakeDb({
+      items: [
+        { id: 2, user_id: 'user_a', institution_name: 'Broken', access_token: 'enc:bad', products: ['investments'], status: 'active' },
+        { id: 3, user_id: USER, institution_name: 'Wealthsimple', access_token: 'enc:access-prod-ws', products: null, status: 'active' },
+        { id: 4, user_id: USER, institution_name: 'Card', access_token: 'enc:card', products: ['transactions'], status: 'active' },
+        { id: 5, user_id: USER, institution_name: 'Locked', access_token: 'enc:locked', products: null, status: 'login_required' },
+      ],
+      accounts: [{ id: 5, plaid_item_id: 3, plaid_account_id: 'pgqj9XEN', account_name: 'TFSA', currency: 'CAD' }],
+    });
+    mockPlaid.investmentsHoldingsGet.mockImplementation(async ({ access_token }) => {
+      if (access_token === 'bad') throw new Error('down');
+      return { data: { holdings: HOLDINGS, securities: SECURITIES } };
+    });
+    const result = await handler({ plaidJob: 'refresh' }, context);
+    expect(result).toEqual({ items: 2, synced: 1, failed: 1, leftForNextRun: 0 });
+    expect(mockPlaid.investmentsHoldingsGet).toHaveBeenCalledTimes(2);
+    expect(db.items.find((i) => i.id === 2).status).toBe('error');
+    expect(db.holdings.map((h) => h.symbol)).toEqual(['XEQT']);
+  });
+
+  it('stops before the time runs out and leaves the rest for the next run', async () => {
+    fakeDb({ items: [{ id: 3, user_id: USER, institution_name: 'W', access_token: 'enc:a', products: null, status: 'active' }] });
+    const result = await handler({ plaidJob: 'refresh' }, { getRemainingTimeInMillis: () => 1000 });
+    expect(result).toMatchObject({ items: 1, synced: 0, leftForNextRun: 1 });
+    expect(mockPlaid.investmentsHoldingsGet).not.toHaveBeenCalled();
+  });
+
+  it('cannot be started through the API', async () => {
+    fakeDb();
+    const res = await handler({ ...event({ action: 'nothing' }), plaidJob: 'refresh' });
+    expect(res.statusCode).not.toBe(200);
+    expect(mockPlaid.investmentsHoldingsGet).not.toHaveBeenCalled();
   });
 });

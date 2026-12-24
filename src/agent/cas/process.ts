@@ -6,6 +6,7 @@ import type { SpendingPool } from '../spending/db.js';
 import { applyParsedCas } from './apply.js';
 import { passwordCandidates, type IndiaIdentity } from './identity.js';
 import type { CasParser } from './parserClient.js';
+import { saveTotalCheck } from './totals.js';
 import type { CasSource } from './types.js';
 
 /** Base64 of the PDF plus passwords must fit Lambda's 6 MB invoke payload. CAS PDFs are usually under 1 MB. */
@@ -84,6 +85,9 @@ export async function processCasPdf(
     await setStatus(result.skippedOtherInvestor > 0 ? 'not_mine' : 'imported');
     return result.skippedOtherInvestor > 0 ? 'not_mine' : 'imported';
   }
+
+  // Before applying: what a statement leaves out counts only when its totals add up.
+  await saveTotalCheck(pool, importId, result);
 
   try {
     const applied = await applyParsedCas(pool, identity.userId, importId, result, args.today);

@@ -97,6 +97,8 @@ def normalize_depository(data: Any, pan: str) -> Dict[str, Any]:
                 "clientId": (account.client_id or "").strip() or None,
                 "brokerName": (account.name or "").strip()[:200] or None,
                 "jointHolders": max(0, len(owners) - 1),
+                # Printed on the statement's summary page, to check the rows against.
+                "reportedValue": _num(account.balance),
                 "equities": [
                     {
                         "isin": e.isin,

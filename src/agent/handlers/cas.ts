@@ -152,11 +152,24 @@ export async function casStatus(db: SpendingPool, userId: string, now = Date.now
     accounts: Number(r.accounts_count ?? 0),
     positions: Number(r.positions_count ?? 0),
   }));
+  // Accounts whose newest statement did not add up to its printed total.
+  const mismatched = (await db.query(
+    `SELECT a.id FROM india_demat_accounts a JOIN cas_imports i ON i.id = a.last_import_id
+      WHERE a.user_id = $1 AND a.covered_by = 'cas' AND i.total_check -> a.account_key ->> 'ok' = 'false'`,
+    [userId],
+  )).rows as Array<{ id: number }>;
+  const unconfirmed = (await db.query(
+    `SELECT scheme AS name, units::float8 AS units, value::float8 AS value, as_of FROM mf_folios
+      WHERE user_id = $1 AND unconfirmed AND units > 0 ORDER BY value DESC NULLS LAST, scheme`,
+    [userId],
+  )).rows as Array<{ name: string | null; units: number; value: number | null; as_of: unknown }>;
   const lastStatementDate = isoDate(c?.last_period);
   const attention: string[] = [];
   if (accountRows.some((a) => a.coveredBy === 'pending')) attention.push('confirm_accounts');
   if (importRows.slice(0, 5).some((r) => r.status === 'wrong_password')) attention.push('wrong_password');
   if (id && gmail && id.gmail_backfill_done && !lastStatementDate) attention.push('no_statements_found');
+  if (mismatched.length > 0) attention.push('statement_mismatch');
+  if (unconfirmed.length > 0) attention.push('unconfirmed_funds');
   if (lastStatementDate && now - Date.parse(`${lastStatementDate}T00:00:00Z`) > STALE_DAYS * 86_400_000) {
     attention.push('statements_stale');
   }
@@ -175,6 +188,9 @@ export async function casStatus(db: SpendingPool, userId: string, now = Date.now
     otherInvestorStatements: c?.not_mine ?? 0,
     running: (c?.running ?? 0) > 0,
     lastStatementDate,
+    mismatchedAccounts: mismatched.map((m) => Number(m.id)),
+    /** Still counted: a newer statement leaves them out, and nothing proves they were sold. */
+    unconfirmedFunds: unconfirmed.map((u) => ({ name: u.name, units: u.units, value: u.value, lastSeen: isoDate(u.as_of) })),
     attention,
   };
 }

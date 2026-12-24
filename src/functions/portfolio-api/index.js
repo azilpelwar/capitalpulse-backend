@@ -113,6 +113,14 @@ function priceKeyOf(holding) {
     return null;
 }
 
+/** A DATE column (Date at local midnight, or text) as YYYY-MM-DD; null when empty. */
+function isoDay(value) {
+    if (value == null) return null;
+    if (!(value instanceof Date)) return String(value).slice(0, 10);
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`;
+}
+
 /**
  * Transform PostgreSQL holding to API format
  * @param {Object} holding - Database holding object
@@ -181,7 +189,11 @@ function transformHoldingToAPI(holding) {
         // The same value for the same security in every account.
         securityKey: securityKey(holding),
         // Its page on public quote sites, main one first; [] when none is sure.
-        quoteLinks: quoteLinksOf(holding)
+        quoteLinks: quoteLinksOf(holding),
+        // Holdings read from a statement: its date (YYYY-MM-DD), and whether a
+        // newer statement leaves the holding out without proof it was sold.
+        statementDate: isoDay(holding.statement_date),
+        unconfirmed: holding.unconfirmed === true
     };
 
     // Kind of account, lower snake case; null = not known. Rows a write
@@ -466,6 +478,10 @@ async function upsertHolding(userId, holdingData) {
         holdingDataForDb.portfolioId = portfolio.id;
         
         const holding = await holdingsModel.createHolding(userId, holdingDataForDb);
+        if (!holding) {
+            // The symbol is already held under this broker name by a connection.
+            throw new Error('Invalid holding data: this holding already comes from a connection; choose another broker name');
+        }
         
         console.log(`Holding upserted successfully: ${holding.symbol} for user ${userId}`);
         return transformHoldingToAPI(holding);
@@ -474,6 +490,11 @@ async function upsertHolding(userId, holdingData) {
         console.error('Error upserting holding:', error);
         throw error;
     }
+}
+
+/** A holding the user typed in (not written by a link, a broker or a statement). */
+function isTypedIn(holding) {
+    return holding.plaid_account_id == null && holding.account_type === ACCOUNT_TYPE_MANUAL;
 }
 
 /**
@@ -493,6 +514,31 @@ async function updateHolding(userId, symbol, updateData) {
         const currentHolding = await holdingsModel.getHoldingBySymbol(userId, symbol);
         if (!currentHolding) {
             throw new Error('Holding not found');
+        }
+        // Units, prices and names of a linked or statement holding come from
+        // its source: an edit here would be undone by the next sync, and until
+        // then the total would be wrong. Notes, tags and the sector stay editable.
+        // The edit form sends every field back, so only a value that really
+        // differs from the stored one counts as a change.
+        const SOURCE_FIELDS = {
+            shares: 'shares', averagePurchasePrice: 'average_price', currentPrice: 'current_price',
+            companyName: 'company_name', broker: 'broker_source'
+        };
+        const changesSourceField = Object.entries(SOURCE_FIELDS).some(([field, column]) => {
+            const next = updateData[field];
+            if (next === undefined) return false;
+            const stored = currentHolding[column];
+            const numeric = field !== 'companyName' && field !== 'broker';
+            return numeric
+                ? Math.abs(Number(next) - Number(stored == null ? 0 : stored)) > 1e-8
+                : String(next == null ? '' : next).trim() !== String(stored == null ? '' : stored).trim();
+        });
+        if (!isTypedIn(currentHolding) && changesSourceField) {
+            throw new Error('Holding is kept up to date by its connection and cannot be edited here');
+        }
+        if (!isTypedIn(currentHolding)) {
+            // Unchanged copies of the source's own fields are not written back.
+            updateData = { notes: updateData.notes, tags: updateData.tags, sector: updateData.sector };
         }
         
         // Map API fields to database fields
@@ -540,10 +586,14 @@ async function deleteHolding(userId, symbol) {
             throw new Error('UserId and symbol are required');
         }
         
-        // Get the holding before deletion
-        const holding = await holdingsModel.getHoldingBySymbol(userId, symbol);
+        // Only a holding typed in by hand can be deleted here. One that a
+        // connection or a statement wrote would come back on the next sync.
+        const holding = await holdingsModel.getHoldingBySymbol(userId, symbol, { typedInOnly: true });
         if (!holding) {
-            throw new Error('Holding not found');
+            const linked = await holdingsModel.getHoldingBySymbol(userId, symbol);
+            throw new Error(linked
+                ? 'Holding is kept up to date by its connection and cannot be deleted here'
+                : 'Holding not found');
         }
         
         // Delete from database
@@ -730,7 +780,9 @@ exports.handler = async (event) => {
         
         // Determine appropriate HTTP status code
         let statusCode = 500;
-        if (error.message.includes('not found') || error.message.includes('Not Found')) {
+        if (error.message.includes('kept up to date by its connection')) {
+            statusCode = 409;
+        } else if (error.message.includes('not found') || error.message.includes('Not Found')) {
             statusCode = 404;
         } else if (error.message.includes('required') || error.message.includes('Invalid')) {
             statusCode = 400;

@@ -28,3 +28,13 @@ export async function upsertFx(pool: DbPool, rows: FxObservation[], dryRun: bool
   }
   return written;
 }
+
+/** Every currency a holding or a cash account is kept in. */
+export async function heldCurrencies(pool: DbPool): Promise<string[]> {
+  const result = await pool.query<{ currency: string }>(
+    `SELECT DISTINCT upper(btrim(currency)) AS currency FROM holdings WHERE shares > 0 AND currency IS NOT NULL
+     UNION
+     SELECT DISTINCT upper(btrim(currency)) FROM bank_accounts WHERE is_active AND currency IS NOT NULL`,
+  );
+  return result.rows.map((row) => row.currency);
+}

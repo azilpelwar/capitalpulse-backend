@@ -31,6 +31,14 @@ describe('parseNavHistoryFile', () => {
     ]);
   });
 
+  it('finds the columns by name when AMFI adds or moves some', () => {
+    const file = [
+      'Scheme Code;Scheme Name;Plan;Option;ISIN Div Payout/ISIN Growth;ISIN Div Reinvestment;Net Asset Value;Date',
+      '900001;Example Flexi Cap Fund;Direct Plan;GROWTH;INF000000021;;23.42;18-Dec-2026',
+    ].join('\n');
+    expect([...parseNavHistoryFile(file, '2026-12-18')]).toEqual([['INF000000021', 23.42]]);
+  });
+
   it('gives nothing for a page that is not NAV rows', () => {
     expect(parseNavHistoryFile('<html><body>No data found</body></html>', '2026-12-18').size).toBe(0);
   });

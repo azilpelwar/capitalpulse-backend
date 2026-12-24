@@ -50,6 +50,7 @@ const SECTIONS: Record<string, readonly [string, string?]> = {
   capture_tokens: ['connections', 'captureLinks'],
   plaid_accounts: ['accounts', 'investment'],
   bank_accounts: ['accounts', 'bank'],
+  account_reported_totals: ['accounts', 'reportedTotals'],
   portfolios: ['portfolios'],
   holdings: ['holdings'],
   watchlist: ['watchlist'],
@@ -112,7 +113,7 @@ export interface AccountExport {
     widgetLinks: ExportRow[];
     captureLinks: ExportRow[];
   };
-  accounts: { investment: ExportRow[]; bank: ExportRow[] };
+  accounts: { investment: ExportRow[]; bank: ExportRow[]; reportedTotals: ExportRow[] };
   portfolios: ExportRow[];
   holdings: ExportRow[];
   watchlist: ExportRow[];
@@ -156,7 +157,7 @@ function emptyExport(generatedAt: string): AccountExport {
     generatedAt,
     profile: null,
     connections: { plaid: [], gmail: [], brokers: [], disconnected: [], indiaAccounts: [], indiaIdentity: [], widgetLinks: [], captureLinks: [] },
-    accounts: { investment: [], bank: [] },
+    accounts: { investment: [], bank: [], reportedTotals: [] },
     portfolios: [],
     holdings: [],
     watchlist: [],

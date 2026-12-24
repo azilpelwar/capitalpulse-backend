@@ -2,6 +2,9 @@ import type { HoldingMap, Market } from './types.js';
 
 const SUFFIXES = ['.TRT', '.TRV', '.NSE', '.BSE', '.TO', '.NS', '.BO', '.V'] as const;
 
+/** The app's own SCHEME:code symbols (src/shared/holding-classification.js). */
+const INTERNAL_CODE = /^[A-Za-z][A-Za-z0-9]*:/;
+
 const OPTION_CONTRACT = /^[A-Z]{1,6}\d{6}[CP]\d{8}$/;
 
 export function isUnsupportedInstrument(market: Market, symbol: string): boolean {
@@ -60,10 +63,12 @@ export function mapHolding(input: {
   if (/^CUR:/i.test(input.symbol.trim())) {
     return { skip: true, reason: 'cash position', cash: true };
   }
-  // India CAS holdings: mutual funds are priced by the backend's daily AMFI NAV
-  // job and bonds by their statement, so there is no exchange price to fetch.
-  if (/^(MF|BOND):/i.test(input.symbol.trim())) {
-    return { skip: true, reason: 'priced from CAS / AMFI NAV', cash: true };
+  // Any other SCHEME:code symbol is the app's own code for something no
+  // exchange quotes under that name (MF: and BOND: from India statements, SEC:
+  // for a broker position without a ticker, and whatever a later source adds).
+  // Its price comes from its source, so there is nothing to fetch.
+  if (INTERNAL_CODE.test(input.symbol.trim())) {
+    return { skip: true, reason: 'priced by its source', cash: true };
   }
 
   const currency = input.currency.trim().toUpperCase();

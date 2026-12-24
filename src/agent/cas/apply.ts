@@ -17,6 +17,7 @@
  */
 import { withTransaction, type SpendingDb, type SpendingPool } from '../spending/db.js';
 import { accountTypeDemat, accountTypeMfFolio, mergeAccountTypes } from '../tools/shared/classification.js';
+import { settleFolios } from './folios.js';
 import type { ParsedAccount, ParsedCas, ParsedFolioScheme } from './types.js';
 
 export const MF_FOLIOS_KEY = 'mf-folios';
@@ -192,16 +193,6 @@ async function upsertFolios(
   }
 }
 
-/** A complete folio statement: folios it no longer lists were fully redeemed. */
-async function zeroMissingFolios(db: SpendingDb, userId: string, asOf: string, present: Array<{ folio: string; isin: string }>): Promise<void> {
-  await db.query(
-    `UPDATE mf_folios SET units = 0, value = 0, as_of = $2::date, updated_at = now()
-      WHERE user_id = $1 AND as_of < $2::date AND units <> 0
-        AND (folio || '|' || isin) <> ALL($3::text[])`,
-    [userId, asOf, present.map((p) => `${p.folio}|${p.isin}`)],
-  );
-}
-
 async function insertTransactions(db: SpendingDb, userId: string, importId: string, folios: ParsedFolioScheme[]): Promise<number> {
   let inserted = 0;
   for (const f of folios) {
@@ -277,41 +268,80 @@ function mask(clientId: string | null): string {
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
 /**
+ * A statement's price is as old as the statement. Where a newer market close
+ * (shares) or fund NAV is already stored, value the holding at that, so an
+ * import after the nightly price job never puts back an old price.
+ */
+async function applyKnownPrices(db: SpendingDb, userId: string, held: Array<{ symbol: string; asOf: string | null }>): Promise<void> {
+  const args = [userId, held.map((h) => h.symbol), held.map((h) => h.asOf)];
+  await db.query(
+    `UPDATE holdings h
+        SET current_price = lp.close,
+            current_value = round(h.shares * lp.close, 2),
+            pnl = round(h.shares * lp.close, 2) - h.total_invested,
+            day_change = CASE WHEN lp.prev_close IS NOT NULL THEN h.shares * (lp.close - lp.prev_close) ELSE 0 END,
+            day_change_percent = CASE WHEN lp.prev_close > 0 THEN (lp.close - lp.prev_close) / lp.prev_close * 100 ELSE 0 END
+       FROM unnest($2::text[], $3::date[]) AS st(symbol, as_of), securities s, latest_security_prices lp
+      WHERE h.user_id = $1 AND h.broker_source = 'cas' AND h.symbol = st.symbol
+        AND s.id = h.security_id AND s.is_active AND s.currency = h.currency
+        AND lp.security_id = s.id AND (st.as_of IS NULL OR lp.price_date >= st.as_of)`,
+    args,
+  );
+  await db.query(
+    `UPDATE holdings h
+        SET current_price = n.nav,
+            current_value = round(h.shares * n.nav, 2),
+            pnl = round(h.shares * n.nav, 2) - h.total_invested
+       FROM unnest($2::text[], $3::date[]) AS st(symbol, as_of),
+            (SELECT DISTINCT ON (isin) isin, nav_date, nav FROM mf_nav_history ORDER BY isin, nav_date DESC) n
+      WHERE h.user_id = $1 AND h.broker_source = 'cas' AND h.product = 'MF' AND h.symbol = st.symbol
+        AND n.isin = h.isin AND (st.as_of IS NULL OR n.nav_date >= st.as_of)`,
+    args,
+  );
+}
+
+/**
  * Replace the user's 'cas' holdings from the newest statement of every account
  * CAS covers. holdings allows one row per (user, symbol, source), so a share or
  * scheme held in two accounts or folios becomes one row with the units added
  * up; the notes say where it is held.
  */
 export async function rebuildCasHoldings(db: SpendingDb, userId: string): Promise<number> {
+  await settleFolios(db, userId);
   await db.query(`DELETE FROM holdings WHERE user_id = $1 AND broker_source = 'cas'`, [userId]);
   const accounts = await db.query(
-    `SELECT account_key, kind, last_import_id::text AS import_id, broker_name, client_id, depository
+    `SELECT account_key, kind, last_import_id::text AS import_id, last_statement_date::text AS as_of, broker_name, client_id, depository
        FROM india_demat_accounts WHERE user_id = $1 AND covered_by = 'cas' ORDER BY kind DESC, id`,
     [userId],
   );
 
-  type Row = { kind: string; isin: string | null; name: string | null; symbol: string | null; exchange: string | null; amfi: string | null; units: string; price: string | null; value: string | null; cost: string | null; folio: string | null };
+  type Row = { kind: string; isin: string | null; name: string | null; symbol: string | null; exchange: string | null; amfi: string | null; units: string; price: string | null; value: string | null; cost: string | null; folio: string | null; as_of: string | null; statement_date: string | null; unconfirmed: boolean };
   type Agg = {
     symbol: string; kind: string; isin: string | null; name: string | null; exchange: string | null;
     units: number; value: number; cost: number | null; price: number | null;
     accountKey: string; accountName: string; institution: string; places: Set<string>; folios: Set<string>;
     accountTypes: Set<string>;
+    /** Date of the newest price among its lots. */
+    asOf: string | null;
+    /** Oldest statement behind it: the units are only known to be right as of then. */
+    statementDate: string | null;
+    unconfirmed: boolean;
   };
   const bySymbol = new Map<string, Agg>();
 
-  for (const a of accounts.rows as Array<{ account_key: string; kind: string; import_id: string | null; broker_name: string | null; client_id: string | null; depository: string | null }>) {
+  for (const a of accounts.rows as Array<{ account_key: string; kind: string; import_id: string | null; as_of: string | null; broker_name: string | null; client_id: string | null; depository: string | null }>) {
     let rows: Row[] = [];
     if (a.kind === 'mf_folios') {
       const r = await db.query(
         `SELECT 'MF' AS kind, isin, scheme AS name, NULL AS symbol, NULL AS exchange, amfi_code AS amfi,
-                units::text, nav::text AS price, value::text, cost::text, folio
+                units::text, nav::text AS price, value::text, cost::text, folio, COALESCE(nav_date, as_of)::text AS as_of, as_of::text AS statement_date, unconfirmed
            FROM mf_folios WHERE user_id = $1 AND units > 0 ORDER BY scheme, folio`,
         [userId],
       );
       rows = r.rows as Row[];
     } else if (a.import_id) {
       const r = await db.query(
-        `SELECT kind, isin, name, symbol, exchange, amfi_code AS amfi, units::text, price::text, value::text, cost::text, folio
+        `SELECT kind, isin, name, symbol, exchange, amfi_code AS amfi, units::text, price::text, value::text, cost::text, folio, as_of::text, as_of::text AS statement_date, false AS unconfirmed
            FROM cas_positions WHERE import_id = $1::uuid AND user_id = $2 AND account_key = $3 AND units > 0 ORDER BY id`,
         [a.import_id, userId, a.account_key],
       );
@@ -340,6 +370,8 @@ export async function rebuildCasHoldings(db: SpendingDb, userId: string): Promis
           accountKey: a.account_key, accountName, institution,
           places: new Set([accountName]), folios: new Set(r.folio ? [r.folio] : []),
           accountTypes: new Set([accountType]),
+          asOf: r.as_of ?? a.as_of,
+          statementDate: r.statement_date, unconfirmed: r.unconfirmed,
         });
         continue;
       }
@@ -347,7 +379,12 @@ export async function rebuildCasHoldings(db: SpendingDb, userId: string): Promis
       agg.value += value;
       // Cost is only known when every lot reports it.
       agg.cost = agg.cost != null && cost != null ? agg.cost + cost : null;
-      agg.price = agg.price ?? price;
+      // Two lots priced on different days: the newer price is the holding's price.
+      const asOf = r.as_of ?? a.as_of;
+      if (price != null && (agg.price == null || (asOf ?? '') > (agg.asOf ?? ''))) agg.price = price;
+      if ((asOf ?? '') > (agg.asOf ?? '')) agg.asOf = asOf;
+      if (r.statement_date && (!agg.statementDate || r.statement_date < agg.statementDate)) agg.statementDate = r.statement_date;
+      agg.unconfirmed = agg.unconfirmed || r.unconfirmed;
       agg.places.add(accountName);
       agg.accountTypes.add(accountType);
       if (r.folio) agg.folios.add(r.folio);
@@ -358,6 +395,9 @@ export async function rebuildCasHoldings(db: SpendingDb, userId: string): Promis
   const portfolioId = await portfolioIdFor(db, userId);
   for (const h of bySymbol.values()) {
     const price = h.price ?? (h.units > 0 ? h.value / h.units : 0);
+    // One figure everywhere: the value is units at the holding's price. Lots read from
+    // statements of different dates would otherwise add up to a value no price explains.
+    const value = h.price != null ? round2(h.units * h.price) : round2(h.value);
     // Unknown cost is stored as average_price 0 with total_invested and pnl
     // NULL (the convention of plaid-integration/cost-basis.js; average_price
     // is NOT NULL). It is never filled in with the current price: that reads
@@ -381,8 +421,9 @@ export async function rebuildCasHoldings(db: SpendingDb, userId: string): Promis
       `INSERT INTO holdings
          (user_id, portfolio_id, symbol, company_name, shares, average_price, current_price, currency,
           broker_source, broker_account_id, isin, exchange, product, account_name, institution_name,
-          total_invested, current_value, pnl, notes, security_id, account_type)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, 'INR', 'cas', $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)`,
+          total_invested, current_value, pnl, notes, security_id, account_type,
+          statement_date, unconfirmed)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'INR', 'cas', $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20::date, $21)`,
       [
         userId,
         portfolioId,
@@ -398,14 +439,17 @@ export async function rebuildCasHoldings(db: SpendingDb, userId: string): Promis
         several ? 'Several CAS accounts' : h.accountName,
         h.institution,
         invested != null ? round2(invested) : null,
-        round2(h.value),
-        invested != null ? round2(h.value - invested) : null,
+        value,
+        invested != null ? round2(value - invested) : null,
         notes ? notes.slice(0, 1000) : null,
         securityId,
         mergeAccountTypes([...h.accountTypes]),
+        h.statementDate,
+        h.unconfirmed,
       ],
     );
   }
+  await applyKnownPrices(db, userId, [...bySymbol.values()]);
   return bySymbol.size;
 }
 
@@ -432,7 +476,6 @@ export async function applyParsedCas(pool: SpendingPool, userId: string, importI
           .filter((p) => p.isin && p.folio)
           .map((p) => ({ folio: p.folio as string, isin: p.isin as string, amc: null, scheme: p.name, amfi: p.amfi, units: p.units, nav: p.price, navDate: null, cost: p.cost, value: p.value }));
         await upsertFolios(db, userId, importId, asOf, rows);
-        if (isCurrent) await zeroMissingFolios(db, userId, asOf, rows);
       }
       if (isCurrent) {
         await markCurrent(db, userId, key, asOf, importId);
@@ -455,8 +498,6 @@ export async function applyParsedCas(pool: SpendingPool, userId: string, importI
       transactions = await insertTransactions(db, userId, importId, cas.folios);
       const isCurrent = row.lastStatementDate == null || asOf >= row.lastStatementDate;
       if (isCurrent) {
-        // No zeroing here: a CAMS / KFintech CAS can be for chosen fund houses
-        // only, and a fully redeemed folio still shows with closing units 0.
         await markCurrent(db, userId, MF_FOLIOS_KEY, asOf, importId);
         current = true;
       }

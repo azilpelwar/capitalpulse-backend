@@ -9,6 +9,7 @@ import {
   passwordCandidates,
   type IndiaIdentity,
 } from '../../../src/agent/cas/identity';
+import { folioKeys } from '../../../src/agent/cas/folios';
 import { amcId, parseAmfiDate, parseNavFile } from '../../../src/agent/cas/nav';
 import { processCasPdf } from '../../../src/agent/cas/process';
 import type { CasParser } from '../../../src/agent/cas/parserClient';
@@ -146,6 +147,36 @@ describe('AMFI NAV file', () => {
     expect(navs.get('INF209K01ZA6')?.nav).toBe(12.5);
     expect(navs.has('INF209K01ZB4')).toBe(false);
     expect(navs.size).toBe(3);
+  });
+
+  it('finds the columns by name when AMFI adds or moves some', () => {
+    const navs = parseNavFile([
+      'Scheme Code;ISIN Div Payout/ ISIN Growth;ISIN Div Reinvestment;Scheme Name;Plan;Option;Net Asset Value;Date',
+      'Example Mutual Fund',
+      '900001;INF000000021;-;Example Flexi Cap Fund;Direct Plan;Growth Option;31.5237;22-Dec-2026',
+    ].join('\n'));
+    expect(navs.get('INF000000021')).toEqual({
+      amfiCode: '900001', isin: 'INF000000021', nav: 31.5237, date: '2026-12-22',
+      name: 'Example Flexi Cap Fund - Direct Plan - Growth Option', amc: 'Example Mutual Fund',
+    });
+  });
+
+  it('fails on a layout without the columns it needs, instead of pricing nothing', () => {
+    expect(() => parseNavFile('Scheme Code;ISIN Growth;Scheme Name;Price;Date\n1;INF000000021;A;10;22-Dec-2026')).toThrow('no column for nav');
+    expect(() => parseNavFile('900001;INF000000021;-;A;10;22-Dec-2026')).toThrow('no header line');
+  });
+});
+
+describe('folio keys', () => {
+  const keys = (...folios: string[]) => {
+    const rows = folios.map((folio) => ({ folio, isin: 'INF000000021' }));
+    return new Set(rows.map(folioKeys(rows))).size;
+  };
+  it('treats the written forms of one folio as one, and different folios as different', () => {
+    expect(keys('12345678/0', '12345678 / 0', '12345678')).toBe(1);
+    expect(keys('12345678 / 45', '12345678/45', '12345678')).toBe(1);
+    expect(keys('12345678/1', '12345678/2')).toBe(2);
+    expect(keys('12345678', '12345679')).toBe(2);
   });
 });
 

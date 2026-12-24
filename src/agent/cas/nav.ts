@@ -7,6 +7,7 @@
  * NAV of every held fund in mf_nav_history (the fund price lines).
  */
 import type { SpendingDb } from '../spending/db.js';
+import { readAmfiFile } from './amfiFile.js';
 
 export const AMFI_NAV_URL = 'https://www.amfiindia.com/spages/NAVAll.txt';
 
@@ -34,42 +35,34 @@ export function parseAmfiDate(value: string): string | null {
   return `${m[3]}-${month}-${m[1].padStart(2, '0')}`;
 }
 
-const ISIN_RE = /^IN[A-Z0-9]{9}[0-9]$/;
-
 /**
- * Parse NAVAll.txt. Lines are
- * `Scheme Code;ISIN Div Payout/ISIN Growth;ISIN Div Reinvestment;Scheme Name;Net Asset Value;Date`;
- * section headings and blank lines are skipped, as are "N.A." NAVs and "-" ISINs.
- * One entry per ISIN (both ISIN columns map to the same NAV).
+ * Parse NAVAll.txt (columns found by header name, see amfiFile.ts). Fund house
+ * headings ("HDFC Mutual Fund") precede that house's schemes. One entry per
+ * ISIN (both ISIN columns map to the same NAV).
  */
 export function parseNavFile(text: string): Map<string, NavEntry> {
   const out = new Map<string, NavEntry>();
   let amc: string | undefined;
-  for (const line of text.split(/\r?\n/)) {
-    const cols = line.split(';');
-    // Fund house headings ("HDFC Mutual Fund") precede that house's schemes.
-    if (cols.length === 1) {
-      const heading = line.trim();
+  readAmfiFile(
+    text,
+    (row) => {
+      const date = parseAmfiDate(row.date);
+      if (!date) return;
+      for (const isin of row.isins) out.set(isin, { amfiCode: row.code, isin, nav: row.nav, date, name: row.name, amc });
+    },
+    (heading) => {
       if (/mutual fund$/i.test(heading)) amc = heading.slice(0, 200);
-      continue;
-    }
-    if (cols.length < 6 || !/^\d+$/.test(cols[0].trim())) continue;
-    const nav = Number(cols[4].trim());
-    const date = parseAmfiDate(cols[5]);
-    if (!Number.isFinite(nav) || nav <= 0 || !date) continue;
-    for (const raw of [cols[1], cols[2]]) {
-      const isin = raw.trim().toUpperCase();
-      const name = cols[3].trim().slice(0, 255) || undefined;
-      if (ISIN_RE.test(isin)) out.set(isin, { amfiCode: cols[0].trim(), isin, nav, date, name, amc });
-    }
-  }
+    },
+  );
   return out;
 }
 
 export async function fetchNavFile(fetchFn: typeof fetch = fetch): Promise<Map<string, NavEntry>> {
   const res = await fetchFn(AMFI_NAV_URL, { headers: { Accept: 'text/plain' } });
   if (!res.ok) throw new Error(`amfi nav http ${res.status}`);
-  return parseNavFile(await res.text());
+  const navs = parseNavFile(await res.text());
+  if (navs.size === 0) throw new Error('amfi nav: no prices in the file');
+  return navs;
 }
 
 /** "HDFC Mutual Fund" -> "hdfc-mutual-fund" (mf_amcs.id). */

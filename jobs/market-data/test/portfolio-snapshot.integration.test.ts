@@ -81,6 +81,7 @@ describeDb('portfolio-snapshot integration', () => {
     `);
     await execFile(client, 'src/database/schema.sql');
     await execFile(client, 'src/database/migrations/market_data_migration.sql');
+    await execFile(client, 'src/database/migrations/035_account_reported_totals.sql');
   });
 
   afterAll(async () => {
@@ -100,6 +101,29 @@ describeDb('portfolio-snapshot integration', () => {
       RESTART IDENTITY CASCADE
     `);
     await seed(client, today);
+  });
+
+  it("keeps a holding's own newer price over a close that stopped updating", async () => {
+    // OLD's close is 10 days old. Its source priced it 2 days ago at 55.
+    await client.query(
+      `UPDATE holdings SET current_price = 55, current_value = 220, price_as_of = $1::date WHERE symbol = 'OLD'`,
+      [shiftDays(today, -2)],
+    );
+    // AAPL's source price is older than today's close: the close wins.
+    await client.query(`UPDATE holdings SET price_as_of = $1::date WHERE symbol = 'AAPL'`, [shiftDays(today, -2)]);
+    await runPortfolioSnapshot({ force: false, dryRun: false });
+
+    const rows = await client.query<{ symbol: string; current_price: string; price_as_of: string }>(
+      `SELECT symbol, current_price::text, price_as_of::text FROM holdings WHERE symbol IN ('OLD', 'AAPL') ORDER BY symbol`,
+    );
+    expect(rows.rows).toEqual([
+      { symbol: 'AAPL', current_price: '110.00', price_as_of: today },
+      { symbol: 'OLD', current_price: '55.00', price_as_of: shiftDays(today, -2) },
+    ]);
+    const snap = await client.query<{ price: string; price_date: string }>(
+      `SELECT price::text, price_date::text FROM holding_snapshots WHERE symbol = 'OLD'`,
+    );
+    expect(snap.rows[0]).toEqual({ price: '55.000000', price_date: shiftDays(today, -2) });
   });
 
   it('refreshes priced holdings and writes native-currency snapshots', async () => {
