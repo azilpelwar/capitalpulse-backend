@@ -128,7 +128,9 @@ Plaid Link (purpose 'spending')
 | --- | --- | --- |
 | `GET /spending/summary?tz=` | clerkAuthorizer | `SpendingSummary` (see `src/agent/spending/summary.ts`) |
 | `PUT /spending/merchant-category` | clerkAuthorizer | `{merchant, category}` → `{updated}`; re-labels the caller's matching rows. `category` is built-in or one of the caller's custom keys |
-| `PUT /spending/merchant-category` | clerkAuthorizer | `{merchant, direction, treatAs}` → `{updated}`; `treatAs` is `count` or `leave_out` |
+| `PUT /spending/merchant-category` | clerkAuthorizer | `{merchant, direction, treatAs}` → `{updated}`; `treatAs` is `count`, `leave_out`, `refund` or `investment` |
+| `GET /spending/transactions` | clerkAuthorizer | every transaction with how it counts and why; `view=attention` for the ones only the user can settle (docs/UI_REDESIGN_API.md) |
+| `PUT /spending/transactions` | clerkAuthorizer | `{transactionId, treatAs, applyTo}` → `{appliedTo}`; saves how one transaction, or everything from its payee, counts |
 | `GET /spending/categories` | clerkAuthorizer | `{builtIn: string[], custom: [{key, label}]}` |
 | `POST /spending/categories` | clerkAuthorizer | `{label}` → 201 `{key, label}`; 409 when the name exists (or is a built-in) |
 | `DELETE /spending/categories/{key}` | clerkAuthorizer | `{deleted: true, moved}`; another user's key → 404 |
@@ -232,6 +234,26 @@ real database.
 ## Refunds and recurring charges
 
 The recurring detector takes each refund out of one charge before it looks for series (`takeOutRefunds`, recurring.ts): same account, shared name words ("NAME" and "NAME REBATE"), at least the refund's amount, from 62 days before the refund to 3 days after it. Read time only; stored rows are unchanged.
+
+## How each transaction counts
+
+`countsAs.ts` says, when rows are read, how each one counts and why: `spending`,
+`refund`, `income`, `transfer`, `investment` or `unsure`. `spend_kind` stays what
+the totals are built from; this splits its catch-all kinds into names a person
+would use. `unsure` is not in any total: it is a transfer with no other half and
+no name, or a payment to a card that is not among the user's accounts.
+
+The user's own answer wins: one transaction (`bank_transactions.user_treat_as`,
+migration 038) first, then the payee (`payee_rules`), then the defaults.
+
+`exclude=<account ids>` on the page's endpoints leaves accounts out of that one
+answer. It is a view: nothing is stored, no other page or feed uses it. How a row
+counts is settled over all accounts first, so a transfer to a left-out account
+stays a transfer.
+
+Foreign amounts are converted at the rate of their own day (the nearest earlier
+one, at most five days old). Without a rate a row stays in its own currency, out
+of the totals, and the answer says how many there are.
 
 ## Known limits
 

@@ -21,6 +21,7 @@ import { TREAT_AS } from '../spending/payees.js';
 import { loadSpendingPeriod } from '../spending/periods.js';
 import { DEFAULT_TIMEZONE, isValidTimeZone } from '../spending/summary.js';
 import { loadAttention, loadTransactions, parseTransactionQuery, setCountsAs } from '../spending/transactions.js';
+import { parseExclude } from '../spending/rows.js';
 import { getAuthorizerUserId } from './auth.js';
 
 const CORS = corsHeaders('GET,PUT,OPTIONS');
@@ -70,14 +71,14 @@ export async function handleSpendingPeriod(
   try {
     const db = deps.db ?? getAgentPool();
     if (onTransactions) {
-      if (query.view === 'attention') return json(CORS, 200, await loadAttention(db, userId));
+      if (query.view === 'attention') return json(CORS, 200, await loadAttention(db, userId, parseExclude(query.exclude)));
       const parsed = parseTransactionQuery(query);
       if (!parsed.ok) return json(CORS, 400, errorBody(event, 'INVALID_INPUT', parsed.message));
       return json(CORS, 200, await loadTransactions(db, userId, parsed.value));
     }
     const clock = deps.now ?? (() => new Date());
     if (path.endsWith('/spending/monthly')) {
-      const monthly = await loadSpendingMonthly(db, userId, { months: query.months }, clock(), tz);
+      const monthly = await loadSpendingMonthly(db, userId, { months: query.months }, clock(), tz, parseExclude(query.exclude));
       if (!monthly.ok) return json(CORS, 400, errorBody(event, 'INVALID_INPUT', monthly.message));
       return json(CORS, 200, monthly.value);
     }
@@ -87,6 +88,7 @@ export async function handleSpendingPeriod(
       { preset: query.preset, from: query.from, to: query.to, compare: query.compare },
       clock(),
       tz,
+      parseExclude(query.exclude),
     );
     if (!result.ok) return json(CORS, 400, errorBody(event, 'INVALID_INPUT', result.message));
     return json(CORS, 200, result.value);

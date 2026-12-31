@@ -4,7 +4,7 @@
  */
 import type { Client } from 'pg';
 import { handleSpendingPeriod } from '../../../src/agent/handlers/spendingPeriod';
-import type { SpendingPeriod } from '../../../src/agent/spending/periods';
+import { merchantGroupKey, type SpendingPeriod } from '../../../src/agent/spending/periods';
 import { reconcileUser } from '../../../src/agent/spending/reconcile';
 import { importStatementRows, type StatementAccountInput, type StatementRow } from '../../../src/agent/spending/statements';
 import type { Attention, TransactionList } from '../../../src/agent/spending/transactions';
@@ -195,5 +195,32 @@ describe('transactions route without a DB', () => {
     expect(await names({ category: 'groceries' })).toEqual(['EXAMPLE GROCER']);
     expect(await names({ page: '2', pageSize: '2' })).toEqual(['EXAMPLE GROCER']);
     expect(await names({ type: 'income' })).toEqual([]);
+    const all = await get<TransactionList>({});
+    expect(await names({ ids: all.transactions[1]!.id })).toEqual([all.transactions[1]!.merchant]);
+    expect(await names({ merchant: merchantGroupKey('SAMPLE CAFE') })).toEqual(['SAMPLE CAFE']);
+  });
+
+  it('leaves accounts out of every figure without turning a transfer into spending or income', async () => {
+    await load(CHEQUING, [out('2026-03-02', 'EXAMPLE GROCER', 40), out('2026-03-10', 'CARD PAYMENT NORTHWIND 1111', 75), back('2026-03-15', 'PAYROLL EXAMPLE WORKS', 900)]);
+    await load(CARD, [out('2026-03-03', 'SAMPLE CAFE', 75), back('2026-03-10', 'PAYMENT THANK YOU', 75)]);
+    const all = await get<TransactionList>({});
+    const card = all.accounts.find((a) => a.label.includes('1111'))!.id;
+    const kinds = (l: TransactionList) => l.transactions.map((t) => `${t.description}: ${t.countsAs}`).sort();
+
+    const rest = await get<TransactionList>({ exclude: card });
+    expect(rest.accounts).toEqual(all.accounts);
+    expect(kinds(rest)).toEqual(['CARD PAYMENT NORTHWIND 1111: transfer', 'EXAMPLE GROCER: spending', 'PAYROLL EXAMPLE WORKS: income']);
+    expect(rest.totals).toEqual({ spending: 40, income: 900 });
+    // The other half is still named although its account is left out.
+    expect(rest.transactions.find((t) => t.countsAs === 'transfer')!.pairedWith?.cardLabel).toContain('1111');
+
+    const at = async (path: string, query: Record<string, string>) =>
+      JSON.parse((await handleSpendingPeriod(httpEvent({ method: 'GET', path, userId: USER, query }), { db: asDb(c), now })).body);
+    const period = await at('/spending/period', { preset: 'this_month', exclude: card });
+    expect(period.totals).toMatchObject({ spend: 40, moneyIn: 900 });
+    const monthly = await at('/spending/monthly', { months: '2', exclude: card });
+    expect([monthly.totals[1], monthly.income[1]]).toEqual([40, 900]);
+    const other = await at('/spending/period', { preset: 'this_month', exclude: 'someone-elses-account' });
+    expect(other.totals.spend).toBe(115);
   });
 });

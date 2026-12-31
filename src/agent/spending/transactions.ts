@@ -11,16 +11,17 @@ import { countsAs, loadCountContext, type CountContext, type CountReason, type C
 import type { SpendingDb, SpendingPool } from './db.js';
 import { isGenericPayee } from './payeeName.js';
 import { setPayeeRule, setRowChoice, type TreatAs } from './payees.js';
-import { isIsoDate } from './periods.js';
+import { isIsoDate, merchantGroupKey } from './periods.js';
 import { personTransferName, isPersonTransfer } from './personTransfer.js';
 import { applyPayeeRulesForUser } from './reconcile.js';
-import { fromCents, loadSpendData, toCategoryKey, toCents, type SpendData, type SpendRow } from './rows.js';
+import { fromCents, loadSpendData, parseExclude, toCategoryKey, toCents, type AccountFilter, type SpendData, type SpendRow } from './rows.js';
 import { cardLabel, primaryCurrency, type SpendingRowSource } from './summary.js';
 
 export const DEFAULT_PAGE_SIZE = 50;
 /** Large enough to export a filtered list in one request. */
 export const MAX_PAGE_SIZE = 5000;
 export const ATTENTION_LIMIT = 100;
+export const MAX_IDS = 100;
 
 /** Filter values: 'spending' also shows refunds, since they are part of the same total. */
 export const TYPE_FILTERS = ['all', 'spending', 'income', 'transfer', 'investment', 'unsure'] as const;
@@ -70,6 +71,10 @@ export type TransactionFilter = {
   type: TypeFilter;
   category: string | null;
   account: string | null;
+  /** Merchant key, as `GET /spending/period` and `/spending/recurring` return it. */
+  merchant?: string | null;
+  /** Only these transactions. */
+  ids?: readonly string[] | null;
   page: number;
   pageSize: number;
 };
@@ -77,12 +82,11 @@ export type TransactionFilter = {
 export function itemsOf(data: SpendData, ctx: CountContext): TransactionItem[] {
   const accounts = new Map(data.accounts.map((a) => [a.id, a]));
   const customKeys = new Set(data.customCategories.map((c) => c.key));
-  const accountOf = new Map(data.rows.map((r) => [r.id, r.accountId]));
   return data.rows
     .filter((r: SpendRow) => !r.isDuplicate && r.amount !== 0 && accounts.has(r.accountId))
     .map((r) => {
       const c = countsAs({ ...r, currency: r.currency ?? accounts.get(r.accountId)!.currency }, ctx);
-      const otherAccount = r.pairedWith ? accounts.get(accountOf.get(r.pairedWith) ?? '') : undefined;
+      const otherAccount = r.pairedAccountId ? accounts.get(r.pairedAccountId) : undefined;
       return {
         id: r.id,
         date: r.date,
@@ -125,8 +129,11 @@ function matcher(q: string): (t: TransactionItem) => boolean {
 export function buildTransactionList(data: SpendData, ctx: CountContext, filter: TransactionFilter): TransactionList {
   const currency = primaryCurrency(data.accounts);
   const matches = matcher(filter.q);
+  const ids = filter.ids ? new Set(filter.ids) : null;
   const base = itemsOf(data, ctx).filter(
     (t) =>
+      (!ids || ids.has(t.id)) &&
+      (!filter.merchant || merchantGroupKey(t.merchant) === filter.merchant) &&
       (!filter.account || t.cardId === filter.account) &&
       (!filter.category || (t.category === filter.category && (t.countsAs === 'spending' || t.countsAs === 'refund'))) &&
       matches(t),
@@ -224,7 +231,7 @@ export function buildAttention(data: SpendData, ctx: CountContext): Attention {
 }
 
 export type TransactionQuery = Record<string, string | undefined>;
-type Parsed = { from: string; to: string; filter: TransactionFilter };
+type Parsed = { from: string; to: string; exclude: AccountFilter; filter: TransactionFilter };
 
 export function parseTransactionQuery(q: TransactionQuery): { ok: true; value: Parsed } | { ok: false; message: string } {
   for (const key of ['from', 'to'] as const) {
@@ -241,19 +248,28 @@ export function parseTransactionQuery(q: TransactionQuery): { ok: true; value: P
   if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > MAX_PAGE_SIZE) {
     return { ok: false, message: `pageSize must be a whole number from 1 to ${MAX_PAGE_SIZE}` };
   }
-  return {
-    ok: true,
-    value: { from, to, filter: { q: (q.q ?? '').slice(0, 200), type, category: q.category || null, account: q.account || null, page, pageSize } },
+  const ids = q.ids ? q.ids.split(',').filter(Boolean) : null;
+  if (ids && ids.length > MAX_IDS) return { ok: false, message: `ids can hold at most ${MAX_IDS} transactions` };
+  const filter: TransactionFilter = {
+    q: (q.q ?? '').slice(0, 200),
+    type,
+    category: q.category || null,
+    account: q.account || null,
+    merchant: q.merchant || null,
+    ids,
+    page,
+    pageSize,
   };
+  return { ok: true, value: { from, to, exclude: parseExclude(q.exclude), filter } };
 }
 
 export async function loadTransactions(db: SpendingDb, userId: string, query: Parsed): Promise<TransactionList> {
-  const data = await loadSpendData(db, userId, query.from, query.to);
+  const data = await loadSpendData(db, userId, query.from, query.to, { exclude: query.exclude });
   return buildTransactionList(data, await loadCountContext(db, userId, data.accounts), query.filter);
 }
 
-export async function loadAttention(db: SpendingDb, userId: string): Promise<Attention> {
-  const data = await loadSpendData(db, userId, '1900-01-01', '9999-12-31');
+export async function loadAttention(db: SpendingDb, userId: string, exclude?: AccountFilter): Promise<Attention> {
+  const data = await loadSpendData(db, userId, '1900-01-01', '9999-12-31', { exclude });
   return buildAttention(data, await loadCountContext(db, userId, data.accounts));
 }
 

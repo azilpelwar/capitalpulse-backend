@@ -16,6 +16,7 @@ import type { SpendingDb } from './db.js';
 import {
   fromCents,
   loadSpendData,
+  type AccountFilter,
   toCategoryKey,
   toCents,
   type CustomCategoryRef,
@@ -525,11 +526,12 @@ export async function loadSpendingPeriod(
   request: PeriodRequest,
   now: Date,
   tz: string,
+  exclude?: AccountFilter,
 ): Promise<LoadPeriodResult> {
   const timezone = isValidTimeZone(tz) ? tz : DEFAULT_TIMEZONE;
   const resolved = resolvePeriod(request, localDate(now, timezone));
   if (!resolved.ok) return resolved;
   const { period, previous } = resolved.value;
-  const data = await loadSpendData(db, userId, previous ? previous.from : period.from, period.to);
+  const data = await loadSpendData(db, userId, previous ? previous.from : period.from, period.to, { exclude });
   return { ok: true, value: buildSpendingPeriod(data, resolved.value, now, timezone) };
 }

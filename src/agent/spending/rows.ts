@@ -35,6 +35,8 @@ export type SpendRow = Convertible & {
   description?: string;
   /** The other half of a matched card payment or own-account move. */
   pairedWith?: string | null;
+  /** The account that other half is on, when its row was loaded. */
+  pairedAccountId?: string | null;
   /** The user's answer for this row alone. */
   choice?: TreatAs | null;
 };
@@ -46,6 +48,29 @@ export type SpendData = {
   /** Earliest spending row the user has at all ('YYYY-MM-DD'), or null. */
   earliestDate: string | null;
 };
+
+/** Accounts the user left out of the page. */
+export type AccountFilter = ReadonlySet<string>;
+export const MAX_EXCLUDED = 200;
+
+/** `exclude=id,id` as a set. Ids that are not the user's match nothing. */
+export function parseExclude(value: string | null | undefined): AccountFilter {
+  return new Set((value ?? '').split(',').map((id) => id.trim()).filter(Boolean).slice(0, MAX_EXCLUDED));
+}
+
+/**
+ * Pure. Leaves out the rows of these accounts and nothing else: how a row
+ * counts was settled over every account when it was stored, so a transfer to a
+ * left-out account stays a transfer. The accounts stay in the list, which keeps
+ * the primary currency and gives the page its checklist.
+ */
+export function withoutAccounts(data: SpendData, exclude: AccountFilter | undefined): SpendData {
+  const accountOf = new Map(data.rows.map((r) => [r.id, r.accountId]));
+  const rows = data.rows
+    .filter((r) => !exclude?.has(r.accountId))
+    .map((r) => (r.pairedWith ? { ...r, pairedAccountId: accountOf.get(r.pairedWith) ?? null } : r));
+  return { ...data, rows };
+}
 
 function toRowSource(value: unknown): SpendingRowSource {
   return ROW_SOURCES.includes(value as SpendingRowSource) ? (value as SpendingRowSource) : 'plaid';
@@ -64,13 +89,14 @@ export function fromCents(cents: number): number {
  * Amounts in other currencies are converted to the primary one at their own
  * day's rate (fxRows.ts); `convert: false` keeps them as the bank recorded
  * them, for the recurring detector, which compares charges with each other.
+ * Rows of the accounts in `exclude` are left out (withoutAccounts).
  */
 export async function loadSpendData(
   db: SpendingDb,
   userId: string,
   from: string,
   to: string,
-  options: { convert?: boolean } = {},
+  options: { convert?: boolean; exclude?: AccountFilter | undefined } = {},
 ): Promise<SpendData> {
   const accountsResult = await db.query(
     `SELECT id, bank_name, account_number_last4, currency, source, account_type
@@ -141,5 +167,8 @@ export async function loadSpendData(
   );
   const earliestDate = (earliest.rows[0] as { d: string | null } | undefined)?.d ?? null;
 
-  return { accounts, rows, customCategories: await loadCustomCategories(db, userId), earliestDate };
+  return withoutAccounts(
+    { accounts, rows, customCategories: await loadCustomCategories(db, userId), earliestDate },
+    options.exclude,
+  );
 }

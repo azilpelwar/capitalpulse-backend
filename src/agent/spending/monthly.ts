@@ -12,7 +12,7 @@
  */
 import { addMonths } from './periods.js';
 import type { SpendingDb } from './db.js';
-import { fromCents, loadSpendData, toCategoryKey, toCents, type CustomCategoryRef, type SpendData } from './rows.js';
+import { fromCents, loadSpendData, toCategoryKey, toCents, type AccountFilter, type CustomCategoryRef, type SpendData } from './rows.js';
 import { DEFAULT_TIMEZONE, isValidTimeZone, localDate, primaryCurrency } from './summary.js';
 
 export const DEFAULT_MONTHS = 12;
@@ -151,11 +151,12 @@ export async function loadSpendingMonthly(
   request: { months?: string | null | undefined },
   now: Date,
   tz: string,
+  exclude?: AccountFilter,
 ): Promise<LoadMonthlyResult> {
   const timezone = isValidTimeZone(tz) ? tz : DEFAULT_TIMEZONE;
   const months = resolveMonths(request.months);
   if (!months.ok) return months;
   const today = localDate(now, timezone);
-  const data = await loadSpendData(db, userId, monthlyStart(today, months.value), today);
+  const data = await loadSpendData(db, userId, monthlyStart(today, months.value), today, { exclude });
   return { ok: true, value: buildSpendingMonthly(data, months.value, today, now, timezone) };
 }

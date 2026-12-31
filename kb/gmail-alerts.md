@@ -34,7 +34,7 @@ Alerts that Gmail put in **Spam**, and alerts whose sender Gmail could not confi
 
 ## Removing a wrong transaction
 
-On **Spending**, a purchase marked **Email** has **Not a transaction** in its category menu. It removes that purchase, and the email it came from is never read into a transaction again. Deleting the email in Gmail does not remove the purchase.
+On **Spending**, select a purchase that came from an email. Under **Bank's own text**, **Read from a bank email by mistake? Remove it** removes that purchase, and the email it came from is never read into a transaction again. Deleting the email in Gmail does not remove the purchase.
 
 ## Currency and dates
 

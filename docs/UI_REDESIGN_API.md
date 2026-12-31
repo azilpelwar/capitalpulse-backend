@@ -654,8 +654,8 @@ type PublicInstitutionsResponse = { institutions: { name: string; logoUrl: strin
 Spending per month and category, with the monthly average. The Spending page
 uses it when a category is opened: twelve monthly bars, the average line and
 "usual month" next to this month's total. Same counting rules as
-`GET /spending/period` (purchases minus refunds, duplicates left out, primary
-currency only). Same Lambda as `/spending/period`, routed by path.
+`GET /spending/period` (purchases minus refunds, duplicates left out, other
+currencies converted at each day's rate). Same Lambda as `/spending/period`, routed by path.
 
 Query:
 
@@ -676,6 +676,8 @@ type SpendingMonthly = {
   /** All spend per month, same order as `months`. */
   totals: number[];
   monthlyAverage: number | null;
+  /** Income per month, same order as `months`. */
+  income: number[];
   /** Largest average first. Only categories with a row in the range. */
   categories: {
     category: string;
@@ -710,6 +712,7 @@ Example (`GET /spending/monthly?months=4`, on 2026-12-21, history from
   "averagedMonths": 3,
   "totals": [14.99, 14.99, 67.99, 77.99],
   "monthlyAverage": 32.66,
+  "income": [0, 0, 3000, 3000],
   "categories": [
     { "category": "groceries", "totals": [0, 0, 50, 60], "counts": [0, 0, 1, 2], "monthlyAverage": 16.67 },
     { "category": "subscriptions", "totals": [14.99, 14.99, 17.99, 17.99], "counts": [1, 1, 1, 1], "monthlyAverage": 15.99 }
@@ -719,6 +722,46 @@ Example (`GET /spending/monthly?months=4`, on 2026-12-21, history from
 ```
 
 ---
+
+## `GET /spending/transactions`
+
+Every transaction (duplicates left out), how it counts and why. Same Lambda as
+`/spending/period`'s neighbours, scoped to the caller.
+
+| Name | Value | Default |
+| --- | --- | --- |
+| `from`, `to` | `YYYY-MM-DD`, inclusive | every date |
+| `q` | words that must all appear in the merchant, bank text, account or category; a number also finds amounts | |
+| `type` | `all`, `spending` (with refunds), `income`, `transfer`, `investment`, `unsure` | `all` |
+| `category` | category key; only rows that count as spending or a refund | |
+| `merchant` | `merchantKey` from `/spending/period` or `/spending/recurring` | |
+| `ids` | up to 100 transaction ids, comma separated | |
+| `exclude` | account ids to leave out, comma separated (see below) | |
+| `page`, `pageSize` | from 1; up to 5000 (an export) | `1`, `50` |
+
+The answer is `TransactionList` in `src/agent/spending/transactions.ts`: `counts`
+per type with every other filter applied, `totals`, `unconverted` (rows with no
+exchange rate, not in `totals`), every account (left-out ones too) and the page of
+`transactions`, each with `countsAs`, `reason`, `pairedWith` and, when it was
+converted, `original`.
+
+`view=attention` (with `exclude`) answers `{currency, total, items}`: the `unsure`
+rows, one item per payee, largest first, at most 100. An answer changes a total.
+
+## `PUT /spending/transactions`
+
+`{transactionId, treatAs: 'count' | 'leave_out' | 'refund' | 'investment', applyTo: 'one' | 'all'}`
+→ `{appliedTo}`. `all` covers the payee, past and future; a line that names nobody
+is saved as `one`. 404 when the row is not the caller's or a match settles it.
+
+## `exclude` on the Spending page's endpoints
+
+`/spending/period`, `/spending/monthly`, `/spending/recurring` and
+`/spending/transactions` take `exclude=<accountId>,<accountId>` (at most 200;
+unknown ids do nothing). It only changes that answer. Nothing is stored, and no
+other page, the chat or the widget feed uses it. Matches and refunds are settled over all
+accounts first, so a card payment to a left-out card does not become spending.
+The primary currency does not follow it either.
 
 ## `GET /spending/recurring`: fewer false positives
 
