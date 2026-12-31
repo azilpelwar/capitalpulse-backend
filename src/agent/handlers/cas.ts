@@ -23,7 +23,7 @@
 import { createHash } from 'node:crypto';
 import type { APIGatewayProxyEvent, APIGatewayProxyResult } from 'aws-lambda';
 import { getAgentPool } from '../db.js';
-import { rebuildCasHoldings } from '../cas/apply.js';
+import { KITE_MATCH_SHARE, kiteOverlapByAccount, rebuildCasHoldings, usableBrokerName } from '../cas/apply.js';
 import { casImportEnabled, syncCasGmail, type CasGmailResult } from '../cas/gmail.js';
 import {
   deleteCasData,
@@ -89,6 +89,18 @@ const isoDate = (v: unknown): string | null => {
   return s ? s.slice(0, 10) : null;
 };
 
+/**
+ * A CAMS / KFintech statement that did not open matters only while it could
+ * hold something newer than what is imported. Each request has its own
+ * password, so old emails stay locked for good; once a registrar statement
+ * that ends after the email arrived is imported, the email has nothing to add
+ * to current holdings. A statement the user uploaded is always theirs to deal
+ * with. (Depository statements never get 'wrong_password'.)
+ */
+const SUPERSEDED_SQL = `(i.status = 'wrong_password' AND i.source = 'gmail' AND COALESCE(COALESCE(i.received_at, i.created_at)::date <= (
+    SELECT max(LEAST(n.period_to, COALESCE(n.received_at, n.created_at)::date)) FROM cas_imports n
+     WHERE n.user_id = i.user_id AND n.status IN ('imported', 'history') AND n.cas_type IS NOT NULL), false))`;
+
 export async function casStatus(db: SpendingPool, userId: string, now = Date.now()) {
   const identity = await db.query(
     `SELECT pan_last4, holds, dob_encrypted IS NOT NULL AS has_dob, cams_password_encrypted IS NOT NULL AS has_cams,
@@ -101,7 +113,7 @@ export async function casStatus(db: SpendingPool, userId: string, now = Date.now
     | undefined;
   const gmail = await loadConnection(db, userId);
   const accounts = await db.query(
-    `SELECT a.id, a.kind, a.depository, a.broker_name, a.client_id, a.covered_by, a.suggested, a.last_statement_date,
+    `SELECT a.id, a.kind, a.depository, a.broker_name, a.client_id, a.covered_by, a.suggested, a.last_statement_date, a.account_key,
             CASE WHEN a.kind = 'mf_folios'
                  THEN (SELECT count(*)::int FROM mf_folios f WHERE f.user_id = a.user_id AND f.units > 0)
                  ELSE (SELECT count(*)::int FROM cas_positions p
@@ -112,31 +124,42 @@ export async function casStatus(db: SpendingPool, userId: string, now = Date.now
     [userId],
   );
   const imports = await db.query(
-    `SELECT id::text, source, issuer, cas_type, status, error_code, period_from, period_to, received_at, created_at,
-            file_name, accounts_count, positions_count
-       FROM cas_imports WHERE user_id = $1 AND status <> 'not_mine' AND dismissed_at IS NULL
-      ORDER BY created_at DESC LIMIT 20`,
+    `SELECT i.id::text, i.source, i.issuer, i.cas_type, i.status, i.error_code, i.period_from, i.period_to, i.received_at,
+            i.created_at, i.file_name, i.accounts_count, i.positions_count, i.sender, ${SUPERSEDED_SQL} AS superseded
+       FROM cas_imports i WHERE i.user_id = $1 AND i.status <> 'not_mine' AND i.dismissed_at IS NULL
+      ORDER BY superseded, COALESCE(i.received_at, i.created_at) DESC LIMIT 20`,
     [userId],
   );
   const counts = await db.query(
-    `SELECT count(*) FILTER (WHERE status = 'not_mine')::int AS not_mine,
-            count(*) FILTER (WHERE status IN ('queued', 'running'))::int AS running,
-            max(period_to) FILTER (WHERE status IN ('imported', 'history')) AS last_period
-       FROM cas_imports WHERE user_id = $1`,
+    `SELECT count(*) FILTER (WHERE i.status = 'not_mine')::int AS not_mine,
+            count(*) FILTER (WHERE i.status IN ('queued', 'running'))::int AS running,
+            max(i.period_to) FILTER (WHERE i.status IN ('imported', 'history')) AS last_period,
+            count(*) FILTER (WHERE i.status = 'wrong_password' AND i.dismissed_at IS NULL AND NOT ${SUPERSEDED_SQL})::int AS unopened,
+            count(*) FILTER (WHERE i.dismissed_at IS NULL AND ${SUPERSEDED_SQL})::int AS superseded
+       FROM cas_imports i WHERE i.user_id = $1`,
     [userId],
   );
-  const c = counts.rows[0] as { not_mine: number; running: number; last_period: unknown } | undefined;
+  const c = counts.rows[0] as
+    | { not_mine: number; running: number; last_period: unknown; unopened: number; superseded: number }
+    | undefined;
+  const overlap = await kiteOverlapByAccount(db, userId);
 
   const accountRows = (accounts.rows as Array<Record<string, unknown>>).map((a) => ({
     id: Number(a.id),
     kind: String(a.kind) as 'demat' | 'mf_folios',
     depository: a.depository == null ? null : String(a.depository),
-    brokerName: a.broker_name == null ? null : String(a.broker_name),
+    brokerName: usableBrokerName(a.broker_name == null ? null : String(a.broker_name)),
     accountLast4: a.client_id ? String(a.client_id).slice(-4) : null,
     coveredBy: String(a.covered_by) as 'cas' | 'kite' | 'pending',
     suggested: a.suggested == null ? null : String(a.suggested),
     lastStatementDate: isoDate(a.last_statement_date),
     holdings: Number(a.holdings ?? 0),
+    /** Share of this account's shares that Kite also holds (0 to 1); null when Kite holds none or it has no shares. */
+    kiteOverlap: overlap.get(String(a.account_key)) ?? null,
+    /** Counted from statements, never asked about, and most of its shares are in Kite too: may be counted twice. */
+    kiteQuestion:
+      String(a.kind) === 'demat' && String(a.covered_by) === 'cas' && a.suggested == null &&
+      (overlap.get(String(a.account_key)) ?? 0) >= KITE_MATCH_SHARE,
   }));
   const importRows = (imports.rows as Array<Record<string, unknown>>).map((r) => ({
     id: String(r.id),
@@ -151,6 +174,10 @@ export async function casStatus(db: SpendingPool, userId: string, now = Date.now
     fileName: r.file_name == null ? null : String(r.file_name),
     accounts: Number(r.accounts_count ?? 0),
     positions: Number(r.positions_count ?? 0),
+    /** Who sent the email, as a domain (camsonline.com). Never the user's own address. */
+    senderDomain: r.sender ? String(r.sender).split('@').pop() || null : null,
+    /** Could not be opened, and a newer statement of the same kind is already imported: nothing to do. */
+    superseded: r.superseded === true,
   }));
   // Accounts whose newest statement did not add up to its printed total.
   const mismatched = (await db.query(
@@ -166,7 +193,9 @@ export async function casStatus(db: SpendingPool, userId: string, now = Date.now
   const lastStatementDate = isoDate(c?.last_period);
   const attention: string[] = [];
   if (accountRows.some((a) => a.coveredBy === 'pending')) attention.push('confirm_accounts');
-  if (importRows.slice(0, 5).some((r) => r.status === 'wrong_password')) attention.push('wrong_password');
+  if (accountRows.some((a) => a.kiteQuestion)) attention.push('kite_overlap');
+  // Only a statement that could hold something newer than what is imported needs the user.
+  if ((c?.unopened ?? 0) > 0) attention.push('wrong_password');
   if (id && gmail && id.gmail_backfill_done && !lastStatementDate) attention.push('no_statements_found');
   if (mismatched.length > 0) attention.push('statement_mismatch');
   if (unconfirmed.length > 0) attention.push('unconfirmed_funds');
@@ -187,6 +216,8 @@ export async function casStatus(db: SpendingPool, userId: string, now = Date.now
     imports: importRows,
     otherInvestorStatements: c?.not_mine ?? 0,
     running: (c?.running ?? 0) > 0,
+    /** Unopened statements that a newer imported one replaces (some may be beyond the 20 listed). */
+    supersededStatements: c?.superseded ?? 0,
     lastStatementDate,
     mismatchedAccounts: mismatched.map((m) => Number(m.id)),
     /** Still counted: a newer statement leaves them out, and nothing proves they were sold. */
@@ -329,8 +360,30 @@ export async function handleCas(event: APIGatewayProxyEvent, deps: CasDeps = {})
       if (!Number.isInteger(id) || id <= 0 || (coveredBy !== 'cas' && coveredBy !== 'kite')) {
         return json(CORS, 400, errorBody(event, 'INVALID_INPUT', "coveredBy must be 'cas' or 'kite'"));
       }
+      if (coveredBy === 'kite') {
+        // Leaving an account to Kite takes its shares out of the totals, so
+        // Kite must actually hold some of them. An account with no shares has nothing to lose.
+        const acc = await db.query(
+          `SELECT a.account_key,
+                  EXISTS (SELECT 1 FROM cas_positions p
+                           WHERE p.user_id = a.user_id AND p.import_id = a.last_import_id
+                             AND p.account_key = a.account_key AND p.units > 0) AS has_positions
+             FROM india_demat_accounts a WHERE a.id = $1 AND a.user_id = $2 AND a.kind = 'demat'`,
+          [id, userId],
+        );
+        const row = acc.rows[0] as { account_key: string; has_positions: boolean } | undefined;
+        if (!row) return json(CORS, 404, errorBody(event, 'NOT_FOUND', 'Account not found'));
+        if (row.has_positions && !((await kiteOverlapByAccount(db, userId)).get(row.account_key) ?? 0)) {
+          return json(
+            CORS,
+            409,
+            errorBody(event, 'KITE_DOES_NOT_HOLD', "Kite doesn't hold any of this account's shares, so it stays imported from the statement."),
+          );
+        }
+      }
+      // suggested = 'kite' also records that the Kite question was answered, so it is not asked again.
       const updated = await db.query(
-        `UPDATE india_demat_accounts SET covered_by = $3, updated_at = now()
+        `UPDATE india_demat_accounts SET covered_by = $3, suggested = 'kite', updated_at = now()
           WHERE id = $1 AND user_id = $2 AND kind = 'demat' RETURNING account_key`,
         [id, userId, coveredBy],
       );

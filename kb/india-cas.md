@@ -12,7 +12,7 @@ A Consolidated Account Statement (CAS) lists the mutual funds and demat holdings
 1. Open **Connections** and find the **India investments** line in the investments section.
 2. Save your PAN there. It is needed because CDSL and NSDL lock the PDF with it. Date of birth is optional and only needed for some statements.
 3. If Gmail is connected, statements are found in your mailbox and checked daily. Otherwise, upload the PDF yourself (up to 4 MB).
-4. For each demat account found, answer whether Kite already covers it. Answer yes for a Zerodha account that is connected through Kite, so that it is not counted twice.
+4. If a demat account's shares match your Kite holdings, answer whether Kite already covers it. Answer yes for a Zerodha account that is connected through Kite, so that it is not counted twice. The question also comes up when you connect Kite after the statement was imported. An account can be left to Kite only when Kite holds some of its shares; otherwise it stays imported from the statement.
 
 Enter your PAN only on that screen, never in chat.
 
@@ -23,8 +23,9 @@ Enter your PAN only on that screen, never in chat.
 
 ## What needs attention
 
-- Confirm accounts: tell it whether Kite covers a demat account.
-- Wrong password: the saved PAN or password doesn't open the PDF. Fix the PAN or password and upload the file again, or choose **Dismiss** on that statement to clear it from the list.
+- Confirm accounts: tell it whether Kite covers a demat account. Until you answer for an account that is already imported, its shares may be counted twice.
+- Wrong password: the saved PAN or password doesn't open the PDF. Fix the PAN or password and upload the file again, or choose **Dismiss** on that statement to clear it from the list. Each row shows who sent the email and when it arrived.
+- Older emails that couldn't be opened: every CAMS or KFintech request has its own password, so old emails stay locked. Once a newer CAMS or KFintech statement is imported they need nothing from you and are listed separately. They don't change your holdings.
 - No statements found: none in Gmail. Request or upload one.
 - Statements are old: the last one is out of date, so request a new one.
 

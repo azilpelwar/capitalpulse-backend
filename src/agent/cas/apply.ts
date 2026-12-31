@@ -21,7 +21,48 @@ import { settleFolios } from './folios.js';
 import type { ParsedAccount, ParsedCas, ParsedFolioScheme } from './types.js';
 
 export const MF_FOLIOS_KEY = 'mf-folios';
-const KITE_MATCH_SHARE = 0.5;
+/** A demat account with at least this share of its shares (by ISIN) in Kite is probably the Kite account. */
+export const KITE_MATCH_SHARE = 0.5;
+
+/** Words that are a company's legal form, not its name. */
+const LEGAL_FORM_WORDS = new Set(['PRIVATE', 'PVT', 'LIMITED', 'LTD', 'LLP', 'INC', 'CORP', 'CORPORATION', 'COMPANY', 'CO', 'AND', 'THE', 'OF', 'INDIA']);
+
+/**
+ * A broker name as printed on the statement, or null when only its tail
+ * survived ("PRIVATE LIMITED": the name wrapped onto two lines in the PDF and
+ * the first line was lost). A name made of legal-form words only names nobody.
+ */
+export function usableBrokerName(name: string | null | undefined): string | null {
+  const trimmed = (name ?? '').replace(/\s+/g, ' ').trim();
+  if (!trimmed) return null;
+  const words = trimmed.toUpperCase().split(/[^A-Z0-9]+/).filter(Boolean);
+  return words.some((w) => !LEGAL_FORM_WORDS.has(w)) ? trimmed : null;
+}
+
+/**
+ * For each demat account: the share (0 to 1) of the shares in its newest
+ * statement, by ISIN, that the user's Kite holdings also hold. Accounts with
+ * no shares, or none in Kite, are left out.
+ */
+export async function kiteOverlapByAccount(db: SpendingDb, userId: string): Promise<Map<string, number>> {
+  const r = await db.query(
+    `SELECT a.account_key, count(DISTINCT p.isin)::int AS total,
+            count(DISTINCT p.isin) FILTER (WHERE EXISTS (
+              SELECT 1 FROM holdings h
+               WHERE h.user_id = a.user_id AND h.broker_source = 'kite' AND h.shares > 0 AND h.isin = p.isin))::int AS in_kite
+       FROM india_demat_accounts a
+       JOIN cas_positions p ON p.user_id = a.user_id AND p.import_id = a.last_import_id
+                           AND p.account_key = a.account_key AND p.units > 0 AND p.kind = 'EQ' AND p.isin IS NOT NULL
+      WHERE a.user_id = $1 AND a.kind = 'demat'
+      GROUP BY a.account_key`,
+    [userId],
+  );
+  const out = new Map<string, number>();
+  for (const row of r.rows as Array<{ account_key: string; total: number; in_kite: number }>) {
+    if (row.total > 0 && row.in_kite > 0) out.set(row.account_key, row.in_kite / row.total);
+  }
+  return out;
+}
 
 type Position = {
   accountKey: string;
@@ -109,7 +150,19 @@ async function upsertAccount(
     [userId, key],
   );
   const row = existing.rows[0] as { covered_by: AccountRow['coveredBy']; d: string | null } | undefined;
-  if (row) return { coveredBy: row.covered_by, lastStatementDate: row.d };
+  if (row) {
+    // A statement that prints the broker's name in full replaces a missing or cut-off one.
+    const name = a.kind === 'demat' ? usableBrokerName(a.brokerName) : null;
+    if (name) {
+      await db.query(
+        `UPDATE india_demat_accounts SET broker_name = $3, updated_at = now()
+          WHERE user_id = $1 AND account_key = $2 AND kind = 'demat'
+            AND (broker_name IS NULL OR (length(broker_name) < length($3) AND right(upper($3), length(broker_name)) = upper(broker_name)))`,
+        [userId, key, name.slice(0, 200)],
+      );
+    }
+    return { coveredBy: row.covered_by, lastStatementDate: row.d };
+  }
 
   let coveredBy: AccountRow['coveredBy'] = 'cas';
   let suggested: string | null = null;
@@ -347,7 +400,7 @@ export async function rebuildCasHoldings(db: SpendingDb, userId: string): Promis
       );
       rows = r.rows as Row[];
     }
-    const accountName = a.kind === 'mf_folios' ? 'Mutual fund folios' : `${a.broker_name ?? 'Demat'}${mask(a.client_id)}`.slice(0, 255);
+    const accountName = a.kind === 'mf_folios' ? 'Mutual fund folios' : `${usableBrokerName(a.broker_name) ?? 'Demat account'}${mask(a.client_id)}`.slice(0, 255);
     const institution = a.kind === 'mf_folios' ? 'CAS (mutual funds)' : `CAS (${a.depository ?? 'demat'})`;
     // The kind of account the statement lists the position under.
     const accountType = a.kind === 'mf_folios' ? accountTypeMfFolio() : accountTypeDemat();
