@@ -124,6 +124,33 @@ describeDb('statement import batches', () => {
     expect(found!.unbalanced).toEqual([{ fileName: 'march.pdf', from: '2026-03-01', to: '2026-03-31', difference: -12.5 }]);
   });
 
+  it('clears a failed check when the statements around it show the balance was misread, in this import or an earlier one', async () => {
+    const card = (over: Partial<DetectedAccount>) => account({ kind: 'credit_card', kindStated: true, last4: '4242', rows: CARD_ROWS, ...over });
+    const january = card({ rows: [out('2031-01-10', 'SAMPLE CAFE', 100)], periodFrom: '2031-01-01', periodTo: '2031-01-31', balanceCheck: 'match', balanceDifference: 0, openingBalance: 0, closingBalance: 100 });
+    // Really 100 -> 60 and 60 -> 85; the reader gave each pair the wrong way round.
+    const february = card({ rows: [out('2031-02-10', 'SAMPLE CAFE', 60)], periodFrom: '2031-02-01', periodTo: '2031-02-28', balanceCheck: 'mismatch', balanceDifference: 80, openingBalance: 60, closingBalance: 100 });
+    const march = card({ rows: [out('2031-03-10', 'SAMPLE CAFE', 25)], periodFrom: '2031-03-01', periodTo: '2031-03-31', balanceCheck: 'mismatch', balanceDifference: -50, openingBalance: 85, closingBalance: 60 });
+
+    const first = await createImport(db(), USER);
+    await add(first, 'january.pdf', [january]);
+    await add(first, 'february.pdf', [february]);
+    const [both] = (await view(first)).accounts;
+    expect(both!.balance).toEqual({ match: 2, mismatch: 0, unknown: 0 });
+    expect(both!.unbalanced).toEqual([]);
+    await run(first, 'apply');
+
+    const second = await createImport(db(), USER);
+    await add(second, 'march.pdf', [march]);
+    const [alone] = (await view(second)).accounts;
+    expect(alone!.balance).toEqual({ match: 1, mismatch: 0, unknown: 0 });
+
+    // With no statement next to it, the same file stays flagged.
+    const third = await createImport(db(), USER);
+    await add(third, 'may.pdf', [card({ ...march, last4: '4242', periodFrom: '2031-05-01', periodTo: '2031-05-31', rows: [out('2031-05-10', 'SAMPLE CAFE', 25)] })]);
+    const [far] = (await view(third)).accounts;
+    expect(far!.unbalanced).toEqual([{ fileName: 'may.pdf', from: '2031-05-01', to: '2031-05-31', difference: -50 }]);
+  });
+
   it('works out the kind from the words in the file, and asks only when nothing settles it', async () => {
     const id = await createImport(db(), USER);
     await add(id, 'a.csv', [account({ kindText: 'Visa Infinite credit card', last4: '1111', rows: CARD_ROWS })]);

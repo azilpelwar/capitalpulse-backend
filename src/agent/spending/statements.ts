@@ -410,6 +410,9 @@ export type PdfAccount = {
   periodTo: string | null;
   /** The rows checked against the statement's own balances. */
   check: StatementCheck;
+  /** The two balances as read, kept so neighbouring statements can settle a failed check. */
+  openingBalance?: number | null;
+  closingBalance?: number | null;
 };
 
 export type PdfStatement = {
@@ -484,11 +487,13 @@ export function statementToolSchema(kinds: readonly AccountKind[]) {
             periodEnd: { type: ['string', 'null'], description: 'Last day of the statement period, YYYY-MM-DD, as printed. Null if not printed.' },
             openingBalance: {
               type: ['number', 'null'],
-              description: 'Previous/opening balance printed for this account. Card, credit line or loan: amount owed (negative if in credit). Null if not printed.',
+              description:
+                'Balance at the START of the statement period, as printed (previous balance, opening balance, balance forward). Card, credit line or loan: the amount owed as a positive number, negative only when the statement shows a credit balance (CR or a minus sign). Null if not printed.',
             },
             closingBalance: {
               type: ['number', 'null'],
-              description: 'New/closing balance printed for this account, same sign rule. Null if not printed.',
+              description:
+                'Balance at the END of the statement period, as printed (new balance, closing balance, statement balance). Same sign rule. Never the previous balance, the minimum payment or the credit limit. Null if not printed.',
             },
             transactions: {
               type: 'array',
@@ -531,6 +536,9 @@ const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const isoDate = (v: unknown): string | null =>
   typeof v === 'string' && ISO_DATE.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) ? v : null;
 
+const readBalance = (v: unknown): number | null =>
+  typeof v === 'number' && Number.isFinite(v) && Math.abs(v) < 1e13 ? Math.round(v * 100) / 100 : null;
+
 function parseModelAccount(o: Record<string, unknown>, kinds: readonly AccountKind[]): PdfAccount | null {
   const accountType = isKnownKind(o.accountKind ?? o.accountType, kinds) ? String(o.accountKind ?? o.accountType) : null;
   // An investment or loan statement may list nothing to import; a spending account must.
@@ -556,6 +564,8 @@ function parseModelAccount(o: Record<string, unknown>, kinds: readonly AccountKi
     periodFrom: periodFrom && periodTo && periodFrom <= periodTo ? periodFrom : null,
     periodTo: periodFrom && periodTo && periodFrom <= periodTo ? periodTo : null,
     check: checkBalances(rows, accountType, o.openingBalance, o.closingBalance, kinds),
+    openingBalance: readBalance(o.openingBalance),
+    closingBalance: readBalance(o.closingBalance),
   };
 }
 

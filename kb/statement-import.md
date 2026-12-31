@@ -45,7 +45,7 @@ You can change the kind on the review screen, or later under **Imported statemen
 - PDF files can be up to 4 MB. A file can hold up to 5,000 transactions.
 - A PDF that needs a password to open asks for it. The password is used once to open the file and is not kept. A PDF that is only locked against editing or copying, as many bank statements are, is read without asking.
 - Only the last 4 digits of an account number are kept.
-- Scanned or unusual PDFs may not read fully. CapitalPulse compares the total with the balances printed on the statement and tells you if it couldn't check them.
+- Scanned or unusual PDFs may not read fully. CapitalPulse compares the total with the balances printed on the statement and tells you if it couldn't check them. If a file does not add up, the review names the file and the amount it is off by. When the statements before and after it show that only a balance was misread, the file is not flagged.
 - One file that can't be read doesn't stop the others.
 - Reading PDF files has a daily and a monthly limit per person. A file past the limit is not lost: it waits, shows when it will be read, and is read once the limit resets. This limit is separate from the Ask AI limit, so importing statements never uses up Ask AI. CSV files are not held back by it once their columns are known.
 

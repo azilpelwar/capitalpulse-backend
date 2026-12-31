@@ -158,16 +158,63 @@ describe('detectRecurring', () => {
     expect(out.find((s) => s.merchantKey === 'EXAMPLE GYM')?.status).toBe('lapsed');
   });
 
-  it('ignores duplicates, refunds, payments and future rows', () => {
+  it('ignores duplicates, payments and future rows', () => {
     const base = every(30, '2026-12-05', 4, 10, 'Example Cloud');
     const data = dataOf([
       ...base,
       row('2026-12-05', 10, 'Example Cloud', { isDuplicate: true }),
-      row('2026-12-07', -10, 'Example Cloud'),
       row('2026-12-09', 10, 'Example Cloud', { kind: 'payment' }),
       row('2027-01-05', 10, 'Example Cloud'),
     ]);
     expect(detectRecurring(data, TODAY)[0]).toMatchObject({ chargeCount: 4, lastCharge: { date: '2026-12-05' } });
+  });
+});
+
+describe('detectRecurring: money that came back', () => {
+  const fee = { category: 'fees', accountId: 'card_cad_2' } as const;
+
+  it('does not list a fee that the bank gives back each time, whatever the wording or the day', () => {
+    const fees = every(30, '2026-12-05', 12, 6, 'ACCOUNT FEE', fee);
+    const back = fees.map((f, i) => {
+      const day = new Date(Date.parse(`${f.date}T00:00:00Z`) + [0, 2, -1][i % 3]! * 86_400_000).toISOString().slice(0, 10);
+      return row(day, -6, i % 2 ? 'ACCOUNT FEE REBATE' : 'Refund Account Fee', fee);
+    });
+    expect(detectRecurring(dataOf([...fees, ...back]), TODAY)).toEqual([]);
+  });
+
+  it('keeps only the months that were really paid when some were given back', () => {
+    const fees = every(30, '2026-12-05', 12, 6, 'ACCOUNT FEE', fee);
+    // The newest eight were given back; the four before them were paid.
+    const back = fees.slice(4).map((f) => row(f.date, -6, 'ACCOUNT FEE REBATE', fee));
+    const [series] = detectRecurring(dataOf([...fees, ...back]), TODAY);
+    expect(series).toMatchObject({ chargeCount: 4, typicalAmount: 6, status: 'lapsed' });
+  });
+
+  it('counts what was really paid when part of each charge comes back', () => {
+    const charges = every(30, '2026-12-05', 6, 20, 'Example Cloud');
+    const back = charges.map((c) => row(c.date, -5, 'Example Cloud'));
+    const [series] = detectRecurring(dataOf([...charges, ...back]), TODAY);
+    expect(series).toMatchObject({ chargeCount: 6, typicalAmount: 15, monthlyEquivalent: 15 });
+  });
+
+  it('leaves a charge alone when the money back is for someone else, another account, larger, or long after', () => {
+    const charges = every(30, '2026-12-05', 6, 20, 'Example Cloud');
+    const data = dataOf([
+      ...charges,
+      row('2026-12-06', -20, 'Sample Gym'),
+      row('2026-12-06', -20, 'Example Cloud', { accountId: 'card_cad_2' }),
+      row('2026-12-06', -45, 'Example Cloud'),
+      row('2026-12-06', -20, 'Example Cloud', { kind: 'payment' }),
+      row('2026-03-20', -20, 'Example Cloud'),
+    ]);
+    expect(detectRecurring(data, TODAY)[0]).toMatchObject({ chargeCount: 6, typicalAmount: 20, lastCharge: { date: '2026-12-05' } });
+  });
+
+  it('takes a refund out of one charge only', () => {
+    const charges = every(30, '2026-12-05', 6, 20, 'Example Cloud');
+    const [series] = detectRecurring(dataOf([...charges, row('2026-12-07', -20, 'Example Cloud')]), TODAY);
+    expect(series).toMatchObject({ chargeCount: 5 });
+    expect(series!.lastCharge.date < '2026-12-05').toBe(true);
   });
 });
 

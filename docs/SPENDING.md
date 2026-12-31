@@ -225,6 +225,14 @@ real database.
 6. Optional, needs your explicit approval as a security exception:
    `SPENDING_WIDGET_ENABLED=true` for the widget endpoint.
 
+## Balance check across statements
+
+`checkBalances` (statements.ts) proves a PDF's rows with `opening + rows = closing`. The two balances come from the model, which can swap them or give one the wrong sign. `settledByNeighbours` (balanceChain.ts) clears such a failure only when another reading of the two printed figures adds up with the rows as read, no adjacent statement disagrees, and an adjacent statement confirms a figure the reading changed (a closing balance is the next opening balance). Adjacent statements come from the same import and from applied imports (`statement_import_parts.opening_balance`, `closing_balance`, migration 037). A statement with no settled neighbour stays flagged. The review lists every flagged file with its difference (`accounts[].unbalanced`).
+
+## Refunds and recurring charges
+
+The recurring detector takes each refund out of one charge before it looks for series (`takeOutRefunds`, recurring.ts): same account, shared name words ("NAME" and "NAME REBATE"), at least the refund's amount, from 62 days before the refund to 3 days after it. Read time only; stored rows are unchanged.
+
 ## Known limits
 
 - The chat agent's transaction tools do not filter on `spend_kind`, so card

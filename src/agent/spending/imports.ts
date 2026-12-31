@@ -35,6 +35,7 @@ import {
 import { normalizeMerchantKey } from './categories.js';
 import type { SpendingDb, SpendingPool } from './db.js';
 import { dayNumber, PAYMENT_DAY_GAP, reconcileUser, wordOverlap } from './reconcile.js';
+import { settledByNeighbours, type ChainPart } from './balanceChain.js';
 import { loadOwnMoneyHints } from './ownMoney.js';
 import { statementSpendKind } from './statementKind.js';
 import {
@@ -68,6 +69,9 @@ export type DetectedAccount = {
   periodTo: string | null;
   balanceCheck: 'match' | 'mismatch' | 'unknown' | null;
   balanceDifference: number | null;
+  /** The printed balances as read, when the reader gives them. */
+  openingBalance?: number | null;
+  closingBalance?: number | null;
   rows: StatementRow[];
 };
 
@@ -193,8 +197,9 @@ async function addParts(
     await db.query(
       `INSERT INTO statement_import_parts
          (import_id, file_id, user_id, bank_name, kind, kind_source, kind_suggestion, last4, currency,
-          period_from, period_to, period_printed, balance_check, balance_difference, row_count, rows, target_account_id)
-       VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10::date, $11::date, $12, $13, $14, $15, $16::jsonb, $17)`,
+          period_from, period_to, period_printed, balance_check, balance_difference, row_count, rows, target_account_id,
+          opening_balance, closing_balance)
+       VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10::date, $11::date, $12, $13, $14, $15, $16::jsonb, $17, $18, $19)`,
       [
         importId,
         fileId,
@@ -213,6 +218,8 @@ async function addParts(
         a.rows.length,
         JSON.stringify(a.rows),
         match?.id ?? null,
+        a.openingBalance ?? null,
+        a.closingBalance ?? null,
       ],
     );
   }
@@ -300,6 +307,8 @@ export async function readPdfFile(db: SpendingDb, fileId: string, read: PdfReade
           periodTo: a.periodTo,
           balanceCheck: a.check.status,
           balanceDifference: a.check.difference,
+          openingBalance: a.openingBalance ?? null,
+          closingBalance: a.closingBalance ?? null,
           rows: a.rows,
         })),
       );
@@ -408,6 +417,8 @@ type PartRow = {
   printed: boolean;
   balanceCheck: string | null;
   balanceDifference: number | null;
+  openingBalance: number | null;
+  closingBalance: number | null;
   fileName: string;
   rowCount: number;
   targetAccountId: string | null;
@@ -420,7 +431,7 @@ async function loadParts(db: SpendingDb, userId: string, importId: string, withR
   const r = await db.query(
     `SELECT p.id::text AS id, p.file_id::text AS file_id, p.bank_name, p.kind, p.kind_source, p.kind_suggestion, p.last4, p.currency,
             p.period_from::text AS period_from, p.period_to::text AS period_to, p.period_printed, p.balance_check, p.balance_difference, f.file_name, p.row_count,
-            p.target_account_id, p.account_id, p.skipped${withRows ? ', p.rows' : ''}
+            p.opening_balance, p.closing_balance, p.target_account_id, p.account_id, p.skipped${withRows ? ', p.rows' : ''}
        FROM statement_import_parts p
        JOIN statement_import_files f ON f.id = p.file_id
       WHERE p.import_id = $1::uuid AND p.user_id = $2 AND f.status = 'read'
@@ -441,6 +452,8 @@ async function loadParts(db: SpendingDb, userId: string, importId: string, withR
     printed: p.period_printed === true,
     balanceCheck: p.balance_check == null ? null : String(p.balance_check),
     balanceDifference: p.balance_difference == null ? null : Number(p.balance_difference),
+    openingBalance: p.opening_balance == null ? null : Number(p.opening_balance),
+    closingBalance: p.closing_balance == null ? null : Number(p.closing_balance),
     fileName: String(p.file_name ?? ''),
     rowCount: Number(p.row_count),
     targetAccountId: p.target_account_id == null ? null : String(p.target_account_id),
@@ -454,6 +467,45 @@ async function loadParts(db: SpendingDb, userId: string, importId: string, withR
  * Parts that are one account: the same last 4 digits and currency, or, with
  * no digits, the same bank, currency and kind. A part with neither stands alone.
  */
+/** A statement of an earlier import, as far as the balance chain needs it. */
+type EarlierPart = ChainPart & Pick<PartRow, 'bankName' | 'kind' | 'last4' | 'currency'>;
+
+/**
+ * Statements already imported around this import's failed ones, with their
+ * balances: the statement before a file settles its opening balance. A year
+ * each way is loaded, because an earlier statement may itself be settled only
+ * by the one before it.
+ */
+async function loadEarlierParts(db: SpendingDb, userId: string, importId: string): Promise<EarlierPart[]> {
+  const r = await db.query(
+    `SELECT p.id::text AS id, p.bank_name, p.kind, p.last4, p.currency, p.period_from::text AS period_from, p.period_to::text AS period_to,
+            p.balance_check, p.balance_difference, p.opening_balance, p.closing_balance
+       FROM statement_import_parts p
+       JOIN statement_imports i ON i.id = p.import_id
+      WHERE p.user_id = $2 AND p.import_id <> $1::uuid AND i.status = 'applied' AND NOT p.skipped
+        AND p.opening_balance IS NOT NULL AND p.closing_balance IS NOT NULL
+        AND EXISTS (SELECT 1 FROM statement_import_parts c
+                     WHERE c.import_id = $1::uuid AND c.user_id = $2 AND c.balance_check = 'mismatch'
+                       AND p.period_to >= c.period_from - 400 AND p.period_from <= c.period_to + 400)
+      ORDER BY p.period_from, p.id
+      LIMIT 500`,
+    [importId, userId],
+  );
+  return (r.rows as Array<Record<string, unknown>>).map((p) => ({
+    id: String(p.id),
+    bankName: p.bank_name == null ? null : String(p.bank_name),
+    kind: p.kind == null ? null : String(p.kind),
+    last4: p.last4 == null ? null : String(p.last4),
+    currency: p.currency == null ? null : String(p.currency).toUpperCase(),
+    from: String(p.period_from),
+    to: String(p.period_to),
+    check: p.balance_check == null ? null : String(p.balance_check),
+    difference: p.balance_difference == null ? null : Number(p.balance_difference),
+    opening: Number(p.opening_balance),
+    closing: Number(p.closing_balance),
+  }));
+}
+
 export function groupKey(p: Pick<PartRow, 'id' | 'bankName' | 'kind' | 'last4' | 'currency'>): string {
   if (p.last4) return `n:${p.last4}:${p.currency ?? ''}`;
   const bank = normalizeMerchantKey(p.bankName ?? '');
@@ -531,11 +583,29 @@ export type ImportAccountView = {
   outcome: 'import' | 'held' | 'skipped' | 'loan' | 'investment' | 'none';
 };
 
-function accountViews(parts: readonly PartRow[], kinds: readonly AccountKind[]): ImportAccountView[] {
+function accountViews(
+  parts: readonly PartRow[],
+  kinds: readonly AccountKind[],
+  earlier: readonly EarlierPart[] = [],
+): ImportAccountView[] {
   const groups = new Map<string, PartRow[]>();
   for (const p of parts) groups.set(groupKey(p), [...(groups.get(groupKey(p)) ?? []), p]);
   return [...groups.entries()].map(([key, list]) => {
     const first = list[0]!;
+    // A check that failed on a misread balance, which the statements around it settle.
+    const proven = settledByNeighbours([
+      ...list.map((p) => ({
+        id: p.id,
+        from: p.from,
+        to: p.to,
+        check: p.balanceCheck,
+        difference: p.balanceDifference,
+        opening: p.openingBalance,
+        closing: p.closingBalance,
+      })),
+      ...earlier.filter((e) => groupKey(e) === key),
+    ]);
+    const checkOf = (p: PartRow) => (proven.has(p.id) ? 'match' : p.balanceCheck);
     // One answer covers the group, so the parts agree; a part still open keeps the question open.
     const open = list.find((p) => !p.kind);
     const kind = open ? null : first.kind;
@@ -564,12 +634,12 @@ function accountViews(parts: readonly PartRow[], kinds: readonly AccountKind[]):
       to: list.reduce((m, p) => (p.to > m ? p.to : m), first.to),
       gaps: findGaps(list.map((p) => ({ from: p.from, to: p.to, printed: p.printed }))),
       balance: {
-        match: list.filter((p) => p.balanceCheck === 'match').length,
-        mismatch: list.filter((p) => p.balanceCheck === 'mismatch').length,
-        unknown: list.filter((p) => p.balanceCheck === 'unknown').length,
+        match: list.filter((p) => checkOf(p) === 'match').length,
+        mismatch: list.filter((p) => checkOf(p) === 'mismatch').length,
+        unknown: list.filter((p) => checkOf(p) === 'unknown').length,
       },
       unbalanced: list
-        .filter((p) => p.balanceCheck === 'mismatch')
+        .filter((p) => checkOf(p) === 'mismatch')
         .map((p) => ({ fileName: p.fileName, from: p.from, to: p.to, difference: p.balanceDifference })),
       targetAccountId: first.targetAccountId,
       skipped,
@@ -637,7 +707,11 @@ export async function getImport(db: SpendingDb, userId: string, importId: string
     accounts: Number(f.accounts),
     rows: Number(f.rows),
   }));
-  const accounts = accountViews(await loadParts(db, userId, importId), await loadAccountKinds(db));
+  const accounts = accountViews(
+    await loadParts(db, userId, importId),
+    await loadAccountKinds(db),
+    await loadEarlierParts(db, userId, importId),
+  );
   const iso = (v: unknown) => (v == null ? null : new Date(v as string | Date).toISOString());
   return {
     id: String(row.id),
