@@ -51,6 +51,7 @@ const SECTIONS: Record<string, readonly [string, string?]> = {
   plaid_accounts: ['accounts', 'investment'],
   bank_accounts: ['accounts', 'bank'],
   account_reported_totals: ['accounts', 'reportedTotals'],
+  account_balance_history: ['history', 'accountBalances'],
   portfolios: ['portfolios'],
   holdings: ['holdings'],
   watchlist: ['watchlist'],
