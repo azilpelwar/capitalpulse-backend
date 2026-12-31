@@ -11,6 +11,7 @@ export const SECRET_MARK = 'SECRETMARK';
 /** Every table that holds per-user rows as of migration 032. */
 export const KNOWN_USER_TABLES = [
   'ai_usage',
+  'account_balance_history',
   'account_reported_totals',
   'ai_insight_runs',
   'bank_accounts',

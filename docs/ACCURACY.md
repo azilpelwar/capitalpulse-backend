@@ -73,6 +73,15 @@ applied) is listed in `notChecked`.
   01:30 UTC. Market prices and exchange rates on weekday evenings; rates are
   fetched for every currency held, not a fixed list.
 
+## Balances per day
+
+`account_balance_history` (migration 039) keeps the balance of every bank,
+card and brokerage cash account per day. A trigger on `bank_accounts` writes
+it on each sync, whatever the source. No screen reads it yet. It starts on the
+day the migration is applied; earlier balances were never stored. The reading
+rules (days without a row, closed accounts, card debt, accounts linked twice)
+are at the top of the migration file.
+
 ## Known limits
 
 - Bank and card accounts read from email alerts have no balance, so their cash
