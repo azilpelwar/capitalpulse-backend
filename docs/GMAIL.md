@@ -162,7 +162,15 @@ Claude Doc "Gmail as a spending source: Google limits and build plan".
 - **Locked PDFs:** the password is sent with the upload, used once by the
   Python `casParser` Lambda (`action: 'unlock'`, pypdfium2) to save an
   unlocked copy, and never stored or logged.
-- **CSV statements:** known banks are mapped in the browser with fixed rules.
+- **Dates and currency of an alert:** a numeric date is read in the order that
+  puts it near the day the email arrived. An amount can carry any ISO currency.
+  With no currency in the text, the user's own main currency is used
+  (`homeCurrency` in `spending/money.ts`).
+- **CSV statements:** the browser finds the table (separator, lines above it,
+  column names or none), the decimal mark, and the order of day and month from
+  every date; when no date settles that order the user is asked. The bank is
+  the one the file names, else the one the user picked; when they disagree, or
+  a known layout is shared by banks, it is asked. Known banks are mapped in the browser with fixed rules.
   Other formats: rules guess, the user confirms, and the confirmed mapping is
   saved per format (`/spending/statements/mappings`). Only if the rules fail
   can the browser call `/spending/statements/map-columns`, which sends the

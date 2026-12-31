@@ -67,7 +67,7 @@ describe('money moved to own investments', () => {
   });
 
   it('reads brokers from the institutions list and survives a missing table', async () => {
-    const db = { query: async () => ({ rows: [{ name: 'Tradewell', aliases: ['tw direct', 7] }, { name: null, aliases: null }] }) } as unknown as SpendingDb;
+    const db = { query: async () => ({ rows: [{ name: 'Tradewell', aliases: ['tw direct', 7], group_key: 'brokers' }, { name: 'Harbour Bank', aliases: [], group_key: 'ca-banks' }, { name: null, aliases: null, group_key: 'brokers' }] }) } as unknown as SpendingDb;
     expect((await loadOwnMoneyHints(db, BUILT_IN_KINDS)).brokerNames).toEqual(['Tradewell', 'tw direct']);
     const broken = { query: async () => Promise.reject(new Error('no table')) } as unknown as SpendingDb;
     const hints = await loadOwnMoneyHints(broken, BUILT_IN_KINDS);

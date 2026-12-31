@@ -42,6 +42,7 @@ import {
 import { HELD_PARSER, messageTrust, type Trust } from './trust.js';
 import { extractEmail } from './mime.js';
 import { loadClientConfig } from './oauth.js';
+import { homeCurrency, LAST_RESORT_CURRENCY } from '../money.js';
 import { applyTemplate, parseGeneric, TEMPLATE_KINDS, type FieldPick, type ParseTemplate } from './generic.js';
 import { PARSE_REVISION, parseAlert, subjectKey, type ParsedAlert, type ParseResult } from './parsers.js';
 
@@ -350,13 +351,13 @@ export function readWithFallbacks(
 }
 
 /** A stand-in bank for a sender the user added by hand (no institutions row). */
-function senderBank(sender: string): BankCatalogEntry {
+function senderBank(sender: string, currency: string): BankCatalogEntry {
   const domain = sender.split('@')[1] ?? 'email';
   return {
     id: `x-${domain}`.slice(0, 40),
     name: domain.slice(0, 100),
     country: '',
-    currency: 'CAD',
+    currency,
     senders: [sender],
     parserKey: null,
     parser: false,
@@ -440,12 +441,13 @@ export async function processMessage(
   if (result.status === 'unmatched' && rules.has(reviewRuleKey(sender, email.subject))) {
     result = { status: 'ignored', parser: 'user_rule' };
   }
+  const currency = bank?.currency ?? (allowed ? await homeCurrency(db, conn.userId) : LAST_RESORT_CURRENCY);
   if (allowed) {
     result = readWithFallbacks(
       result,
       { subject: email.subject, text: email.text, receivedAt: email.receivedAt },
       sender,
-      bank?.currency ?? 'CAD',
+      currency,
       templates,
     );
   }
@@ -460,7 +462,7 @@ export async function processMessage(
 
   let transactionId: string | null = null;
   if (result.status === 'parsed' && allowed) {
-    const accountId = await gmailAccountId(db, conn.userId, bank ?? senderBank(sender), result.alert);
+    const accountId = await gmailAccountId(db, conn.userId, bank ?? senderBank(sender, currency), result.alert);
     transactionId = await insertGmailTransaction(db, conn.userId, accountId, messageId, result.alert, categories);
   }
 

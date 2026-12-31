@@ -110,7 +110,7 @@ export async function handleSpendingCapture(
     const tz = rawTz && isValidTimeZone(rawTz) ? rawTz : DEFAULT_TIMEZONE;
     const result = await ingestCapture(db, String(row.user_id), rest as CaptureInput, {
       tz,
-      defaultCurrency: currency?.toUpperCase() ?? 'CAD',
+      ...(currency ? { defaultCurrency: currency.toUpperCase() } : {}),
       now: (deps.now ?? (() => new Date()))(),
     });
     return json(CORS, result.status === 'added' ? 201 : 200, result);
