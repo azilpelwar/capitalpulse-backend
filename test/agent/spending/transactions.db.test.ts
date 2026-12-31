@@ -1,0 +1,258 @@
+/**
+ * How every transaction counts by default, what is left to the user, and what
+ * an answer changes. Runs on the CI Postgres; everything is invented.
+ */
+import type { Client } from 'pg';
+import { handleSpendingPeriod } from '../../../src/agent/handlers/spendingPeriod';
+import { runSpendingRules } from '../../../src/agent/handlers/spendingRules';
+import { merchantGroupKey, type SpendingPeriod } from '../../../src/agent/spending/periods';
+import { reconcileUser } from '../../../src/agent/spending/reconcile';
+import { importStatementRows, type StatementAccountInput, type StatementRow } from '../../../src/agent/spending/statements';
+import type { Attention, TransactionList } from '../../../src/agent/spending/transactions';
+import { httpEvent, noDb } from './httpEvent';
+import { asDb, cleanSpendingDb, closeSpendingDb, openSpendingDb, shouldRunSpendingDb, SPEND_USER } from './spendingDb';
+
+const USER = SPEND_USER.A;
+const PATH = '/spending/transactions';
+const now = () => new Date('2026-03-31T17:00:00Z');
+const CHEQUING: StatementAccountInput = { bankName: 'Northwind Bank', accountType: 'checking', last4: '2222', currency: 'CAD' };
+const CARD: StatementAccountInput = { bankName: 'Northwind Bank', accountType: 'credit_card', last4: '1111', currency: 'CAD' };
+const RUPEES: StatementAccountInput = { bankName: 'Contoso Bank', accountType: 'savings', last4: '3333', currency: 'INR' };
+const out = (date: string, description: string, amount: number): StatementRow => ({ date, description, amount, direction: 'debit' });
+const back = (date: string, description: string, amount: number): StatementRow => ({ date, description, amount, direction: 'credit' });
+
+describe('transactions route without a DB', () => {
+  it('rejects bad input before any query', async () => {
+    const get = (query: Record<string, string>) => handleSpendingPeriod(httpEvent({ method: 'GET', path: PATH, userId: 'u', query }), { db: noDb });
+    for (const query of [{ from: 'x' }, { from: '2026-02-01', to: '2026-01-01' }, { type: 'gift' }, { page: '0' }, { pageSize: '5001' }]) {
+      expect((await get(query)).statusCode).toBe(400);
+    }
+    for (const body of [{}, { transactionId: 't', treatAs: 'gift', applyTo: 'one' }, { transactionId: 't', treatAs: 'count' }]) {
+      expect((await handleSpendingPeriod(httpEvent({ method: 'PUT', path: PATH, userId: 'u', body }), { pool: noDb })).statusCode).toBe(400);
+    }
+    expect((await handleSpendingPeriod(httpEvent({ method: 'GET', path: PATH }), { db: noDb })).statusCode).toBe(401);
+    expect((await handleSpendingPeriod(httpEvent({ method: 'PUT', path: '/spending/period', userId: 'u', body: {} }), { db: noDb })).statusCode).toBe(400);
+  });
+});
+
+(shouldRunSpendingDb ? describe : describe.skip)('transactions (Postgres)', () => {
+  let c: Client;
+  const load = (account: StatementAccountInput, rows: StatementRow[]) => importStatementRows(asDb(c), USER, account, rows);
+  const get = async <T>(query: Record<string, string> = {}, userId: string = USER, path = PATH): Promise<T> => {
+    const r = await handleSpendingPeriod(httpEvent({ method: 'GET', path, userId, query }), { db: asDb(c), now });
+    expect(r.statusCode).toBe(200);
+    return JSON.parse(r.body) as T;
+  };
+  const attention = () => get<Attention>({ view: 'attention' });
+  const answer = (transactionId: string, treatAs: string, applyTo: string, userId: string = USER) =>
+    handleSpendingPeriod(httpEvent({ method: 'PUT', path: PATH, userId, body: { transactionId, treatAs, applyTo } }), { pool: asDb(c) });
+  const by = (list: TransactionList) => Object.fromEntries(list.transactions.map((t) => [t.description, [t.countsAs, t.reason]]));
+  const setRate = (date: string, rate: number) =>
+    c.query(
+      `INSERT INTO fx_rates (base, quote, rate_date, rate, source) VALUES ('CAD', 'INR', $1, $2, 'test-tx')
+       ON CONFLICT (base, quote, rate_date) DO UPDATE SET rate = EXCLUDED.rate, source = EXCLUDED.source`,
+      [date, rate],
+    );
+
+  beforeAll(async () => {
+    c = await openSpendingDb();
+  });
+  beforeEach(async () => {
+    await cleanSpendingDb();
+    await c.query(`DELETE FROM fx_rates WHERE source = 'test-tx'`);
+  });
+  afterAll(async () => {
+    await c.query(`DELETE FROM fx_rates WHERE source = 'test-tx'`);
+    await closeSpendingDb();
+  });
+
+  it('gives each kind of line a default and a reason', async () => {
+    await load(CARD, [out('2026-03-02', 'EXAMPLE GROCER', 40), back('2026-03-10', 'PAYMENT - THANK YOU', 512.37)]);
+    await load(CHEQUING, [
+      out('2026-03-09', 'ONLINE BANKING PAYMENT NORTHWIND VISA', 512.37),
+      back('2026-03-15', 'PAYROLL DEPOSIT EXAMPLE WORKS', 3000),
+      back('2026-03-16', 'HEALTH/DENTAL CLAIM EXAMPLE LIFE 000001', 120),
+      back('2026-03-17', 'ATM/MOBILE ADJUSTMENT CREDIT', 5),
+      back('2026-03-18', 'GST CLAIM CANADA', 80),
+      out('2026-03-19', 'EXAMPLE MUTUAL FUND', 200),
+      out('2026-03-20', 'WIRE TRANSFER 000222', 900),
+    ]);
+    const list = await get<TransactionList>();
+    expect(by(list)).toEqual({
+      'EXAMPLE GROCER': ['spending', 'default'],
+      'PAYMENT - THANK YOU': ['transfer', 'matched'],
+      'ONLINE BANKING PAYMENT NORTHWIND VISA': ['transfer', 'matched'],
+      'PAYROLL DEPOSIT EXAMPLE WORKS': ['income', 'default'],
+      'HEALTH/DENTAL CLAIM EXAMPLE LIFE 000001': ['refund', 'default'],
+      'ATM/MOBILE ADJUSTMENT CREDIT': ['refund', 'default'],
+      'GST CLAIM CANADA': ['income', 'default'],
+      'EXAMPLE MUTUAL FUND': ['investment', 'investing'],
+      'WIRE TRANSFER 000222': ['unsure', 'unknown_transfer'],
+    });
+    expect(list.counts).toEqual({ all: 9, spending: 3, income: 2, transfer: 2, investment: 1, unsure: 1 });
+    expect(list.totals).toEqual({ spending: -85, income: 3080 });
+    expect(list.transactions.find((t) => t.description.startsWith('ONLINE'))?.pairedWith?.cardLabel).toBe('Northwind Bank ••1111');
+    // The list and the page's own figures agree.
+    const period = await get<SpendingPeriod>({ preset: 'this_month' }, USER, '/spending/period');
+    expect(period.totals).toMatchObject({ spend: -85, moneyIn: 3080 });
+  });
+
+  it('reads fund and bill payments out of alert references stored before these rules', async () => {
+    await load(RUPEES, [out('2026-03-01', 'SEED', 1)]);
+    const acc = (await c.query(`SELECT id FROM bank_accounts WHERE user_id = $1`, [USER])).rows[0].id as string;
+    const alert = (id: string, type: string, text: string, kind: string) =>
+      c.query(
+        `INSERT INTO bank_transactions (id, user_id, bank_account_id, transaction_date, amount, transaction_type, description, category, source, external_id, spend_kind, is_duplicate)
+         VALUES ($1::text, $2, $3, '2026-03-05', $4, $5, $6, 'other', 'gmail', $1::text, $7, false)`,
+        [id, USER, acc, 1000 + id.length, type, text, kind],
+      );
+    await alert('txa', 'debit', 'ACH-DR-BD-MF Utilities Example', 'other');
+    await alert('txab', 'debit', 'ACH-DR-BD-EXAMPLE POWER LTD', 'other');
+    await alert('txabc', 'debit', 'NBSM/100000001/FABRIKAM BANK', 'transfer');
+    await reconcileUser(asDb(c), USER, '1970-01-01');
+    const list = await get<TransactionList>({ q: 'BD' });
+    expect(list.transactions.map((t) => [t.merchant, t.countsAs]).sort()).toEqual([
+      ['EXAMPLE POWER LTD', 'spending'],
+      ['MF Utilities Example', 'investment'],
+    ]);
+    // A payment to a card that is not here: its purchases are nowhere, so it is asked about.
+    expect((await attention()).items).toMatchObject([{ merchant: 'FABRIKAM BANK', reason: 'unknown_card' }]);
+  });
+
+  it('asks about a nameless transfer once per line, and an answer covers only that line', async () => {
+    await load(CHEQUING, [
+      out('2026-03-01', 'WIRE TRANSFER EXAMPLE STUDIO', 100),
+      out('2026-03-08', 'WIRE TRANSFER EXAMPLE STUDIO', 150),
+      out('2026-03-20', 'TRANSFER 000222', 900),
+      out('2026-03-21', 'TRANSFER 000333', 700),
+    ]);
+    const asked = await attention();
+    expect(asked.items.map((i) => [i.merchant, i.count, i.amount, i.namesPayee])).toEqual([
+      ['TRANSFER 000222', 1, 900, false],
+      ['TRANSFER 000333', 1, 700, false],
+      ['WIRE TRANSFER EXAMPLE STUDIO', 2, 250, true],
+    ]);
+    const one = await answer(asked.items[0]!.transactionId, 'count', 'all');
+    expect(JSON.parse(one.body)).toEqual({ appliedTo: 'one' });
+    const all = await answer(asked.items[2]!.transactionId, 'investment', 'all');
+    expect(JSON.parse(all.body)).toEqual({ appliedTo: 'all' });
+    await reconcileUser(asDb(c), USER, '1970-01-01');
+
+    expect((await attention()).items.map((i) => i.merchant)).toEqual(['TRANSFER 000333']);
+    const list = await get<TransactionList>();
+    expect(list.totals.spending).toBe(900);
+    expect(list.transactions.filter((t) => t.countsAs === 'investment' && t.reason === 'you')).toHaveLength(2);
+  });
+
+  it('keeps an answer when a statement line replaces the alert it was given on', async () => {
+    await load(CHEQUING, [out('2026-01-01', 'SEED', 1)]);
+    const acc = (await c.query(`SELECT id FROM bank_accounts WHERE user_id = $1`, [USER])).rows[0].id as string;
+    await c.query(
+      `INSERT INTO bank_transactions (id, user_id, bank_account_id, transaction_date, amount, transaction_type, description, category, source, external_id, spend_kind, is_duplicate)
+       VALUES ('tx_alert', $1, $2, '2026-03-20', 912.34, 'debit', 'Withdrawal', 'other', 'gmail', 'tx_alert', 'other', false)`,
+      [USER, acc],
+    );
+    expect((await answer('tx_alert', 'count', 'one')).statusCode).toBe(200);
+    await load(CHEQUING, [out('2026-03-20', 'TRANSFER 000222', 912.34)]);
+    const list = await get<TransactionList>({ from: '2026-03-01' });
+    expect(list.transactions).toMatchObject([{ source: 'statement', countsAs: 'spending', reason: 'you' }]);
+  });
+
+  it("refuses another user's row and a matched row", async () => {
+    await load(CARD, [out('2026-03-02', 'EXAMPLE GROCER', 40), back('2026-03-10', 'PAYMENT - THANK YOU', 512.37)]);
+    await load(CHEQUING, [out('2026-03-09', 'ONLINE BANKING PAYMENT NORTHWIND VISA', 512.37)]);
+    const { transactions } = await get<TransactionList>();
+    const grocer = transactions.find((t) => t.merchant === 'EXAMPLE GROCER')!;
+    const paired = transactions.find((t) => t.reason === 'matched')!;
+    expect((await answer(grocer.id, 'leave_out', 'one', SPEND_USER.B)).statusCode).toBe(404);
+    expect((await answer(paired.id, 'count', 'one')).statusCode).toBe(404);
+    expect((await get<TransactionList>({}, SPEND_USER.B)).total).toBe(0);
+  });
+
+  it("converts another currency at its own day's rate, and says so when there is no rate", async () => {
+    await setRate('2026-03-04', 60);
+    await setRate('2026-03-09', 50);
+    await load(CHEQUING, [out('2026-03-02', 'EXAMPLE GROCER', 40)]);
+    await load(RUPEES, [out('2026-03-05', 'SAMPLE CAFE', 600), out('2026-03-10', 'SAMPLE CAFE', 600), out('2026-03-25', 'SAMPLE CAFE', 600), back('2026-03-10', 'SALARY EXAMPLE WORKS', 5000)]);
+    const period = await get<SpendingPeriod>({ preset: 'this_month' }, USER, '/spending/period');
+    expect(period.totals).toMatchObject({ spend: 62, moneyIn: 100 });
+    expect(period.converted).toEqual([{ currency: 'INR', spend: 1200, spendConverted: 22, moneyIn: 5000, moneyInConverted: 100 }]);
+    // More than 5 days after the last rate: kept apart, never guessed.
+    expect(period.otherCurrencies).toMatchObject([{ currency: 'INR', spend: 600 }]);
+    const list = await get<TransactionList>({ q: 'cafe' });
+    expect(list).toMatchObject({ total: 3, unconverted: 1, totals: { spending: 22 } });
+    expect(list.transactions[1]).toMatchObject({ amount: 12, currency: 'CAD', original: { amount: 600, currency: 'INR' } });
+    const monthly = await get<{ totals: number[]; income: number[] }>({ months: '2' }, USER, '/spending/monthly');
+    expect(monthly.totals).toEqual([0, 62]);
+    expect(monthly.income).toEqual([0, 100]);
+  });
+
+  it('searches names, amounts and accounts, filters and pages', async () => {
+    await load(CARD, [out('2026-03-02', 'EXAMPLE GROCER', 40), out('2026-03-03', 'SAMPLE CAFE', 1240.5), out('2026-03-04', 'DEMO BOOKS', 25)]);
+    const names = async (q: Record<string, string>) => (await get<TransactionList>(q)).transactions.map((t) => t.merchant);
+    expect(await names({ q: 'grocer' })).toEqual(['EXAMPLE GROCER']);
+    expect(await names({ q: '$1,240' })).toEqual(['SAMPLE CAFE']);
+    expect(await names({ q: '1111 books' })).toEqual(['DEMO BOOKS']);
+    expect(await names({ category: 'groceries' })).toEqual(['EXAMPLE GROCER']);
+    expect(await names({ page: '2', pageSize: '2' })).toEqual(['EXAMPLE GROCER']);
+    expect(await names({ type: 'income' })).toEqual([]);
+    const all = await get<TransactionList>({});
+    expect(await names({ ids: all.transactions[1]!.id })).toEqual([all.transactions[1]!.merchant]);
+    expect(await names({ merchant: merchantGroupKey('SAMPLE CAFE') })).toEqual(['SAMPLE CAFE']);
+  });
+
+  it('leaves accounts out of every figure without turning a transfer into spending or income', async () => {
+    await load(CHEQUING, [out('2026-03-02', 'EXAMPLE GROCER', 40), out('2026-03-10', 'CARD PAYMENT NORTHWIND 1111', 75), back('2026-03-15', 'PAYROLL EXAMPLE WORKS', 900)]);
+    await load(CARD, [out('2026-03-03', 'SAMPLE CAFE', 75), back('2026-03-10', 'PAYMENT THANK YOU', 75)]);
+    const all = await get<TransactionList>({});
+    const card = all.accounts.find((a) => a.label.includes('1111'))!.id;
+    const kinds = (l: TransactionList) => l.transactions.map((t) => `${t.description}: ${t.countsAs}`).sort();
+
+    const rest = await get<TransactionList>({ exclude: card });
+    expect(rest.accounts).toEqual(all.accounts);
+    expect(kinds(rest)).toEqual(['CARD PAYMENT NORTHWIND 1111: transfer', 'EXAMPLE GROCER: spending', 'PAYROLL EXAMPLE WORKS: income']);
+    expect(rest.totals).toEqual({ spending: 40, income: 900 });
+    // The other half is still named although its account is left out.
+    expect(rest.transactions.find((t) => t.countsAs === 'transfer')!.pairedWith?.cardLabel).toContain('1111');
+
+    const at = async (path: string, query: Record<string, string>) =>
+      JSON.parse((await handleSpendingPeriod(httpEvent({ method: 'GET', path, userId: USER, query }), { db: asDb(c), now })).body);
+    const period = await at('/spending/period', { preset: 'this_month', exclude: card });
+    expect(period.totals).toMatchObject({ spend: 40, moneyIn: 900 });
+    const monthly = await at('/spending/monthly', { months: '2', exclude: card });
+    expect([monthly.totals[1], monthly.income[1]]).toEqual([40, 900]);
+    const other = await at('/spending/period', { preset: 'this_month', exclude: 'someone-elses-account' });
+    expect(other.totals.spend).toBe(115);
+  });
+
+  it('adds up to the same spending and income as the period, refunds included', async () => {
+    await load(CHEQUING, [out('2026-03-02', 'EXAMPLE GROCER', 80), back('2026-03-12', 'HEALTH/DENTAL CLAIM EXAMPLE INSURANCE', 30), back('2026-03-15', 'PAYROLL EXAMPLE WORKS', 900)]);
+    await load(CARD, [out('2026-03-03', 'SAMPLE CAFE', 75), back('2026-03-10', 'SAMPLE CAFE', 25)]);
+    const list = await get<TransactionList>({ from: '2026-03-01', to: '2026-03-31' });
+    const response = await handleSpendingPeriod(
+      httpEvent({ method: 'GET', path: '/spending/period', userId: USER, query: { preset: 'this_month' } }),
+      { db: asDb(c), now },
+    );
+    const { totals } = JSON.parse(response.body);
+    expect(list.transactions.filter((t) => t.countsAs === 'refund').length).toBeGreaterThan(0);
+    expect(list.totals).toEqual({ spending: totals.spend, income: totals.moneyIn });
+  });
+
+  it('brings rows stored under older rules up to date for every user, and keeps answers', async () => {
+    const rows = [out('2026-03-02', 'E-TRANSFER SENT ROBIN SAMPLE A1B2C3', 60), back('2026-03-16', 'HEALTH/DENTAL CLAIM EXAMPLE LIFE 000001', 120), out('2026-03-05', 'EXAMPLE GROCER', 40)];
+    await load(CHEQUING, rows);
+    await importStatementRows(asDb(c), SPEND_USER.B, CHEQUING, rows);
+    const kinds = async (userId: string) => by(await get<TransactionList>({}, userId));
+    const before = [await kinds(USER), await kinds(SPEND_USER.B)];
+    const grocer = (await get<TransactionList>()).transactions.find((t) => t.description === 'EXAMPLE GROCER')!;
+    await answer(grocer.id, 'leave_out', 'one');
+    // As an older release stored them.
+    await c.query(`UPDATE bank_transactions SET spend_kind = 'other' WHERE description LIKE 'E-TRANSFER%'`);
+    await c.query(`UPDATE bank_transactions SET spend_kind = 'income' WHERE description LIKE 'HEALTH%'`);
+
+    expect(await runSpendingRules({ pool: asDb(c) })).toMatchObject({ changed: 4, failed: 0 });
+    expect(await kinds(SPEND_USER.B)).toEqual(before[1]);
+    expect(await kinds(USER)).toEqual({ ...before[0], 'EXAMPLE GROCER': ['transfer', 'you'] });
+    expect(await runSpendingRules({ pool: asDb(c) })).toMatchObject({ changed: 0, failed: 0 });
+  });
+});

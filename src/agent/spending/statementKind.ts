@@ -28,9 +28,12 @@ const PAYMENT_WORDS = new Set([
   'ONLINE', 'WEB', 'MOBILE', 'INTERNET', 'BANKING', 'PRE', 'PREAUTHORIZED', 'AUTHORIZED', 'CREDIT', 'CARD', 'BALANCE', 'FROM', 'BY', 'FOR', 'YOUR',
 ]);
 
-/** Money back into a bank account: a reversed or refunded debit, or a fee given back. */
+/**
+ * Money back into a bank account: a reversed or refunded debit, a fee given
+ * back, a paid insurance claim, an expense paid back, or a bank's correction.
+ */
 const MONEY_BACK =
-  /\b(REVERSAL|REVERSED|REFUND(ED)?|REBATE|CHARGEBACK|REMBOURSEMENT|RETURN(ED)?|AUTH\w*\b.*\bEXPIRED)\b/i;
+  /\b(REVERSAL|REVERSED|REFUND(ED)?|REBATE|CHARGEBACK|REMBOURSEMENT|RETURN(ED)?|CLAIMS?|REIMBURSE\w*|CASH ?BACK|ADJUSTMENT|AUTH\w*\b.*\bEXPIRED)\b/i;
 /** Card lines that move a debt or undo a payment: nothing was bought. */
 const CARD_NOT_BOUGHT = /\bBALANCE TRANSFER\b(?!.*\bFEE\b)|\b(RETURNED|REVERSED|DISHONOU?RED|NSF)\b.*\bPAYMENT\b(?!.*\bFEE\b)|\bPAYMENT\b.*\b(RETURNED|REVERSED|REVERSAL|DISHONOU?RED)\b(?!.*\bFEE\b)/i;
 /** A government refund is money in, not a returned purchase. */
@@ -47,6 +50,11 @@ const PAID_OUT = /\b(PENSION|ANNUITY|BENEFITS?|PAYROLL|SALARY|SALAIRE|DIVIDENDS?
 const DRAWN = /\b(TRANSFER|TFR|TRF|XFER|VIREMENT|ADVANCE|WITHDRAWAL|RETRAIT)\b/i;
 const FEE = /\b(FEES?|FRAIS)\b/i;
 const CHARGED = /\b(INTEREST|INTERET|FEE|FRAIS|CHARGE)\b/i;
+
+/** A deposit that gives back money already spent, so it lowers spending instead of adding income. */
+export function isMoneyBack(text: string): boolean {
+  return (MONEY_BACK.test(text) && !TAX.test(text) && !PAID_OUT.test(text)) || DEBIT_PURCHASE.test(text);
+}
 
 /** A bank line that puts money into, or takes it out of, the user's own investments (ownMoney.ts). */
 export function movesOwnMoney(text: string, direction: 'debit' | 'credit', hints: OwnMoneyHints): boolean {
@@ -90,5 +98,5 @@ export function statementSpendKind(
   if (transfer && !(row.direction === 'debit' && FEE.test(text))) return 'other';
   if (movesOwnMoney(text, row.direction, ownMoney)) return 'other';
   if (row.direction === 'debit') return 'purchase';
-  return (MONEY_BACK.test(text) && !TAX.test(text)) || DEBIT_PURCHASE.test(text) ? 'refund' : 'income';
+  return isMoneyBack(text) ? 'refund' : 'income';
 }

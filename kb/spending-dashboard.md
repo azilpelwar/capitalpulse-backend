@@ -1,28 +1,46 @@
 ---
 status: supported
-covers: [src/agent/spending/summary.ts, src/agent/spending/periods.ts, src/agent/spending/monthly.ts, src/agent/spending/chatSpending.ts]
+covers: [src/agent/spending/summary.ts, src/agent/spending/periods.ts, src/agent/spending/review.ts, src/agent/spending/monthly.ts, src/agent/spending/chatSpending.ts]
 ---
 # Using the Spending page
 
-**Spending** shows what you spent by day, category, merchant and card, for a period you choose, including custom dates up to two years.
+**Spending** shows what you spent, what came in and what is left, for a month or any dates up to two years, and every transaction behind those figures.
 
 ## Finding your way around
 
 The page has three tabs.
 
-- **Activity** opens first. At the top is the total for the period, the daily average and what is left of the money that came in. The chart switches between **Running total** and **Day by day**. Under it, **Latest purchases** lists your purchases newest first, a page at a time.
+- **Overview** opens first: what you earned, spent and saved in the dates you picked, and how your income was split between spending, investing and what stayed in your accounts. Select a figure to see the transactions in it. More about it is below.
+- **Transactions** lists everything, including transfers and investments, and says how each one counts.
 - **Recurring** lists subscriptions and other charges that repeat.
-- **To review** holds **Matched transactions**, **Money in** and **Not counted**.
 
-## Narrowing the purchases
+The arrows move a month back or forward. Select the month itself for other dates, such as **Last year** or any range up to two years.
 
-- Search by merchant or card, or pick a category.
-- The chips above the list show one card or account, only pending purchases, or only larger purchases.
-- **Export CSV** downloads the purchases that are listed.
+## Reviewing a month, a year or any dates
 
-## Looking inside a category
+On **Overview**, below the figures:
 
-Pick a category under **By category**. Above the purchases you then see what the category came to in the period, its usual month (the average of your finished months, up to the last eleven), its share of your spending, and a bar for each month. Under **Inside** are the merchants that make it up. Pick one to see only its purchases. **Clear** closes it.
+- The chart shows days, weeks or months, depending on the range. By day and by week, payments that repeat (such as rent) aren't drawn, and the page says how much they came to. Months with a missing statement are striped.
+- **Top spending** lists your categories, merchants or biggest purchases. Select a category to see it over time and open its transactions.
+- **Where your money came from** lists who paid you.
+- **Your investments** shows how their value changed over the dates, what you bought and sold, and dividends. The part that came from prices is shown only when every broker's trades are known. Some brokers don't send past trades, so for those the past value assumes the shares you hold today, and the card names them.
+
+The comparison with the period before is left out when statements are missing on either side, because it would be wrong. **Needs your answer** says which statement is missing.
+
+## Needs your answer
+
+When a transaction can't be settled from what the bank says, and your answer would change a figure, it appears under **Needs your answer** at the top. Possible matches and accounts that need a reconnect appear there too. If the card isn't there, nothing needs you.
+
+## Finding a transaction
+
+- On **Transactions**, search by name, account or amount. A search covers every date unless you pick dates.
+- Narrow the list by dates or category, or with the buttons for spending, income, transfers, investments and the ones that are not sure.
+- **Export CSV** downloads the transactions that are listed.
+- Pick a category to see what it came to in the period, its usual month, and the merchants inside it.
+
+## Showing only some accounts
+
+Select **All accounts** and uncheck the ones you don't want to see. This only changes what the Spending page shows. Your transactions stay as they are, and other pages still use every account. The page names the hidden accounts; **Show all accounts** brings them back. The choice is remembered on that device. A transfer to a hidden account is still a transfer, not spending.
 
 ## Asking the assistant about spending
 
@@ -35,20 +53,21 @@ Select **Ask AI** and ask, for example, "Why is Dining up?" or "Show my spending
 - Purchases, fees, and bills count.
 - A refund is subtracted from spending.
 - Transfers between your own accounts and credit card payments don't count, because the purchases on the card are already counted.
-- Income is shown under **Money in** on the **To review** tab, not mixed with spending. **Left over so far** on the **Activity** tab is the money that came in minus what you spent.
-- Purchases in another currency are shown separately and not converted.
+- Money you put into your own investments doesn't count.
+- Income is money you earned or were given. **Saved** is what you earned minus what you spent, so it includes money you invested.
+- Purchases in another currency are converted at that day's exchange rate. If there is no rate for the day, the purchase is left out of the totals and the page says so.
 
 ## Correcting it
 
-- On the **To review** tab, **Not counted** lists what was left out and why. If something is real spending, use the count option there. You can also choose whether payments to people count.
-- In **Money in**, you can mark an amount as a refund or as not income.
+- Select a transaction to see why it counts the way it does. Under **Counts as**, pick what it really was. You can change just that one, or everything with the same name.
+- Under **Rules and matches** on the **Transactions** tab you can choose whether payments to people count, and undo a match.
 - **Worth a look** points out things like unusual or duplicate-looking charges. Insights with a small **AI** mark are worded by AI from numbers the app worked out.
 
 ## Why a purchase is missing
 
 - Plaid transactions arrive only when you press **Sync transactions** or **Sync now**, and banks can be hours behind.
 - With Gmail alerts, the bank may not have sent an alert, or the email is waiting under review.
-- It may be under **Not counted**, or matched with the same purchase from another source.
+- It may be on an account you hid on the page, or matched with the same purchase from another source.
 
 ## Why chat can show a different total
 

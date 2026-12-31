@@ -6,8 +6,9 @@
  * - only spend rows count: not is_duplicate, spend_kind purchase (+) or
  *   refund (-). Card payments, transfers and other movements are left out.
  * - money in = spend_kind 'income'. Never subtracted from spend.
- * - totals, series and breakdowns use the primary currency only; other
- *   currencies are reported per currency and never added in (no FX here).
+ * - totals, series and breakdowns are in the primary currency; a row in
+ *   another one arrives converted at its own day's rate (fxRows.ts). With no
+ *   usable rate it is reported per currency and never added in.
  * - dates are calendar dates; "today" comes from the caller's IANA time zone.
  */
 import { merchantGroup } from './merchantGroup.js';
@@ -15,6 +16,7 @@ import type { SpendingDb } from './db.js';
 import {
   fromCents,
   loadSpendData,
+  type AccountFilter,
   toCategoryKey,
   toCents,
   type CustomCategoryRef,
@@ -106,6 +108,8 @@ export interface SpendingPeriod {
     cardLabel: string;
     pending: boolean;
     source: SpendingRowSource;
+    /** What the bank recorded, when `amount` was converted. */
+    original?: { amount: number; currency: string };
   }[];
   /** True when `transactions` was cut at MAX_PERIOD_TRANSACTIONS (newest kept). */
   transactionsTruncated: boolean;
@@ -118,6 +122,8 @@ export interface SpendingPeriod {
     source: SpendingRowSource;
   }[];
   otherCurrencies: { currency: string; spend: number; previousSpend: number | null; moneyIn: number }[];
+  /** What `totals` includes that was converted, in its own currency and in the primary one. */
+  converted: { currency: string; spend: number; spendConverted: number; moneyIn: number; moneyInConverted: number }[];
   customCategories: CustomCategoryRef[];
 }
 
@@ -175,7 +181,8 @@ export type PeriodRequest = {
  * - this_month: the same days of last month (month to date vs month to date)
  * - last_month: the full month before it
  * - year_to_date: 1 January to the same day last year
- * - last_30_days / last_90_days / custom: the same number of days just before
+ * - custom, whole calendar months: the same number of whole months just before
+ * - last_30_days / last_90_days / other custom: the same number of days just before
  */
 export function resolvePeriod(
   request: PeriodRequest,
@@ -236,7 +243,10 @@ export function resolvePeriod(
       if (period.days > MAX_PERIOD_DAYS) {
         return { ok: false, message: `The range can cover at most ${MAX_PERIOD_DAYS} days` };
       }
-      previous = range(addDays(period.from, -period.days), addDays(period.from, -1));
+      const [a, b] = [parts(period.from), parts(period.to)];
+      const wholeMonths = a.d === 1 && b.d === daysInMonth(b.y, b.m);
+      const months = (b.y - a.y) * 12 + (b.m - a.m) + 1;
+      previous = range(wholeMonths ? addMonths(period.from, -months) : addDays(period.from, -period.days), addDays(period.from, -1));
       break;
     }
   }
@@ -329,7 +339,7 @@ export function buildSpendingPeriod(
   const { period, previous } = resolved;
   const currency = primaryCurrency(data.accounts);
   const accountById = new Map(data.accounts.map((a) => [a.id, a]));
-  const currencyOf = (row: SpendRow) => (accountById.get(row.accountId)?.currency ?? '').toUpperCase();
+  const currencyOf = (row: SpendRow) => (row.currency ?? accountById.get(row.accountId)?.currency ?? '').toUpperCase();
   const customKeys = new Set(data.customCategories.map((c) => c.key));
 
   const known = data.rows.filter((r) => accountById.has(r.accountId));
@@ -421,6 +431,7 @@ export function buildSpendingPeriod(
     cardLabel: cardLabel(accountById.get(r.accountId)),
     pending: r.pending,
     source: r.source,
+    ...(r.original ? { original: r.original } : {}),
   }));
 
   const moneyIn = current
@@ -461,6 +472,29 @@ export function buildSpendingPeriod(
     }))
     .sort((a, b) => a.currency.localeCompare(b.currency));
 
+  const fx = new Map<string, { spend: number; spendConverted: number; moneyIn: number; moneyInConverted: number }>();
+  for (const r of current) {
+    if (!r.original || !(isSpend(r) || isIncome(r))) continue;
+    const agg = fx.get(r.original.currency) ?? { spend: 0, spendConverted: 0, moneyIn: 0, moneyInConverted: 0 };
+    if (isSpend(r)) {
+      agg.spend += toCents(r.original.amount);
+      agg.spendConverted += toCents(r.amount);
+    } else {
+      agg.moneyIn += Math.abs(toCents(r.original.amount));
+      agg.moneyInConverted += Math.abs(toCents(r.amount));
+    }
+    fx.set(r.original.currency, agg);
+  }
+  const converted = [...fx.entries()]
+    .map(([c, a]) => ({
+      currency: c,
+      spend: fromCents(a.spend),
+      spendConverted: fromCents(a.spendConverted),
+      moneyIn: fromCents(a.moneyIn),
+      moneyInConverted: fromCents(a.moneyInConverted),
+    }))
+    .sort((a, b) => a.currency.localeCompare(b.currency));
+
   return {
     currency,
     generatedAt: now.toISOString(),
@@ -478,6 +512,7 @@ export function buildSpendingPeriod(
     transactionsTruncated: currentSpend.length > MAX_PERIOD_TRANSACTIONS,
     moneyIn,
     otherCurrencies,
+    converted,
     customCategories: [...data.customCategories],
   };
 }
@@ -491,11 +526,12 @@ export async function loadSpendingPeriod(
   request: PeriodRequest,
   now: Date,
   tz: string,
+  exclude?: AccountFilter,
 ): Promise<LoadPeriodResult> {
   const timezone = isValidTimeZone(tz) ? tz : DEFAULT_TIMEZONE;
   const resolved = resolvePeriod(request, localDate(now, timezone));
   if (!resolved.ok) return resolved;
   const { period, previous } = resolved.value;
-  const data = await loadSpendData(db, userId, previous ? previous.from : period.from, period.to);
+  const data = await loadSpendData(db, userId, previous ? previous.from : period.from, period.to, { exclude });
   return { ok: true, value: buildSpendingPeriod(data, resolved.value, now, timezone) };
 }

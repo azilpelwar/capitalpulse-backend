@@ -487,6 +487,18 @@ functions:
     environment:
       FUNCTION_NAME: kb-sync
 
+  # Applies the current counting rules to transactions already stored, for every
+  # user. `yarn deploy:dev` invokes it after deploying; the daily run is a safety net.
+  spendingRules:
+    handler: dist/handlers/spendingRules.handler
+    timeout: 300
+    events:
+      - schedule:
+          rate: rate(1 day)
+          enabled: true
+    environment:
+      FUNCTION_NAME: spending-rules
+
   # Confirm or cancel a pending watchlist change. No model call.
   chatConfirm:
     handler: dist/handlers/confirm.handler
@@ -1745,6 +1757,50 @@ functions:
       # Month-by-month spending per category (same handler, routed by path).
       - http:
           path: /spending/monthly
+          method: get
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      # Every transaction with how it counts, what needs an answer, and the answer (same handler).
+      - http:
+          path: /spending/transactions
+          method: get
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /spending/transactions
+          method: put
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      # What the Overview shows beside the spending of a range (same handler).
+      - http:
+          path: /spending/review
           method: get
           authorizer:
             name: clerkAuthorizer

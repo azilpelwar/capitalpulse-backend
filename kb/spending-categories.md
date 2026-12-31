@@ -8,7 +8,7 @@ Purchases are sorted into categories automatically: Groceries, Dining, Transport
 
 ## Change a category
 
-On **Spending**, open the category on a purchase and pick another. It applies to every purchase from that merchant, past and future.
+On **Spending**, select a transaction and pick another category. It applies to every purchase from that merchant, past and future.
 
 ## Make your own
 

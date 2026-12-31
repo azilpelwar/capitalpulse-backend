@@ -14,6 +14,7 @@ import type { SpendingDb } from '../spending/db.js';
 import { corsHeaders, errorBody, INTERNAL_MESSAGE, json, parseJsonBody } from '../spending/http.js';
 import { loadRecurring, setCancelPlan } from '../spending/recurring.js';
 import { DEFAULT_TIMEZONE, isValidTimeZone } from '../spending/summary.js';
+import { parseExclude } from '../spending/rows.js';
 import { getAuthorizerUserId } from './auth.js';
 
 const CORS = corsHeaders('GET,POST,OPTIONS');
@@ -37,7 +38,7 @@ export async function handleSpendingRecurring(
     const db = deps.db ?? getAgentPool();
     if (event.httpMethod === 'GET') {
       if (query.include != null && query.include !== 'all') return invalid('include must be all');
-      return json(CORS, 200, await loadRecurring(db, userId, now, tz, query.include === 'all'));
+      return json(CORS, 200, await loadRecurring(db, userId, now, tz, query.include === 'all', parseExclude(query.exclude)));
     }
     if (event.httpMethod !== 'POST') return invalid('Unsupported request');
 

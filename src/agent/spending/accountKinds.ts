@@ -14,7 +14,7 @@
  *   investment   holdings, never spending; not imported as transactions
  *   none         not a statement (payslip, tax slip, receipt): not imported
  *
- * BUILT_IN_KINDS is what migration 030 seeds, and what is used when the table
+ * BUILT_IN_KINDS is what migrations 030 and 038 seed, and what is used when the table
  * can't be read. Rows in the table win.
  */
 import type { SpendingDb } from './db.js';
@@ -40,7 +40,7 @@ export const BUILT_IN_KINDS: readonly AccountKind[] = [
   { kind: 'mortgage', label: 'Mortgage', treatment: 'loan', keywords: ['mortgage'], sortOrder: 60 },
   { kind: 'loan', label: 'Loan', treatment: 'loan', keywords: ['loan', 'auto finance', 'car finance', 'lease'], sortOrder: 70 },
   { kind: 'bnpl', label: 'Buy now, pay later', treatment: 'loan', keywords: ['pay later', 'instalment plan', 'installment plan', 'pay in 4'], sortOrder: 80 },
-  { kind: 'investment', label: 'Investment', treatment: 'investment', keywords: ['investment', 'investing', 'brokerage', 'securities', 'mutual fund', 'self-directed', 'demat', 'portfolio', 'tfsa', 'tax free savings', 'rrsp', 'retirement savings', 'rrif', 'resp', 'education savings', 'fhsa', 'first home savings', 'gic', 'term deposit', 'retirement', 'pension', '401k', 'ira', 'isa'], sortOrder: 90 },
+  { kind: 'investment', label: 'Investment', treatment: 'investment', keywords: ['investment', 'investing', 'brokerage', 'securities', 'mutual fund', 'self-directed', 'demat', 'portfolio', 'tfsa', 'tax free savings', 'rrsp', 'retirement savings', 'rrif', 'resp', 'education savings', 'fhsa', 'first home savings', 'gic', 'term deposit', 'retirement', 'pension', '401k', 'ira', 'isa', 'mf utilities', 'mf utility', 'systematic investment', 'sip', 'nps trust', 'indian clearing corp', 'indian clearing corporation', 'iccl', 'nse clearing', 'nsccl', 'bse star mf'], sortOrder: 90 },
   { kind: 'not_statement', label: 'Not a statement', treatment: 'none', keywords: ['payslip', 'pay stub', 'pay statement', 'tax slip', 'receipt', 'invoice'], sortOrder: 100 },
 ];
 

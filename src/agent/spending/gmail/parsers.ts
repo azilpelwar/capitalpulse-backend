@@ -19,6 +19,7 @@
  *   another of your accounts, or names you as the sender.
  * - A card payment alert (RBC "Payment Made") -> payment on the card.
  */
+import { withoutBalance } from '../payeeName.js';
 import type { SpendKind } from '../plaidSync.js';
 
 export type AlertAccountType = 'credit_card' | 'checking' | 'savings';
@@ -565,7 +566,7 @@ export function parseAxis(input: ParseInput): ParseResult {
   if (!direction || !amount || !date) return { status: 'unmatched' };
 
   const { kind, merchant } = classifyIndianReference(info, direction);
-  const description = (info || (direction === 'debit' ? 'Debit' : 'Credit')).slice(0, 200);
+  const description = withoutBalance(info || (direction === 'debit' ? 'Debit' : 'Credit')).slice(0, 200);
   return {
     status: 'parsed',
     parser,
@@ -613,7 +614,7 @@ export function parseHdfc(input: ParseInput): ParseResult {
       kind: 'income',
       date,
       merchant: null,
-      description: (info || 'Deposit').slice(0, 200),
+      description: withoutBalance(info || 'Deposit').slice(0, 200),
     },
   };
 }

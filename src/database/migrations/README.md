@@ -57,7 +57,8 @@ Postgres container only — never against a real database).
 | 35 | `035_account_reported_totals.sql` | 035 | Apply before deploying the backend and before pushing the market-data image: account totals as reported by the institution, and holdings.price_as_of, for the accuracy checks |
 | 36 | `036_us_broker_names.sql` | 036 | Data only: more names for US brokers, for search and for recognising transfers to them. Safe before or after the deploy |
 | 37 | `037_statement_part_balances.sql` | 037 | Apply before deploying the backend: the opening and closing balance read from each PDF statement, so the statements next to one can settle a failed balance check |
-| 38 | `039_account_balance_history.sql` | 039 | Can be applied at any time, before or after a deploy: a trigger keeps each account's balance per day |
+| 38 | `038_transaction_choices.sql` | 038 | Apply before deploying the backend: how one transaction counts (the user's answer), 'investment' as an answer, and the names India's fund payments print on bank lines |
+| 39 | `039_account_balance_history.sql` | 039 | Can be applied at any time, before or after a deploy: a trigger keeps each account's balance per day |
 <!-- migration-apply-order:end -->
 
 pgvector 0.8.0 installed on the dev Postgres (PG 15, EC2) on 2026-10-28; created by the `postgres` superuser, so migration 005's `CREATE EXTENSION IF NOT EXISTS vector` is a no-op for `portfolio_user`.

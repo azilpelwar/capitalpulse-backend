@@ -17,7 +17,7 @@ import { z } from 'zod';
 import { getAgentPool } from '../db.js';
 import { isCategoryKey, isSpendingCategory, normalizeMerchantKey } from '../spending/categories.js';
 import { withTransaction, type SpendingDb, type SpendingPool } from '../spending/db.js';
-import { setPayeeRule } from '../spending/payees.js';
+import { setPayeeRule, TREAT_AS } from '../spending/payees.js';
 import { applyPayeeRulesForUser } from '../spending/reconcile.js';
 import { corsHeaders, errorBody, INTERNAL_MESSAGE, json, parseJsonBody } from '../spending/http.js';
 import { recategorizeUserRows } from '../spending/recategorize.js';
@@ -36,7 +36,7 @@ const PayeeSchema = z
   .object({
     merchant: z.string().trim().min(1).max(200),
     direction: z.enum(['debit', 'credit']),
-    treatAs: z.enum(['count', 'leave_out', 'refund']),
+    treatAs: z.enum(TREAT_AS),
   })
   .strict();
 

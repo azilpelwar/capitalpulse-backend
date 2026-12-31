@@ -5,15 +5,16 @@
  * - Only spend rows count: not flagged is_duplicate, spend_kind purchase (+) or refund
  *   (−). Card payments, transfers and other movements are left out.
  * - Primary currency = the most common currency among the user's card
- *   accounts (CAD when none / on a tie that includes CAD). Every total,
- *   byCategory, byCard, daily and recent uses primary-currency rows only.
- *   Other currencies are reported per currency in otherCurrencies and are
- *   never added to the primary totals (no FX here).
+ *   accounts (CAD when none / on a tie that includes CAD). Rows in another
+ *   currency are converted at their own day's rate before they get here
+ *   (fxRows.ts). A row with no usable rate stays in its own currency and is
+ *   reported per currency in otherCurrencies, never added to the totals.
  * - Day / week / month boundaries use the caller's IANA time zone. Rows carry
  *   a calendar date (DATE column), compared against "today" in that zone.
  */
 import { toCategoryKey } from './categories.js';
 import { loadCustomCategories, toIsoOrNull, type CustomCategory, type SpendingDb } from './db.js';
+import { convertRows, type Convertible } from './fxRows.js';
 import type { SpendKind } from './plaidSync.js';
 
 export type SpendingSourceStatus = 'ok' | 'error' | 'login_required';
@@ -85,7 +86,7 @@ export interface SpendingSummary {
   };
 }
 
-export type SummaryRow = {
+export type SummaryRow = Convertible & {
   id: string;
   /** Calendar date 'YYYY-MM-DD'. */
   date: string;
@@ -108,6 +109,8 @@ export type SummaryAccount = {
   currency: string;
   /** Plaid accounts always show; Gmail / statement accounts only with spend this month. */
   source?: SpendingRowSource;
+  /** A kind from account_kinds. */
+  accountType?: string;
 };
 
 export type SummarySource = SpendingSummary['sources'][number];
@@ -223,7 +226,7 @@ export function buildSpendingSummary(
   const currency = primaryCurrency(accounts);
   const accountById = new Map(accounts.map((a) => [a.id, a]));
   const currencyOf = (row: SummaryRow) =>
-    (accountById.get(row.accountId)?.currency ?? '').toUpperCase();
+    (row.currency ?? accountById.get(row.accountId)?.currency ?? '').toUpperCase();
 
   const known = rows.filter((r) => accountById.has(r.accountId) && r.date <= w.today);
   const spend = known.filter(isSpend);
@@ -263,7 +266,7 @@ export function buildSpendingSummary(
 
   const byCardMap = new Map<string, { cents: number; count: number }>();
   for (const a of accounts) {
-    if ((a.currency || '').toUpperCase() === currency) byCardMap.set(a.id, { cents: 0, count: 0 });
+    if ((a.currency || '').toUpperCase() === currency || monthRows.some((r) => r.accountId === a.id)) byCardMap.set(a.id, { cents: 0, count: 0 });
   }
   for (const r of monthRows) {
     const agg = byCardMap.get(r.accountId);
@@ -442,7 +445,7 @@ export async function loadSpendingSummary(
       ORDER BY bt.transaction_date DESC, bt.created_at DESC`,
     [userId, from],
   );
-  const rows: SummaryRow[] = (rowsResult.rows as Array<Record<string, unknown>>).map((r) => {
+  const loaded: SummaryRow[] = (rowsResult.rows as Array<Record<string, unknown>>).map((r) => {
     const amount = Number(r.amount);
     return {
       id: String(r.id),
@@ -458,6 +461,8 @@ export async function loadSpendingSummary(
       createdAt: toIsoOrNull(r.created_at),
     };
   });
+  const currencyById = new Map(accounts.map((a) => [a.id, a.currency]));
+  const rows = await convertRows(db, loaded, (r) => currencyById.get(r.accountId) ?? '', primaryCurrency(accounts));
 
   const itemsResult = await db.query(
     `SELECT institution_name, status, last_sync

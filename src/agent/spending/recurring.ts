@@ -30,6 +30,7 @@ import { addMonths, daysBetween, merchantGroupKey } from './periods.js';
 import {
   fromCents,
   loadSpendData,
+  type AccountFilter,
   toCategoryKey,
   toCents,
   type CustomCategoryRef,
@@ -1092,10 +1093,11 @@ export async function loadRecurring(
   now: Date,
   tz: string,
   includeAll = false,
+  exclude?: AccountFilter,
 ): Promise<RecurringResponse> {
   const timezone = isValidTimeZone(tz) ? tz : DEFAULT_TIMEZONE;
   const today = localDate(now, timezone);
-  const data = await loadSpendData(db, userId, addDays(today, -RECURRING_LOOKBACK_DAYS), today);
+  const data = await loadSpendData(db, userId, addDays(today, -RECURRING_LOOKBACK_DAYS), today, { convert: false, exclude });
   const plans = await loadCancelPlans(db, userId);
   const prefs = await loadInsightPreferenceSets(db, userId);
   return buildInsights(data, now, timezone, { plans, ...prefs, includeAll });
@@ -1123,7 +1125,7 @@ export async function setCancelPlan(
   }
   const timezone = isValidTimeZone(tz) ? tz : DEFAULT_TIMEZONE;
   const today = localDate(now, timezone);
-  const data = await loadSpendData(db, userId, addDays(today, -RECURRING_LOOKBACK_DAYS), today);
+  const data = await loadSpendData(db, userId, addDays(today, -RECURRING_LOOKBACK_DAYS), today, { convert: false });
   const all = detectRecurring(data, today);
   const series = all.find((s) => s.id === id) ?? all.find((s) => s.aliasIds.includes(id));
   if (!series) return { ok: false, code: 'NOT_FOUND' };
