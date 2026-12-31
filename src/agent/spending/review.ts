@@ -66,6 +66,8 @@ export type StatementHole = {
   kind: 'gap' | 'before_first' | 'after_last';
   from: string;
   to: string;
+  /** The account stopped long before the others did, so it is likely no longer used: its days don't make a month incomplete. */
+  dormant?: true;
 };
 
 export type SpendingReview = {
@@ -97,10 +99,15 @@ const round = (n: number) => Math.round(n * 100) / 100;
 
 type Account = SummaryAccount;
 
+/** An account whose statements end this long before the newest one of any account is likely no longer used. */
+const DORMANT_DAYS = 62;
+
 /** The days of `from`..`to` that an account's statements do not cover. Pure. */
 export function statementHoles(accounts: readonly Account[], covered: readonly AccountCoverage[], from: string, to: string): StatementHole[] {
   const byId = new Map(covered.map((c) => [c.accountId, c]));
   const out: StatementHole[] = [];
+  const known = new Set(accounts.map((a) => a.id));
+  const newest = covered.filter((c) => known.has(c.accountId)).reduce((m, c) => (c.to > m ? c.to : m), '');
   for (const a of accounts) {
     const c = byId.get(a.id);
     if (!c) continue;
@@ -108,7 +115,7 @@ export function statementHoles(accounts: readonly Account[], covered: readonly A
       const f = start > from ? start : from;
       const t = end < to ? end : to;
       if (f > t || (kind !== 'gap' && daysBetween(f, t) <= SLACK_DAYS)) return;
-      out.push({ accountId: a.id, label: cardLabel(a), kind, from: f, to: t });
+      out.push({ accountId: a.id, label: cardLabel(a), kind, from: f, to: t, ...(kind === 'after_last' && addDays(c.to, DORMANT_DAYS) < newest ? { dormant: true as const } : {}) });
     };
     for (const g of c.gaps) add('gap', g.from, g.to);
     // A linked account is read up to today; one read from statements ends with the last file.

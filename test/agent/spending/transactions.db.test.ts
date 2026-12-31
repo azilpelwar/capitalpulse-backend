@@ -450,4 +450,76 @@ describe('transactions route without a DB', () => {
     expect(await names('C$86')).toEqual(['2026-03-02']);
     expect((await get<TransactionList>({ category: 'bills' })).categories).toEqual(['bills', 'groceries']);
   });
+
+  it('counts money received over a transfer as a transfer, and asks about deposits that say nothing', async () => {
+    await load(CHEQUING, [
+      back('2026-03-01', 'E-TRANSFER RECEIVED EXAMPLE PERSON K7Q2ZD', 500),
+      back('2026-03-02', 'WIRE TRANSFER EXAMPLE PERSON 000111', 900),
+      back('2026-03-03', 'NEFT Cr-ABCD0000001-EXAMPLE PERSON', 800),
+      back('2026-03-04', 'NEFT Cr-ABCD0000001-EXAMPLE SOFTWARE PVT LTD', 700),
+      back('2026-03-05', 'NEFT Cr-ABCD0000001-EXAMPLE SOFTWARE PVT LTD SALARY', 5000),
+      back('2026-03-06', 'ATM CASH DEPOSIT 0042', 60),
+      back('2026-03-07', 'MOBILE CHEQUE DEPOSIT', 70),
+      back('2026-03-08', 'CANADA CARBON REBATE', 140),
+      back('2026-03-09', 'TAX REFUND', 300),
+      back('2026-03-10', 'INTEREST PAID', 3),
+      back('2026-03-11', 'MONTHLY FEE WAIVED', 16),
+      back('2026-03-12', 'AUTO SWEEP CREDIT', 400),
+      back('2026-03-13', 'EXAMPLE EMPLOYER PAYROLL', 2000),
+    ]);
+    const found = by(await get<TransactionList>());
+    expect(found).toMatchObject({
+      'E-TRANSFER RECEIVED EXAMPLE PERSON K7Q2ZD': ['transfer', 'transfer_in'],
+      'WIRE TRANSFER EXAMPLE PERSON 000111': ['transfer', 'transfer_in'],
+      'NEFT Cr-ABCD0000001-EXAMPLE PERSON': ['transfer', 'transfer_in'],
+      // A business may be paying the user: asked, not guessed.
+      'NEFT Cr-ABCD0000001-EXAMPLE SOFTWARE PVT LTD': ['unsure', 'unknown_transfer'],
+      'NEFT Cr-ABCD0000001-EXAMPLE SOFTWARE PVT LTD SALARY': ['income', 'default'],
+      'ATM CASH DEPOSIT 0042': ['unsure', 'unknown_transfer'],
+      'MOBILE CHEQUE DEPOSIT': ['unsure', 'unknown_transfer'],
+      'CANADA CARBON REBATE': ['income', 'default'],
+      'TAX REFUND': ['income', 'default'],
+      'INTEREST PAID': ['income', 'default'],
+      'MONTHLY FEE WAIVED': ['refund', 'default'],
+      'AUTO SWEEP CREDIT': ['investment', 'investing'],
+      'EXAMPLE EMPLOYER PAYROLL': ['income', 'default'],
+    });
+  });
+
+  it('corrects stored rows once a day, but never an answer', async () => {
+    await load(CHEQUING, [
+      back('2026-03-01', 'NEFT Cr-ABCD0000001-EXAMPLE PERSON', 500),
+      back('2026-03-02', 'NEFT Cr-ABCD0000001-SAMPLE FRIEND', 600),
+      out('2026-03-03', 'NEFT Dr-ABCD0000001-SAMPLE PAYEE', 50),
+      out('2026-03-04', 'E-TRANSFER SENT EXAMPLE PERSON K7Q2ZD', 40),
+    ]);
+    const rows = (await get<TransactionList>()).transactions;
+    await answer(rows.find((t) => t.amount === 600)!.id, 'count', 'one');
+    await c.query(`UPDATE bank_transactions SET spend_kind = CASE WHEN transaction_type = 'credit' THEN 'income' ELSE 'purchase' END WHERE user_id = $1`, [USER]);
+    await runSpendingRules({ pool: asDb(c) });
+    expect(Object.fromEntries((await get<TransactionList>()).transactions.map((t) => [t.amount, t.countsAs]))).toEqual({ 500: 'transfer', 600: 'income', 50: 'unsure', 40: 'spending' });
+  });
+
+  it('retires an old answer that covered every nameless wire, and keeps one that was about a single row', async () => {
+    await load(CHEQUING, [out('2026-03-01', 'WIRE TRANSFER 000123', 100), out('2026-03-02', 'WIRE TRANSFER 000124', 200), out('2026-03-03', 'BANK DRAFT 0042', 300)]);
+    await c.query(
+      `INSERT INTO payee_rules (user_id, payee_key, direction, treat_as) VALUES ($1, 'WIRE TRANSFER', 'debit', 'count'), ($1, 'BANK DRAFT', 'debit', 'leave_out')`,
+      [USER],
+    );
+    await c.query(`UPDATE bank_transactions SET spend_kind = CASE WHEN amount = 300 THEN 'transfer' ELSE 'purchase' END WHERE user_id = $1`, [USER]);
+    await runSpendingRules({ pool: asDb(c) });
+    const found = Object.fromEntries((await get<TransactionList>()).transactions.map((t) => [t.amount, [t.countsAs, t.reason]]));
+    expect(found).toEqual({ 100: ['unsure', 'unknown_transfer'], 200: ['unsure', 'unknown_transfer'], 300: ['transfer', 'you'] });
+    expect((await c.query(`SELECT 1 FROM payee_rules WHERE user_id = $1`, [USER])).rows).toEqual([]);
+  });
+
+  it("leaves a shop's other businesses alone, whatever the shop", async () => {
+    await load(CARD, [out('2026-03-01', 'ZORBLAX', 10), out('2026-03-02', 'ZORBLAX GAS', 20), out('2026-03-03', 'ZORBLAX PHARMACY', 30), out('2026-03-04', 'ZORBLAX SPRINGFIELD', 40)]);
+    const id = (await get<TransactionList>()).transactions.find((t) => t.description === 'ZORBLAX')!.id;
+    await change({ ids: [id], category: 'groceries', applyTo: 'all' });
+    await runSpendingRules({ pool: asDb(c) });
+    expect(Object.fromEntries((await get<TransactionList>()).transactions.map((t) => [t.description, t.category]))).toEqual({
+      ZORBLAX: 'groceries', 'ZORBLAX GAS': 'transport', 'ZORBLAX PHARMACY': 'health', 'ZORBLAX SPRINGFIELD': 'groceries',
+    });
+  });
 });

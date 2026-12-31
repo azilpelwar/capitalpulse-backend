@@ -33,6 +33,9 @@ describe('statementHoles', () => {
   });
 
   test('a linked account has no missing end, and an account with no records is not reported', () => {
+    // One account stopped long before the other: likely no longer used.
+    const two = statementHoles([acc('a', 'statement'), acc('b', 'statement')], [cov('a', '2026-01-01', '2026-03-10'), cov('b', '2026-01-01', '2026-12-20')], '2026-01-01', '2026-12-31');
+    expect(two.map((h) => [h.accountId, h.kind, h.dormant ?? false])).toEqual([['a', 'after_last', true], ['b', 'after_last', false]]);
     expect(statementHoles([acc('a', 'plaid'), acc('b', 'statement')], [cov('a', '2026-02-01', '2026-10-31')], '2026-01-01', '2026-12-31')).toEqual([]);
   });
 });

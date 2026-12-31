@@ -54,7 +54,9 @@ Select **Ask AI** and ask, for example, "Why is Dining up?" or "Show my spending
 - A refund is subtracted from spending.
 - Transfers between your own accounts and credit card payments don't count, because the purchases on the card are already counted.
 - Money you put into your own investments doesn't count.
-- Income is money you earned or were given. **Saved** is what you earned minus what you spent, so it includes money you invested.
+- Money you receive by transfer from a person counts as a transfer, not as income. Money you send to people counts as spending.
+- A cash or cheque deposit doesn't say where the money came from, so the page asks.
+- Income is money you earned: pay, benefits, interest and payments from the government, such as a tax refund or a rebate. **Saved** is what you earned minus what you spent, so it includes money you invested.
 - Purchases in another currency are converted at that day's exchange rate. If there is no rate for the day, the purchase is left out of the totals and the page says so.
 
 ## Correcting it

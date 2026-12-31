@@ -13,6 +13,7 @@
  * Merchant text is untrusted input. It is only matched against fixed keyword
  * lists here; it is never interpreted.
  */
+import { isGenericPayee } from './payeeName.js';
 import { isPersonTransfer } from './personTransfer.js';
 
 export const SPENDING_CATEGORIES = [
@@ -393,9 +394,21 @@ export function lookupMerchant(map: ReadonlyMap<string, string> | undefined, key
   return undefined;
 }
 
-/** "COSTCO GAS" has a rule of its own, so an answer about "COSTCO" is not about it. */
-function isAnotherShop(prefix: string, key: string): boolean {
-  return CATEGORY_RULES.some((rule) => rule.words.some((word) => word.startsWith(`${prefix} `) && containsWord(key, word)));
+/** Words that only say it is a shop, not what kind. */
+const SHOP_WORDS = new Set(['STORE', 'STORES', 'SHOP', 'SHOPS', 'OUTLET', 'MALL', 'CENTRE', 'CENTER']);
+
+/**
+ * "EXAMPLE GAS" and "EXAMPLE PHARMACY" sell something else than "EXAMPLE", so
+ * an answer about "EXAMPLE" is not about them; "EXAMPLE SPRINGFIELD" is the
+ * same shop. Told apart by the added words: they have a category of their own.
+ */
+export function isAnotherShop(prefix: string, key: string): boolean {
+  const added = key.slice(prefix.length + 1).split(' ').filter((w) => !SHOP_WORDS.has(w)).join(' ');
+  const usual = ruleCategory(prefix);
+  const own = ruleCategory(added);
+  if (own !== null) return own !== usual;
+  const whole = ruleCategory(key);
+  return added !== '' && whole !== null && usual !== null && whole !== usual;
 }
 
 /** Keyword rule category for a merchant, or null when no rule matches. */
@@ -451,7 +464,8 @@ export function resolveCategory(args: {
   keywordRules?: ReadonlyArray<KeywordRule>;
 }): CategoryDecision {
   const key = normalizeMerchantKey(args.merchant);
-  const override = lookupMerchant(args.overrides, key);
+  // A pick for one line that names nobody is not about the next one.
+  const override = isGenericPayee(key) ? undefined : lookupMerchant(args.overrides, key);
   if (isCategoryKey(override)) return { category: override, source: 'user' };
   const fromPlaid = mapPlaidCategory(args.plaid);
   if (fromPlaid) return { category: fromPlaid, source: 'plaid' };

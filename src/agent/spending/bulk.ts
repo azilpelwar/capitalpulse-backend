@@ -16,7 +16,7 @@ import { merchantGroup } from './merchantGroup.js';
 import { withTransaction, type SpendingDb, type SpendingPool } from './db.js';
 import { isGenericPayee } from './payeeName.js';
 import { TREAT_AS, type TreatAs } from './payees.js';
-import { isPersonTransfer, personTransferName } from './personTransfer.js';
+import { payeeOf } from './personTransfer.js';
 import { recategorizeUserRows } from './recategorize.js';
 import { applyPayeeRulesForUser } from './reconcile.js';
 
@@ -100,7 +100,7 @@ async function readPicked(db: SpendingDb, userId: string, ids: readonly string[]
 
 /** The name an answer about this row is saved under, or null when the row names nobody. */
 function payeeKey(row: Picked): string | null {
-  const payee = isPersonTransfer(row.description) ? personTransferName(row.description) : row.merchant;
+  const payee = payeeOf(row);
   return isGenericPayee(payee) ? null : normalizeMerchantKey(payee) || null;
 }
 

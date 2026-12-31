@@ -220,7 +220,7 @@ function fakeApi(messages: GmailMessage[]): FakeApi {
       [user],
     );
     expect(rows.rows).toEqual([
-      { external_id: 'd2', spend_kind: 'income', paired: false },
+      { external_id: 'd2', spend_kind: 'other', paired: false },
       { external_id: 'old1', spend_kind: 'transfer', paired: true },
       { external_id: 'p1', spend_kind: 'payment', paired: true },
       { external_id: 'w1', spend_kind: 'transfer', paired: true },
@@ -231,7 +231,8 @@ function fakeApi(messages: GmailMessage[]): FakeApi {
 
     const summary = await loadSpendingSummary(db, user, new Date(NOW), 'America/Toronto');
     expect(summary.month.total).toBe(0);
-    expect(summary.moneyIn.month).toEqual({ total: 900, count: 1 });
+    // A deposit notice that doesn't say what came in is asked about, not counted as earned.
+    expect(summary.moneyIn.month).toEqual({ total: 0, count: 0 });
 
     // Grouped review: the two "request registered" emails are one group; ignore it for good.
     const review = await handleGmail(gmailEvent('GET', '/gmail/review', user), { db });

@@ -54,6 +54,19 @@ Plaid Link (purpose 'spending')
   detail) are `other`, so a card's purchases are never counted a second time
   when the card is paid. Money in is `other` (income, deposits) unless Plaid
   gives it a spend category, which makes it a `refund`.
+- **Money in, read from the bank's text** (`creditKind`, statementKind.ts). Pay, benefits, interest and
+  government payments (also a tax refund or a carbon rebate) are income. A fee or a purchase given back is a
+  refund. A transfer (e-transfer, wire, NEFT, UPI) counts as a transfer, not as income, unless a business sent
+  it; that, and a cash or cheque deposit, is `unsure` and asked about. The user's answer always wins. Stored
+  rows follow after a deploy and once a day (`spendingRules`).
+- **Money out over a bank rail** (NEFT, RTGS, a wire) that is not a payment to a person by e-transfer is asked
+  about. Sweeps, term deposits and fund redemptions are the user's own investments, in both directions.
+- **Answers are about names.** A line that names nobody is answered alone. Older answers stored under such text
+  (`WIRE TRANSFER`) are removed: one that fits a single row becomes that row's answer, the rows of the others
+  are read from their text and asked about again.
+- **An alert and its charge at another amount** (`nearAlerts`, reconcile.ts): with names that agree, a charge up
+  to 4% away, or up to 20% (at most 25) higher, is the same purchase, and so are two charges that add up to the
+  alert. When only the amounts are close it is asked about.
 - **Payments to people.** An unpaired e-transfer (or Zelle, UPI P2P...) to
   someone else is a `purchase`, from any source, named without its changing
   reference code ("E-transfer EXAMPLE PERSON"). One that was cancelled or

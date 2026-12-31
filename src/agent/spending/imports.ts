@@ -526,7 +526,7 @@ const isoDay = (n: number) => new Date(n * 86_400_000).toISOString().slice(0, 10
  * taken from the first and last row is not, because a quiet account has
  * nothing on its first and last days. Such a hole counts only when it is
  * longer than the account usually goes between transactions (`quietDays`,
- * at least 10 days).
+ * at least 14 days).
  */
 export function findGaps(periods: readonly Period[], quietDays = 0): Gap[] {
   const sorted = [...periods].sort((a, b) => a.from.localeCompare(b.from) || a.to.localeCompare(b.to));
@@ -536,7 +536,7 @@ export function findGaps(periods: readonly Period[], quietDays = 0): Gap[] {
     const [from, to] = [dayNumber(p.from), dayNumber(p.to)];
     if (end !== null) {
       const hole = from - end.day - 1;
-      const allowed = end.printed && p.printed ? 3 : Math.max(10, Math.min(60, quietDays));
+      const allowed = end.printed && p.printed ? 3 : Math.max(14, Math.min(60, quietDays));
       if (hole > allowed) gaps.push({ from: isoDay(end.day + 1), to: isoDay(from - 1) });
     }
     if (end === null || to > end.day) end = { day: to, printed: p.printed === true };
@@ -544,12 +544,12 @@ export function findGaps(periods: readonly Period[], quietDays = 0): Gap[] {
   return gaps;
 }
 
-/** Three times the usual number of days between days that have a transaction. */
+/** How long the account goes without a transaction: three times the usual step, or nearly the longest one. */
 export function quietDaysOf(dates: readonly string[]): number {
   const days = [...new Set(dates)].map(dayNumber).sort((a, b) => a - b);
   if (days.length < 4) return 0;
   const steps = days.slice(1).map((d, i) => d - days[i]!).sort((a, b) => a - b);
-  return 3 * steps[Math.floor(steps.length / 2)]!;
+  return Math.max(3 * steps[Math.floor(steps.length / 2)]!, steps[Math.floor((steps.length - 1) * 0.95)]!);
 }
 
 export type ImportAccountView = {

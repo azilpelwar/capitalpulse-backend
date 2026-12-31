@@ -46,7 +46,13 @@ export function railPayee(text: string, direction: 'debit' | 'credit'): { name: 
   return { name: `${rail} ${direction === 'debit' ? 'transfer' : 'received'}`, named: false };
 }
 
+/** Ordinary words too: on their own they can be a shop's name ("The Order", "Direct Auto"). */
+const ORDINARY = new Set(
+  'THE OF AND ON IN TO BY FROM VIA NO ORDER DIRECT AUTO WEB BRANCH OTHER BILL PAY PAID STANDING INTERNAL EXTERNAL DOMESTIC INTERNATIONAL INSTRUCTION SCHEDULED ELECTRONIC PRE MEMO OUT'.split(' '),
+);
+
 /** True when every word is about moving money, so the name could be anybody. */
 export function isGenericPayee(name: string): boolean {
-  return letterWords(name).every((w) => w.length < 2 || RAIL_WORDS.has(w.toUpperCase()));
+  const words = letterWords(name).filter((w) => w.length >= 2);
+  return words.every((w) => RAIL_WORDS.has(w)) && (words.length === 0 || words.some((w) => !ORDINARY.has(w)));
 }

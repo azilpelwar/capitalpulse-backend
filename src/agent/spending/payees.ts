@@ -13,10 +13,10 @@ import { isOwedAccount, loadAccountKinds, treatmentOf } from './accountKinds.js'
 import { normalizeMerchantKey, resolveCategory } from './categories.js';
 import { loadCategoryContext, withTransaction, type SpendingDb, type SpendingPool } from './db.js';
 import { loadOwnMoneyHints } from './ownMoney.js';
-import { isAutomaticDebit, railPayee } from './payeeName.js';
-import { isPersonTransfer, isReturnedTransfer, personTransferName } from './personTransfer.js';
+import { isAutomaticDebit, isGenericPayee, railPayee } from './payeeName.js';
+import { isPersonTransfer, isReturnedTransfer, stablePeople } from './personTransfer.js';
 import type { SpendKind } from './plaidSync.js';
-import { isMoneyBack, movesOwnMoney } from './statementKind.js';
+import { creditKind, movesBetweenAccounts, movesOwnMoney, statementSpendKind } from './statementKind.js';
 
 export type Direction = 'debit' | 'credit';
 export const TREAT_AS = ['count', 'leave_out', 'refund', 'investment'] as const;
@@ -38,7 +38,10 @@ export function payeeRule(rules: PayeeRules, direction: Direction, key: string):
   const words = key.split(' ');
   for (let n = words.length; n >= 1; n -= 1) {
     if (n === 1 && words.length > 1) break;
-    const hit = rules.get(`${direction}|${words.slice(0, n).join(' ')}`);
+    const name = words.slice(0, n).join(' ');
+    // An answer kept under a name that names nobody ("WIRE TRANSFER") says nothing about this payment.
+    if (isGenericPayee(name)) continue;
+    const hit = rules.get(`${direction}|${name}`);
     if (hit) return hit;
   }
   return undefined;
@@ -80,14 +83,70 @@ export function payeeKind(row: PayeeRow, rules: PayeeRules): SpendKind {
     if (row.fromText && row.kind === 'other' && !row.ownInvesting && !row.toSelf && isAutomaticDebit(row.description)) return 'purchase';
     // Money sent to a person who is the account holder went to their own account elsewhere: nothing was spent.
     if (row.toSelf && isPersonTransfer(row.description) && row.kind === 'purchase') return 'transfer';
+    // A rail that names no shop moved money; whether it was spent is asked.
+    if (row.fromText && row.kind === 'purchase' && movesBetweenAccounts(row.description)) return row.toSelf ? 'transfer' : 'other';
     if (!isPersonTransfer(row.description) || row.toSelf || (row.kind !== 'other' && row.kind !== 'purchase')) return row.kind;
     return rules.get(`debit|${PEOPLE_DEFAULT}`) === 'leave_out' ? 'other' : 'purchase';
   }
   if (row.isCard) return rule ? (rule === 'leave_out' ? 'payment' : 'refund') : row.kind;
   if (rule) return rule === 'count' ? 'income' : rule === 'refund' ? 'refund' : 'transfer';
   if (row.ownInvesting && row.kind === 'income') return 'other';
-  if (row.fromText && row.kind === 'income' && isMoneyBack(row.description)) return 'refund';
+  if (row.fromText && row.kind !== 'payment' && !row.toSelf) {
+    const read = creditKind(row.description);
+    // Money the text calls a transfer, or a deposit that doesn't say what it is, isn't earned.
+    if (row.kind === 'income' || (row.kind === 'refund' && read === 'income') || (row.kind === 'other' && read === 'income' && !row.ownInvesting)) return read;
+  }
   return row.kind === 'other' && isReturnedTransfer(row.description) ? 'refund' : row.kind;
+}
+
+/**
+ * Answers saved under a name that names nobody, from before each such line was
+ * asked about by itself. One answer covered every wire. An answer that fits a
+ * single row stays, as that row's own; the others go, and their rows are read
+ * from the bank's text again. Rows with an answer of their own keep it.
+ */
+async function retireNamelessRules(db: SpendingDb, userId: string): Promise<void> {
+  const stale = [...(await loadPayeeRules(db, userId))].filter(([id]) => {
+    const key = id.slice(id.indexOf('|') + 1);
+    return key !== PEOPLE_DEFAULT && isGenericPayee(key);
+  });
+  if (stale.length === 0) return;
+  const kinds = await loadAccountKinds(db);
+  const ownMoney = await loadOwnMoneyHints(db, kinds, userId);
+  const r = await db.query(
+    `SELECT bt.id, bt.transaction_type, bt.amount, COALESCE(bt.description, '') AS description, COALESCE(bt.merchant_name, bt.description, '') AS merchant,
+            bt.source, ba.account_type
+       FROM bank_transactions bt
+       JOIN bank_accounts ba ON ba.id = bt.bank_account_id AND ba.user_id = bt.user_id
+      WHERE bt.user_id = $1 AND bt.source IN ('plaid', 'gmail', 'statement', 'shortcut') AND bt.paired_with IS NULL
+        AND bt.is_duplicate IS NOT TRUE AND bt.user_treat_as IS NULL`,
+    [userId],
+  );
+  const rows = (r.rows as Array<Record<string, unknown>>).map((x) => ({ ...x, id: String(x.id), direction: x.transaction_type === 'credit' ? 'credit' as const : 'debit' as const }) as {
+    id: string; direction: Direction; amount: unknown; description: string; merchant: string; source: string; account_type: string;
+  });
+  for (const [id, treatAs] of stale) {
+    const [direction, key] = [id.slice(0, id.indexOf('|')), id.slice(id.indexOf('|') + 1)];
+    const under = (name: string) => {
+      const k = normalizeMerchantKey(name);
+      return isGenericPayee(k) && (k === key || (key.includes(' ') && k.startsWith(`${key} `)));
+    };
+    const covered = rows.filter((x) => x.direction === direction && (under(x.merchant) || under(x.description)));
+    if (covered.length === 1) {
+      await db.query(`UPDATE bank_transactions SET user_treat_as = $3 WHERE user_id = $1 AND id = $2`, [userId, covered[0]!.id, treatAs]);
+    } else {
+      for (const x of covered) {
+        const kind = statementSpendKind(
+          treatmentOf(x.account_type, kinds),
+          { description: x.description || x.merchant, amount: Number(x.amount), direction: x.direction },
+          undefined,
+          ownMoney,
+        );
+        await db.query(`UPDATE bank_transactions SET spend_kind = $3, updated_at = CURRENT_TIMESTAMP WHERE user_id = $1 AND id = $2`, [userId, x.id, kind]);
+      }
+    }
+    await db.query(`DELETE FROM payee_rules WHERE user_id = $1 AND direction = $2 AND payee_key = $3`, [userId, direction, key]);
+  }
 }
 
 /** Bring one user's unpaired rows in line with the rules. Returns rows changed. */
@@ -96,6 +155,7 @@ export async function applyPayeeRules(
   userId: string,
   namesUser: (description: string) => boolean,
 ): Promise<number> {
+  await retireNamelessRules(db, userId);
   const rules = await loadPayeeRules(db, userId);
   const result = await db.query(
     `SELECT bt.id, bt.transaction_type, bt.spend_kind, bt.merchant_name, COALESCE(bt.description, '') AS description,
@@ -109,6 +169,7 @@ export async function applyPayeeRules(
   );
   const kinds = await loadAccountKinds(db);
   const ownMoney = await loadOwnMoneyHints(db, kinds, userId);
+  const people = stablePeople((result.rows as Array<{ description: string }>).map((r) => String(r.description)));
   const changes: Array<{ id: string; kind: SpendKind; payee: string; description: string; kept: { category: string; source: string } | null }> = [];
   for (const r of result.rows as Array<Record<string, unknown>>) {
     const description = String(r.description);
@@ -118,7 +179,7 @@ export async function applyPayeeRules(
     // Plaid sends a clean name. An alert or a statement line can be a payment reference with the name inside.
     const rail = !person && r.source !== 'plaid' && (r.merchant_name == null || r.merchant_name === description);
     const payee = person
-      ? personTransferName(description)
+      ? people(description)
       : rail
         ? railPayee(description, direction).name
         : String(r.merchant_name ?? description);

@@ -123,6 +123,9 @@ describe('findGaps', () => {
     // An account used about once a month is not flagged for a five-week pause.
     expect(findGaps([p('2026-01-03', '2026-01-27', false), p('2026-03-05', '2026-03-26', false)], 60)).toEqual([]);
   });
+  it('two files with an ordinary quiet stretch between them are not a gap', () => {
+    expect(findGaps([p('2026-01-03', '2026-01-27', false), p('2026-02-08', '2026-02-26', false)], 3)).toEqual([]);
+  });
   it('quietDaysOf is three times the usual spacing', () => {
     expect(quietDaysOf(['2026-01-01', '2026-01-08', '2026-01-15', '2026-01-22', '2026-01-29'])).toBe(21);
     expect(quietDaysOf(['2026-01-01', '2026-01-02'])).toBe(0);

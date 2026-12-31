@@ -1,3 +1,4 @@
+import { stablePeople } from '../../../src/agent/spending/personTransfer';
 /**
  * Rules that must hold for people, banks, brokers and currencies nobody here
  * has seen. Names, merchants and amounts are invented; where a test needs a
@@ -152,5 +153,13 @@ describe('dates and currencies in alerts', () => {
     expect(await homeCurrency(db('USD', 'INR'), 'u')).toBe('USD');
     expect(await homeCurrency(db(null, 'INR'), 'u')).toBe('INR');
     expect(await homeCurrency(db(null, null), 'u')).toBe('CAD');
+  });
+});
+
+describe('stablePeople', () => {
+  it('knows a reference code made of letters only by the codes on the same person\'s other lines', () => {
+    const lines = ['E-TRANSFER SENT EXAMPLE PERSON K7Q2ZD', 'E-TRANSFER SENT EXAMPLE PERSON QWZXPL', 'E-TRANSFER SENT SAMPLE MARTIN'];
+    const name = stablePeople(lines);
+    expect(lines.map(name)).toEqual(['E-transfer EXAMPLE PERSON', 'E-transfer EXAMPLE PERSON', 'E-transfer SAMPLE MARTIN']);
   });
 });

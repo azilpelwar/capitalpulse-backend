@@ -13,7 +13,7 @@ import type { SpendingDb, SpendingPool } from './db.js';
 import { isGenericPayee } from './payeeName.js';
 import { setPayeeRule, setRowChoice, type TreatAs } from './payees.js';
 import { isIsoDate, merchantGroupKey } from './periods.js';
-import { personTransferName, isPersonTransfer } from './personTransfer.js';
+import { payeeOf } from './personTransfer.js';
 import { applyPayeeRulesForUser } from './reconcile.js';
 import { fromCents, loadSpendData, parseExclude, toCategoryKey, toCents, type AccountFilter, type SpendData, type SpendRow } from './rows.js';
 import { cardLabel, primaryCurrency, type SpendingRowSource } from './summary.js';
@@ -342,7 +342,7 @@ export async function setCountsAs(
   const row = found.rows[0] as { merchant: string; description: string; transaction_type: string } | undefined;
   if (!row) return null;
   const apply = (db: SpendingDb) => applyPayeeRulesForUser(db, userId);
-  const payee = isPersonTransfer(row.description) ? personTransferName(row.description) : row.merchant;
+  const payee = payeeOf(row);
   if (applyTo === 'all' && !isGenericPayee(payee)) {
     const updated = await setPayeeRule(pool, userId, payee, row.transaction_type === 'credit' ? 'credit' : 'debit', treatAs, async (db) => {
       // This row follows its payee from now on.

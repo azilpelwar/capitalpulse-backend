@@ -10,7 +10,7 @@ import { getAgentPool } from '../db.js';
 import { withTransaction, type SpendingPool } from '../spending/db.js';
 import { settleCurrency } from '../spending/currencyChoice.js';
 import { recategorizeUserRows } from '../spending/recategorize.js';
-import { applyPayeeRulesForUser } from '../spending/reconcile.js';
+import { applyPayeeRulesForUser, reconcileUser } from '../spending/reconcile.js';
 
 export type SpendingRulesResult = { users: number; changed: number; failed: number };
 
@@ -24,7 +24,9 @@ export async function runSpendingRules(deps: { pool?: SpendingPool } = {}): Prom
         pool,
         async (db) => {
           await settleCurrency(db, userId);
-          return (await applyPayeeRulesForUser(db, userId)) + (await recategorizeUserRows(db, userId));
+          const counted = await applyPayeeRulesForUser(db, userId);
+          // Matching rules get better too: look at every stored row again.
+          return counted + (await reconcileUser(db, userId, '1970-01-01')) + (await recategorizeUserRows(db, userId));
         },
       );
     } catch (error) {

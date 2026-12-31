@@ -47,7 +47,7 @@ import {
   type SummaryAccount,
 } from './summary.js';
 
-export const CADENCES = ['weekly', 'monthly', 'quarterly', 'yearly'] as const;
+export const CADENCES = ['weekly', 'biweekly', 'monthly', 'quarterly', 'yearly'] as const;
 export type Cadence = (typeof CADENCES)[number];
 
 type CadenceSpec = {
@@ -64,6 +64,7 @@ type CadenceSpec = {
 
 const SPECS: readonly CadenceSpec[] = [
   { cadence: 'weekly', min: 5, max: 9, nominal: 7, perYear: 52, minCharges: 4, grace: 5 },
+  { cadence: 'biweekly', min: 12, max: 16, nominal: 14, perYear: 26, minCharges: 4, grace: 6 },
   { cadence: 'monthly', min: 26, max: 35, nominal: 30, perYear: 12, minCharges: 3, grace: 8 },
   { cadence: 'quarterly', min: 80, max: 102, nominal: 91, perYear: 4, minCharges: 3, grace: 14 },
   { cadence: 'yearly', min: 350, max: 380, nominal: 365, perYear: 1, minCharges: 2, grace: 21 },
@@ -76,6 +77,13 @@ const VARIABLE_GAP_DRIFT_DAYS = 4;
 /** A bill that moves stays within this band around its median. */
 const VARIABLE_MIN_RATIO = 0.4;
 const VARIABLE_MAX_RATIO = 2.5;
+
+/** A run of this many charges is a pattern even when its amounts swing. */
+const LONG_RUN = 6;
+/** A monthly payment somebody makes by hand lands within this many days of its usual day. */
+const HAND_PAID_DRIFT_DAYS = 9;
+/** A monthly bill with changing amounts lands within this many days of it. */
+const BILL_DRIFT_DAYS = 5;
 
 function specOf(cadence: Cadence): CadenceSpec {
   return SPECS.find((s) => s.cadence === cadence) as CadenceSpec;
@@ -271,6 +279,35 @@ export function fitCadence(dates: readonly string[]): Cadence | null {
   return null;
 }
 
+/**
+ * One charge a month whatever the day: each lies within `drift` days of a
+ * line of equal months. Two charges in one month don't fit, and one month in
+ * ten may be missing. Rent sent by hand moves around more than a gap between
+ * two charges allows.
+ */
+export function fitsMonths(dates: readonly string[], drift: number, minCharges: number): boolean {
+  if (dates.length < minCharges) return false;
+  const month = 365.25 / 12;
+  const days = dates.map((d) => gap(dates[0] as string, d));
+  for (let start = -drift; start <= drift; start += 1) {
+    const at = days.map((d) => Math.round((d - start) / month));
+    const steps = at.slice(1).map((n, i) => n - (at[i] as number));
+    if (steps.some((s) => s !== 1 && s !== 2) || steps.filter((s) => s === 2).length > Math.floor(steps.length / 10)) continue;
+    if (days.every((d, i) => Math.abs(d - start - (at[i] as number) * month) <= drift)) return true;
+  }
+  return false;
+}
+
+/** fitCadence, or a monthly charge whose day moves: at one price, or a bill over a long run. */
+function rhythm(charges: readonly Charge[]): Cadence | null {
+  const dates = charges.map((c) => c.date);
+  const exact = fitCadence(dates);
+  if (exact) return exact;
+  const steady = charges.slice(1).filter((c, i) => samePrice(c.amount, (charges[i] as Charge).amount)).length >= (charges.length - 1) * 0.75;
+  if (steady && fitsMonths(dates, HAND_PAID_DRIFT_DAYS, 4)) return 'monthly';
+  return fitsMonths(dates, BILL_DRIFT_DAYS, LONG_RUN) ? 'monthly' : null;
+}
+
 /** One charge per (date, amount): a double charge must not break the rhythm. */
 function distinctCharges(charges: readonly Charge[]): Charge[] {
   const seen = new Set<string>();
@@ -292,10 +329,12 @@ function amountType(charges: readonly Charge[], cadence: Cadence): 'fixed' | 'va
   }
   const transitions = amounts.length - 1;
   if (changes <= Math.max(1, Math.floor(transitions * 0.25)) && changes < transitions) return 'fixed';
-  // A weekly habit with a different amount each time is shopping, not a bill.
-  if (cadence === 'weekly') return null;
+  // A habit every week or two with a different amount each time is shopping, not a bill.
+  if (cadence === 'weekly' || cadence === 'biweekly') return null;
   const mid = median(amounts);
-  return amounts.every((a) => a >= mid * VARIABLE_MIN_RATIO && a <= mid * VARIABLE_MAX_RATIO) ? 'variable' : null;
+  // A long run may swing more: heating costs a multiple in winter.
+  const wide = amounts.length >= LONG_RUN ? 2 : 1;
+  return amounts.every((a) => a >= (mid * VARIABLE_MIN_RATIO) / wide && a <= mid * VARIABLE_MAX_RATIO * wide) ? 'variable' : null;
 }
 
 /**
@@ -335,7 +374,8 @@ function plausible(series: RawSeries, merchantCharges: readonly Charge[]): boole
     const regular = gaps.every(
       (g) => Math.abs(g - spec.nominal) <= tolerance || Math.abs(g - 2 * spec.nominal) <= 2 * tolerance,
     );
-    if (!regular) return false;
+    const monthly = series.cadence === 'monthly' && fitsMonths(charges.map((c) => c.date), BILL_DRIFT_DAYS, LONG_RUN);
+    if (!regular && !monthly) return false;
   }
 
   if (longCadence) {
@@ -354,7 +394,7 @@ export function detectMerchantSeries(all: readonly Charge[]): RawSeries[] {
   if (charges.length < 2) return [];
 
   // 1. The whole merchant is one series (the usual case).
-  const whole = fitCadence(charges.map((c) => c.date));
+  const whole = rhythm(charges);
   if (whole) {
     const type = amountType(charges, whole);
     if (type) {
@@ -375,7 +415,7 @@ export function detectMerchantSeries(all: readonly Charge[]): RawSeries[] {
   const used = new Set<string>();
   for (const cluster of clusters) {
     const sorted = [...cluster].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
-    const cadence = fitCadence(sorted.map((c) => c.date));
+    const cadence = rhythm(sorted);
     if (!cadence) continue;
     seeds.push({ cadence, amountType: 'fixed', charges: sorted });
     for (const c of sorted) used.add(c.id);
@@ -417,6 +457,7 @@ export function detectMerchantSeries(all: readonly Charge[]): RawSeries[] {
 
 function nextDate(date: string, cadence: Cadence): string {
   if (cadence === 'weekly') return addDays(date, 7);
+  if (cadence === 'biweekly') return addDays(date, 14);
   if (cadence === 'monthly') return addMonths(date, 1);
   if (cadence === 'quarterly') return addMonths(date, 3);
   return addMonths(date, 12);
@@ -490,11 +531,37 @@ function groupPurchases(input: DetectInput): Grouped[] {
     });
     groups.set(key, group);
   }
+  joinLongerNames(groups);
   takeOutRefunds(input, [...groups.values()]);
   for (const g of groups.values()) {
     g.charges.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.id < b.id ? -1 : 1));
   }
   return [...groups.values()].filter((g) => g.charges.length > 0);
+}
+
+/**
+ * A bank can add a city or a branch to a name it wrote without one before:
+ * "EXAMPLE TELECOM" and once "EXAMPLE TELECOM SPRINGFIELD". A name with one or
+ * two charges that only makes a known one longer joins it when its charges
+ * carry the other's rhythm on.
+ */
+function joinLongerNames(groups: Map<string, Grouped>): void {
+  const byDate = (list: readonly Charge[]) => [...list].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.id < b.id ? -1 : 1));
+  for (const [key, few] of [...groups]) {
+    if (few.charges.length > 2) continue;
+    const words = few.merchantKey.split(' ');
+    for (let n = words.length - 1; n >= 1; n -= 1) {
+      const known = groups.get(`${words.slice(0, n).join(' ')}|${few.currency}`);
+      if (!known || known.charges.length < 3) continue;
+      const ids = new Set(few.charges.map((c) => c.id));
+      const fits = detectMerchantSeries(byDate([...known.charges, ...few.charges])).some((s) => s.charges.filter((c) => ids.has(c.id)).length === ids.size && s.charges.length > ids.size + 1);
+      if (!fits) continue;
+      known.charges.push(...few.charges);
+      for (const [id, name] of few.names) known.names.set(id, name);
+      groups.delete(key);
+      break;
+    }
+  }
 }
 
 /** A refund belongs to a charge made up to this long before it... */
@@ -742,8 +809,10 @@ export function buildInsights(
 
     // New: only just long enough to be recognised, and the user's history
     // reaches back before it (otherwise everything looks new).
-    const extra = s.cadence === 'weekly' || s.cadence === 'monthly' ? 1 : 0;
-    const startedRecently = s.chargeCount <= spec.minCharges + extra;
+    const extra = s.cadence === 'yearly' || s.cadence === 'quarterly' ? 0 : 1;
+    // A price change or a missed month can restart a series the user has had for long.
+    const hadBefore = data.rows.some((r) => !r.isDuplicate && r.kind === 'purchase' && r.date < sub(s.firstChargeDate, 1) && r.date >= sub(s.firstChargeDate, 3 * spec.nominal) && merchantGroup(r.merchant).key === s.merchantKey);
+    const startedRecently = s.chargeCount <= spec.minCharges + extra && !hadBefore;
     const historyBefore = data.earliestDate !== null && data.earliestDate <= sub(s.firstChargeDate, spec.nominal);
     if (startedRecently && historyBefore) {
       push({
