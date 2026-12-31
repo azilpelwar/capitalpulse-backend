@@ -63,6 +63,15 @@ until `CAS_IMPORT_ENABLED=true`.
    `pending` with suggestion `kite`; the user confirms in Connections whether
    Kite already covers it (`coveredBy: 'kite'`, nothing written) or CAS should
    import it (`'cas'`). Other demat accounts import at once.
+   The match is checked again on every `GET /cas/status`, so an account
+   imported before Kite was connected is asked about too (`kiteQuestion` on
+   the account, attention `kite_overlap`); nothing is changed until the user
+   answers, and the answer is remembered (`suggested = 'kite'`). An account
+   is left to Kite only when Kite holds at least one of its shares (409
+   `KITE_DOES_NOT_HOLD` otherwise), because that takes its shares out of the
+   totals. A broker name of legal-form words only ("PRIVATE LIMITED", the
+   tail of a name that wrapped in the PDF) is treated as no name, and a later
+   statement that prints the name in full replaces it.
 8. **Prices:** shares use the nightly market-data job (`SYMBOL.NS` / `.BO`).
    Mutual funds (`MF:<amfi code>`) are priced daily from AMFI's NAV file
    (`casJob: nav`, 18:30 UTC Mon–Sat); bonds keep the statement price. The
@@ -89,7 +98,7 @@ The Connections card shows what to do. The cases it covers:
 
 | Route | What |
 | --- | --- |
-| `GET /cas/status` | identity summary (last 4 only), Gmail state, accounts (masked), last 20 imports, counts, `attention` codes |
+| `GET /cas/status` | identity summary (last 4 only), Gmail state, accounts (masked, with `kiteOverlap` / `kiteQuestion`), last 20 imports (with `senderDomain` and `superseded`), counts, `attention` codes. `wrong_password` is raised only for a statement that could hold something newer: an emailed CAMS / KFintech statement that did not open is `superseded` once a registrar statement ending on or after the day it arrived is imported |
 | `PUT /cas/identity {pan, dob?, holds?}` | save; a different PAN deletes all earlier CAS data first |
 | `DELETE /cas/identity` | delete identity, imports, accounts, folios, transactions, CAS holdings |
 | `POST /cas/cams-password` | generate and store a CAMS form password (returned once); or `{password}` to store the user's own (validated against CAMS rules, never returned) |

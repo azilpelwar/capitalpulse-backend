@@ -366,6 +366,102 @@ async function clean(c: Awaited<ReturnType<typeof openSpendingDb>>) {
     expect(kept.rows).toHaveLength(1);
   });
 
+  it('asks for a password only when an unopened email could be newer than what is imported', async () => {
+    const c = await openSpendingDb();
+    await clean(c);
+    const db = asDb(c);
+    await saveIdentity(db, USER, { pan: PAN, holds: 'mf' });
+    // Two old registrar emails that never opened, then a newer registrar statement uploaded and imported.
+    await c.query(
+      `INSERT INTO cas_imports (user_id, source, status, error_code, gmail_message_id, sender, received_at, cas_type, issuer, period_to) VALUES
+         ($1, 'gmail', 'wrong_password', 'WRONG_PASSWORD', 'old1', 'donotreply@camsonline.com', '2026-03-02', NULL, NULL, NULL),
+         ($1, 'gmail', 'wrong_password', 'WRONG_PASSWORD', 'old2', 'samfs@kfintech.com', '2026-06-10', NULL, NULL, NULL),
+         ($1, 'upload', 'imported', NULL, NULL, NULL, NULL, 'DETAILED', 'CAMS', '2026-12-20')`,
+      [USER],
+    );
+    await c.query(`UPDATE cas_imports SET created_at = '2026-12-21' WHERE user_id = $1 AND source = 'upload'`, [USER]);
+    let status = await casStatus(db, USER, Date.parse('2026-12-22T00:00:00Z'));
+    expect(status.attention).not.toContain('wrong_password');
+    expect(status.supersededStatements).toBe(2);
+    expect(status.imports.map((i) => [i.senderDomain, i.superseded, i.receivedAt?.slice(0, 10) ?? null])).toEqual([
+      [null, false, null],
+      ['kfintech.com', true, '2026-06-10'],
+      ['camsonline.com', true, '2026-03-02'],
+    ]);
+
+    // An email that arrived after the imported statement ends may hold something newer.
+    await c.query(
+      `INSERT INTO cas_imports (user_id, source, status, error_code, gmail_message_id, sender, received_at)
+       VALUES ($1, 'gmail', 'wrong_password', 'WRONG_PASSWORD', 'new1', 'donotreply@camsonline.com', '2026-12-28')`,
+      [USER],
+    );
+    status = await casStatus(db, USER, Date.parse('2026-12-29T00:00:00Z'));
+    expect(status.attention).toContain('wrong_password');
+    expect(status.imports[0]).toMatchObject({ senderDomain: 'camsonline.com', superseded: false });
+
+    // A depository statement proves nothing about registrar emails.
+    await c.query(`UPDATE cas_imports SET cas_type = NULL, issuer = 'CDSL' WHERE user_id = $1 AND source = 'upload'`, [USER]);
+    status = await casStatus(db, USER, Date.parse('2026-12-29T00:00:00Z'));
+    expect(status.supersededStatements).toBe(0);
+  });
+
+  it('asks about Kite when Kite is connected after the statement, and never hands Kite an account it does not hold', async () => {
+    const c = await openSpendingDb();
+    await clean(c);
+    const db = asDb(c);
+    await saveIdentity(db, USER, { pan: PAN, holds: 'demat' });
+    const pf = await c.query<{ id: number }>(`INSERT INTO portfolios (user_id, name) VALUES ($1, 'P') RETURNING id`, [USER]);
+    const statement = cas('2026-09-30', [
+      { ...demat('00000001', [['INE000000011', 'AAA', '10'], ['INE000000029', 'BBB', '5']]), brokerName: 'PRIVATE LIMITED' },
+      demat('00000002', [['INE000000037', 'CCC', '7']]),
+    ]);
+    await applyParsedCas(db, USER, await newImport(c), statement, '2026-12-21');
+    let status = await casStatus(db, USER);
+    expect(status.attention).not.toContain('kite_overlap');
+    // Only the tail of the broker's name survived in the PDF: no name is better than a wrong one.
+    expect(status.accounts.map((a) => a.brokerName)).toEqual([null, 'Example Broker']);
+    const names = await c.query<{ account_name: string }>(`SELECT DISTINCT account_name FROM holdings WHERE user_id = $1 AND broker_source = 'cas' ORDER BY 1`, [USER]);
+    expect(names.rows.map((r) => r.account_name)).toEqual(['Demat account ••0001', 'Example Broker ••0002']);
+
+    const put = (id: number, coveredBy: string) =>
+      handleCas(
+        { httpMethod: 'PUT', resource: '/cas/accounts/{id}', pathParameters: { id: String(id) }, body: JSON.stringify({ coveredBy }), requestContext: { authorizer: { userId: USER } } } as unknown as APIGatewayProxyEvent,
+        { db, env: { CAS_IMPORT_ENABLED: 'true' } as NodeJS.ProcessEnv },
+      );
+    const [first, second] = status.accounts as [typeof status.accounts[number], typeof status.accounts[number]];
+    // Kite is not connected: leaving the account to Kite would only take its shares out of the totals.
+    expect((await put(first.id, 'kite')).statusCode).toBe(409);
+    expect((await c.query(`SELECT 1 FROM holdings WHERE user_id = $1 AND broker_source = 'cas'`, [USER])).rows).toHaveLength(3);
+
+    // Kite is connected later and holds the first account's shares, with different units after trades.
+    await c.query(
+      `INSERT INTO holdings (user_id, portfolio_id, symbol, shares, average_price, current_price, currency, broker_source, isin)
+       VALUES ($1, $2, 'AAA', 12, 1, 1, 'INR', 'kite', 'INE000000011'), ($1, $2, 'BBB', 5, 1, 1, 'INR', 'kite', 'INE000000029')`,
+      [USER, pf.rows[0]!.id],
+    );
+    status = await casStatus(db, USER);
+    expect(status.attention).toContain('kite_overlap');
+    expect(status.accounts.map((a) => [a.kiteOverlap, a.kiteQuestion])).toEqual([[1, true], [null, false]]);
+    expect((await put(second.id, 'kite')).statusCode).toBe(409);
+
+    // "No, import from statement" is remembered: the question is not asked again.
+    expect((await put(first.id, 'cas')).statusCode).toBe(200);
+    status = await casStatus(db, USER);
+    expect(status.attention).not.toContain('kite_overlap');
+    expect(status.accounts[0]).toMatchObject({ coveredBy: 'cas', kiteQuestion: false, kiteOverlap: 1 });
+
+    // "Kite covers it" takes only that account's shares out of the statement holdings.
+    expect((await put(first.id, 'kite')).statusCode).toBe(200);
+    const left = await c.query<{ symbol: string }>(`SELECT symbol FROM holdings WHERE user_id = $1 AND broker_source = 'cas'`, [USER]);
+    expect(left.rows.map((r) => r.symbol)).toEqual(['CCC.NS']);
+
+    // A later statement that prints the name in full replaces the cut-off one.
+    const next = cas('2026-10-31', [{ ...demat('00000001', [['INE000000011', 'AAA', '10']]), brokerName: 'Example Securities Private Limited' }]);
+    await applyParsedCas(db, USER, await newImport(c), next, '2026-12-21');
+    expect((await casStatus(db, USER)).accounts[0]!.brokerName).toBe('Example Securities Private Limited');
+    await c.query(`DELETE FROM holdings WHERE user_id = $1`, [USER]);
+  });
+
   it('imports this user’s CDSL emails and silently skips another investor’s in the same inbox', async () => {
     const c = await openSpendingDb();
     await clean(c);
