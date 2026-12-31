@@ -223,4 +223,17 @@ describe('transactions route without a DB', () => {
     const other = await at('/spending/period', { preset: 'this_month', exclude: 'someone-elses-account' });
     expect(other.totals.spend).toBe(115);
   });
+
+  it('adds up to the same spending and income as the period, refunds included', async () => {
+    await load(CHEQUING, [out('2026-03-02', 'EXAMPLE GROCER', 80), back('2026-03-12', 'HEALTH/DENTAL CLAIM EXAMPLE INSURANCE', 30), back('2026-03-15', 'PAYROLL EXAMPLE WORKS', 900)]);
+    await load(CARD, [out('2026-03-03', 'SAMPLE CAFE', 75), back('2026-03-10', 'SAMPLE CAFE', 25)]);
+    const list = await get<TransactionList>({ from: '2026-03-01', to: '2026-03-31' });
+    const response = await handleSpendingPeriod(
+      httpEvent({ method: 'GET', path: '/spending/period', userId: USER, query: { preset: 'this_month' } }),
+      { db: asDb(c), now },
+    );
+    const { totals } = JSON.parse(response.body);
+    expect(list.transactions.filter((t) => t.countsAs === 'refund').length).toBeGreaterThan(0);
+    expect(list.totals).toEqual({ spending: totals.spend, income: totals.moneyIn });
+  });
 });
