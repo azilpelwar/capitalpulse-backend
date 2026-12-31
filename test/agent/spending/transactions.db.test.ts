@@ -4,6 +4,7 @@
  */
 import type { Client } from 'pg';
 import { handleSpendingPeriod } from '../../../src/agent/handlers/spendingPeriod';
+import { runSpendingRules } from '../../../src/agent/handlers/spendingRules';
 import { merchantGroupKey, type SpendingPeriod } from '../../../src/agent/spending/periods';
 import { reconcileUser } from '../../../src/agent/spending/reconcile';
 import { importStatementRows, type StatementAccountInput, type StatementRow } from '../../../src/agent/spending/statements';
@@ -235,5 +236,23 @@ describe('transactions route without a DB', () => {
     const { totals } = JSON.parse(response.body);
     expect(list.transactions.filter((t) => t.countsAs === 'refund').length).toBeGreaterThan(0);
     expect(list.totals).toEqual({ spending: totals.spend, income: totals.moneyIn });
+  });
+
+  it('brings rows stored under older rules up to date for every user, and keeps answers', async () => {
+    const rows = [out('2026-03-02', 'E-TRANSFER SENT ROBIN SAMPLE A1B2C3', 60), back('2026-03-16', 'HEALTH/DENTAL CLAIM EXAMPLE LIFE 000001', 120), out('2026-03-05', 'EXAMPLE GROCER', 40)];
+    await load(CHEQUING, rows);
+    await importStatementRows(asDb(c), SPEND_USER.B, CHEQUING, rows);
+    const kinds = async (userId: string) => by(await get<TransactionList>({}, userId));
+    const before = [await kinds(USER), await kinds(SPEND_USER.B)];
+    const grocer = (await get<TransactionList>()).transactions.find((t) => t.description === 'EXAMPLE GROCER')!;
+    await answer(grocer.id, 'leave_out', 'one');
+    // As an older release stored them.
+    await c.query(`UPDATE bank_transactions SET spend_kind = 'other' WHERE description LIKE 'E-TRANSFER%'`);
+    await c.query(`UPDATE bank_transactions SET spend_kind = 'income' WHERE description LIKE 'HEALTH%'`);
+
+    expect(await runSpendingRules({ pool: asDb(c) })).toMatchObject({ changed: 4, failed: 0 });
+    expect(await kinds(SPEND_USER.B)).toEqual(before[1]);
+    expect(await kinds(USER)).toEqual({ ...before[0], 'EXAMPLE GROCER': ['transfer', 'you'] });
+    expect(await runSpendingRules({ pool: asDb(c) })).toMatchObject({ changed: 0, failed: 0 });
   });
 });

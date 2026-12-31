@@ -246,6 +246,10 @@ no name, or a payment to a card that is not among the user's accounts.
 The user's own answer wins: one transaction (`bank_transactions.user_treat_as`,
 migration 038) first, then the payee (`payee_rules`), then the defaults.
 
+`spendingRules` applies the current rules to rows already stored, for every user:
+after `yarn deploy:dev` and once a day. So a better default reaches old
+transactions with no action from anyone.
+
 `exclude=<account ids>` on the page's endpoints leaves accounts out of that one
 answer. It is a view: nothing is stored, no other page or feed uses it. How a row
 counts is settled over all accounts first, so a transfer to a left-out account

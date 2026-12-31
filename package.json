@@ -16,7 +16,7 @@
     "db:ci-setup": "node scripts/db-ci-setup.js",
     "classify:fetch": "npm --prefix jobs/market-data run build && node jobs/market-data/dist/index.js fetch-sources",
     "build:cas": "scripts/build-cas-parser.sh",
-    "deploy:dev": "yarn build && yarn build:cas && serverless deploy --stage dev && serverless invoke --stage dev --function kbSync",
+    "deploy:dev": "yarn build && yarn build:cas && serverless deploy --stage dev && serverless invoke --stage dev --function kbSync && serverless invoke --stage dev --function spendingRules",
     "deploy:prod": "yarn build && serverless deploy --stage prod",
     "local": "serverless offline start",
     "lint": "eslint src/"
