@@ -66,7 +66,7 @@ export function buildSpendingMonthly(
   tz: string,
 ): SpendingMonthly {
   const timezone = isValidTimeZone(tz) ? tz : DEFAULT_TIMEZONE;
-  const currency = primaryCurrency(data.accounts);
+  const currency = primaryCurrency(data.accounts, data.pinnedCurrency);
   const accountById = new Map(data.accounts.map((a) => [a.id, a]));
   const customKeys = new Set(data.customCategories.map((c) => c.key));
   const start = monthlyStart(today, months);

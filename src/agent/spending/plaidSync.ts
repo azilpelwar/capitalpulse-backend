@@ -221,6 +221,7 @@ export function mapPlaidTransaction(
   } else {
     const decision = resolveCategory({
       merchant,
+      description,
       plaid: txn.personal_finance_category,
       overrides,
     });

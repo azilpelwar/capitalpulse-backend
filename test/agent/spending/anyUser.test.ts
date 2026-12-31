@@ -87,6 +87,21 @@ describe('own investments', () => {
   });
 });
 
+describe('money sent to the account holder', () => {
+  const sent: PayeeRow = { direction: 'debit', kind: 'purchase', description: 'E-TRANSFER REQUEST FULFILLED SAM SAMPLE AB12', payee: 'SAM SAMPLE', toSelf: true, isCard: false, fromText: true };
+
+  it('is a move between their own accounts, not spending', () => {
+    expect(payeeKind(sent, new Map())).toBe('transfer');
+    expect(payeeKind({ ...sent, fromText: false }, new Map())).toBe('transfer');
+  });
+
+  it('still counts for another person, for a shop that shares the name, and when the user says so', () => {
+    expect(payeeKind({ ...sent, toSelf: false }, new Map())).toBe('purchase');
+    expect(payeeKind({ ...sent, description: 'SAM SAMPLE BAKERY', payee: 'SAM SAMPLE BAKERY' }, new Map())).toBe('purchase');
+    expect(payeeKind(sent, new Map([['debit|SAM SAMPLE', 'count']]))).toBe('purchase');
+  });
+});
+
 describe('dates and currencies in alerts', () => {
   it('reads the day and the month the way round that fits when the alert came', () => {
     const april = Date.parse('2026-04-03T15:00:00Z');

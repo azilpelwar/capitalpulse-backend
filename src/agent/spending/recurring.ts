@@ -645,7 +645,7 @@ export function buildInsights(
 ): RecurringResponse {
   const timezone = isValidTimeZone(tz) ? tz : DEFAULT_TIMEZONE;
   const today = localDate(now, timezone);
-  const currency = primaryCurrency(data.accounts);
+  const currency = primaryCurrency(data.accounts, data.pinnedCurrency);
   const accountById = new Map(data.accounts.map((a) => [a.id, a]));
   const plans = options.plans ?? [];
   const dismissed = options.dismissed ?? new Set<string>();

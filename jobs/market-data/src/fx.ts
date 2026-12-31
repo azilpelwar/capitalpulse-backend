@@ -38,3 +38,24 @@ export async function heldCurrencies(pool: DbPool): Promise<string[]> {
   );
   return result.rows.map((row) => row.currency);
 }
+
+/**
+ * First and last day of a bank transaction that has no usable rate, or null.
+ * Statements can reach further back than the nightly window, so the sync fills
+ * these days without anyone running a backfill. A rate up to 5 days old is
+ * usable, the same rule the app converts with (src/agent/tools/shared/fx.ts).
+ */
+export async function daysWithoutFx(pool: DbPool, quotes: readonly string[], today: string): Promise<{ from: string; to: string } | null> {
+  const result = await pool.query<{ first: string | null; last: string | null }>(
+    `SELECT min(d.day)::text AS first, max(d.day)::text AS last
+       FROM (SELECT DISTINCT transaction_date AS day FROM bank_transactions
+              WHERE spend_kind IS NOT NULL AND transaction_date BETWEEN DATE '1999-01-10' AND $2::date) d
+      CROSS JOIN unnest($1::text[]) AS q(quote)
+      WHERE NOT EXISTS (SELECT 1 FROM fx_rates r
+                         WHERE r.base = 'USD' AND r.quote = q.quote
+                           AND r.rate_date BETWEEN d.day - 5 AND d.day)`,
+    [quotes, today],
+  );
+  const row = result.rows[0];
+  return row?.first && row.last ? { from: row.first, to: row.last } : null;
+}

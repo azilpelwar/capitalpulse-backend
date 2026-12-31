@@ -7,7 +7,7 @@
  * uses, so every spending endpoint lists and accepts the same keys.
  */
 export { toCategoryKey } from './categories.js';
-import { loadCustomCategories, toIsoOrNull, type CustomCategory, type SpendingDb } from './db.js';
+import { loadCustomCategories, loadPinnedCurrency, toIsoOrNull, type CustomCategory, type SpendingDb } from './db.js';
 import { convertRows, type Convertible } from './fxRows.js';
 import type { TreatAs } from './payees.js';
 import type { SpendKind } from './plaidSync.js';
@@ -45,6 +45,8 @@ export type SpendData = {
   accounts: SummaryAccount[];
   rows: SpendRow[];
   customCategories: CustomCategoryRef[];
+  /** See primaryCurrency. */
+  pinnedCurrency?: string | null;
   /** Earliest spending row the user has at all ('YYYY-MM-DD'), or null. */
   earliestDate: string | null;
 };
@@ -151,11 +153,12 @@ export async function loadSpendData(
       choice: (r.user_treat_as as TreatAs | null) ?? null,
     };
   });
+  const pinnedCurrency = await loadPinnedCurrency(db, userId);
   const currencyById = new Map(accounts.map((a) => [a.id, a.currency]));
   const rows =
     options.convert === false
       ? loaded
-      : await convertRows(db, loaded, (r) => currencyById.get(r.accountId) ?? '', primaryCurrency(accounts));
+      : await convertRows(db, loaded, (r) => currencyById.get(r.accountId) ?? '', primaryCurrency(accounts, pinnedCurrency));
 
   const earliest = await db.query(
     `SELECT MIN(bt.transaction_date)::text AS d
@@ -168,7 +171,7 @@ export async function loadSpendData(
   const earliestDate = (earliest.rows[0] as { d: string | null } | undefined)?.d ?? null;
 
   return withoutAccounts(
-    { accounts, rows, customCategories: await loadCustomCategories(db, userId), earliestDate },
+    { accounts, rows, pinnedCurrency, customCategories: await loadCustomCategories(db, userId), earliestDate },
     options.exclude,
   );
 }

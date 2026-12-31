@@ -246,7 +246,7 @@ async function loadInvestments(db: SpendingDb, userId: string, r: Range): Promis
 
 export async function loadSpendingReview(db: SpendingDb, userId: string, r: ReviewRequest): Promise<SpendingReview> {
   const data = await loadSpendData(db, userId, r.from, r.to, { exclude: r.exclude });
-  const currency = primaryCurrency(data.accounts);
+  const currency = primaryCurrency(data.accounts, data.pinnedCurrency);
   // A row with no exchange rate is in another currency still, and in no total.
   const items = itemsOf(data, await loadCountContext(db, userId, data.accounts)).filter((t) => t.currency === currency);
   const invested = items.filter((t) => t.countsAs === 'investment');

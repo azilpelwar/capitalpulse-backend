@@ -4,7 +4,7 @@ covers: [src/agent/spending/categories.ts, src/agent/spending/recategorize.ts, s
 ---
 # Spending categories
 
-Purchases are sorted into categories automatically: Groceries, Dining, Transport, Shopping, Bills & utilities, Subscriptions, Travel, Health, Entertainment, Home, Personal care, Fees & interest, and Other. Fixed rules and the bank's own labels decide, not an AI model.
+Purchases are sorted into categories automatically: Groceries, Dining, Transport, Shopping, Bills & utilities, Subscriptions, Travel, Health, Entertainment, Home, Personal care, Fees & interest, Cash withdrawals, Payments to people, and Other. Fixed rules and the bank's own labels decide, not an AI model.
 
 ## Change a category
 

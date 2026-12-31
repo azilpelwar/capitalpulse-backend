@@ -215,7 +215,7 @@ describe('buildSpendingPeriod', () => {
       TZ,
     );
     expect(out.totals.spend).toBe(60);
-    expect(out.otherCurrencies).toEqual([{ currency: 'USD', spend: 200, previousSpend: 80, moneyIn: 0 }]);
+    expect(out.otherCurrencies).toEqual([{ currency: 'USD', spend: 200, previousSpend: 80, moneyIn: 0, previousMoneyIn: 0 }]);
   });
 
   it('reports how far history reaches into the previous period', () => {

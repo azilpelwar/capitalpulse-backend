@@ -746,13 +746,36 @@ exchange rate, not in `totals`), every account (left-out ones too) and the page 
 converted, `original`.
 
 `view=attention` (with `exclude`) answers `{currency, total, items}`: the `unsure`
-rows, one item per payee, largest first, at most 100. An answer changes a total.
+rows, one item per payee, largest first, at most 1,000. An answer changes a total.
 
 ## `PUT /spending/transactions`
 
 `{transactionId, treatAs: 'count' | 'leave_out' | 'refund' | 'investment', applyTo: 'one' | 'all'}`
 → `{appliedTo}`. `all` covers the payee, past and future; a line that names nobody
 is saved as `one`. 404 when the row is not the caller's or a match settles it.
+
+Many at once: `{ids, category?, treatAs?, applyTo}` (at most 10,000 ids; at least
+one of the two changes) → `{changed, alsoChanged, skipped, undo}`. `one` changes
+the rows themselves (`category_source = 'user'`, `user_treat_as`), which no
+automatic run touches. `all` also saves the answer for their names. `skipped`
+rows are settled by a match, not the caller's, or have no category because they
+aren't spending. Sending `{undo}` back restores exactly what was there →
+`{restored}`; it is scoped by user like everything else.
+
+`PUT /spending/period` `{currency}` sets the currency totals are in, for this and
+every other reader (`users.spending_currency`, migration 040). 400 unless one of
+the user's accounts is in it. Without a pick, the daily `spendingRules` run
+settles it once on the currency most accounts are in, so linking accounts abroad
+later doesn't change it.
+
+`GET /spending/period` also answers `insideCategory` (`{category, merchantKey,
+merchant, total, count}`, from every row, not only the 2,000 in `transactions`)
+and `previousMoneyIn` per currency in `otherCurrencies`. A comparison is only
+fair when both sides of `otherCurrencies` are empty.
+
+`GET /spending/transactions` takes `sort` (`date`, `amount`, `name`, `category`,
+`account`) and `direction` (`asc`, `desc`). An amount without an exchange rate is
+last either way.
 
 ## `GET /spending/review`
 

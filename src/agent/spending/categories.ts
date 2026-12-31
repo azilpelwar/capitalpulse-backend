@@ -13,6 +13,7 @@
  * Merchant text is untrusted input. It is only matched against fixed keyword
  * lists here; it is never interpreted.
  */
+import { isPersonTransfer } from './personTransfer.js';
 
 export const SPENDING_CATEGORIES = [
   'groceries',
@@ -27,6 +28,8 @@ export const SPENDING_CATEGORIES = [
   'home',
   'personal',
   'fees',
+  'cash',
+  'people',
   'other',
 ] as const;
 
@@ -223,7 +226,7 @@ export const CATEGORY_RULES: ReadonlyArray<{ category: SpendingCategory; words: 
       'FRESHCO', 'FARM BOY', 'FARMBOY', 'WALMART SUPERCENTER', 'COSTCO WHOLESALE', 'WHOLE FOODS', 'FOODLAND',
       'ZEHRS', 'FORTINOS', 'VALU MART', 'YOUR INDEPENDENT', 'LONGO', 'NATIONS FRESH', 'ADONIS', 'BULK BARN',
       'PATEL BROTHERS', 'IQBAL', 'BLUE SKY', 'FRUITS', 'PRODUCE', 'BUTCHER*', 'MEAT', 'HALAL', 'MARKET',
-      'SPICE', 'INSTACART', 'VOILA', 'PC EXPRESS',
+      'SPICE', 'INSTACART', 'VOILA', 'PC EXPRESS', 'GROCERY', 'FOODS', 'BAZAAR', 'SEAFOOD', 'DAIRY', 'BIGBASKET', 'BLINKIT', 'ZEPTO', 'DMART',
     ],
   },
   {
@@ -237,6 +240,8 @@ export const CATEGORY_RULES: ReadonlyArray<{ category: SpendingCategory; words: 
       'SWISS CHALET', 'KELSEY*', 'MONTANA*', 'SCADDABUSH', 'EARLS', 'CACTUS CLUB', 'THE KEG', 'DELI', 'BAGEL*',
       'DONUT*', 'GELATO', 'ICE CREAM', 'BUBBLE TEA', 'CHATIME', 'TEA', 'JUICE', 'BREWERY', 'BREW*', 'LOUNGE',
       'PANERA', 'OSMOW*', 'FRESHII', 'BARBURRITO', 'MUCHO BURRITO', 'BURRITO*', 'TACO*', 'POKE', 'OLIVE GARDEN', 'SWEETS',
+      'PIZZERIA', 'TRATTORIA', 'RISTORANTE', 'STEAKHOUSE', 'BBQ', 'CREAMERY', 'CATERING', 'CUISINE', 'DIM SUM', 'DUMPLING*', 'DOSA', 'CHAI',
+      'ESPRESSO', 'ROASTER*', 'CREPE*', 'FALAFEL', 'KEBAB*', 'SWIGGY', 'ZOMATO',
     ],
   },
   {
@@ -246,7 +251,7 @@ export const CATEGORY_RULES: ReadonlyArray<{ category: SpendingCategory; words: 
       'PETRO*', 'ESSO', 'SHELL', 'PIONEER', 'ULTRAMAR', 'HUSKY', 'CHEVRON', 'MOBIL', 'GAS', 'FUEL',
       'PARKING', 'IMPARK', 'HONK', 'PAYBYPHONE', 'PRECISE PARKLINK', 'ETR',
       'CAR WASH', 'WASH', 'DETAIL*', 'AUTO*', 'COLLISION', 'MECHANIC*', 'GARAGE', 'LUBE', 'MIDAS', 'TIRES',
-      'KAL TIRE', 'MAZDA', 'TOYOTA', 'HONDA', 'NISSAN', 'HYUNDAI', 'KIA', 'FORD', 'CHEVROLET', 'GMC', 'BMW',
+      'KAL TIRE', 'TAXI', 'CAB', 'TRANSIT', 'TOLL*', 'PETROLEUM', 'PETROL', 'FASTAG', 'RAPIDO', 'METRO RAIL', 'MAZDA', 'TOYOTA', 'HONDA', 'NISSAN', 'HYUNDAI', 'KIA', 'FORD', 'CHEVROLET', 'GMC', 'BMW',
       'MERCEDES', 'AUDI', 'VOLKSWAGEN', 'VW', 'SUBARU', 'LEXUS', 'ACURA', 'TESLA', 'VOLVO', 'JEEP', 'DODGE',
     ],
   },
@@ -256,14 +261,14 @@ export const CATEGORY_RULES: ReadonlyArray<{ category: SpendingCategory; words: 
       'AIR CANADA', 'WESTJET', 'PORTER', 'FLAIR', 'AIRLINE*', 'AIRWAYS', 'AIR INDIA', 'EMIRATES', 'LUFTHANSA',
       'KLM', 'AIRPORT', 'GTAA', 'DUTY FREE', 'HOTEL*', 'MOTEL', 'INN', 'RESORT', 'HOSTEL', 'AIRBNB', 'EXPEDIA',
       'BOOKING COM', 'TRIVAGO', 'VIA RAIL', 'MARRIOTT', 'HILTON', 'HYATT', 'ENTERPRISE RENT', 'AVIS', 'HERTZ',
-      'BUDGET RENT', 'NATIONAL CAR', 'MAKEMYTRIP',
+      'BUDGET RENT', 'NATIONAL CAR', 'MAKEMYTRIP', 'IRCTC', 'AIRLINES', 'INDIGO AIR', 'TRAVEL*', 'CAR RENTAL', 'AGODA', 'VISA APPLICATION',
     ],
   },
   {
     category: 'health',
     words: [
       'PHARMA*', 'SHOPPERS DRUG', 'REXALL', 'DRUG MART', 'DRUG*', 'GUARDIAN', 'DENT*', 'CLINIC', 'MEDICAL',
-      'OPTOMETR*', 'OPTICAL', 'PHYSIO*', 'CHIRO*', 'HOSPITAL', 'LIFELABS', 'DYNACARE', 'VET*', 'ANIMAL HOSP*',
+      'OPTOMETR*', 'OPTICAL', 'PHYSIO*', 'CHIRO*', 'HOSPITAL', 'APOTHECARY', 'WELLNESS', 'ORTHO*', 'DIAGNOSTIC*', 'THERAPY', 'LIFELABS', 'DYNACARE', 'VET*', 'ANIMAL HOSP*',
     ],
   },
   {
@@ -272,7 +277,7 @@ export const CATEGORY_RULES: ReadonlyArray<{ category: SpendingCategory; words: 
       'HYDRO', 'ENBRIDGE', 'ALECTRA', 'RELIANCE', 'ENERCARE', 'ROGERS', 'BELL CANADA', 'BELL MOBILITY', 'TELUS',
       'FIDO', 'KOODO', 'VIRGIN PLUS', 'VIRGIN MOBILE', 'FREEDOM MOBILE', 'PUBLIC MOBILE', 'CHATR', 'LUCKY MOBILE',
       'TEKSAVVY', 'INSURANCE', 'INSUR*', 'UTILIT*', 'TELECOM', 'INTERNET', 'CITY OF', 'TAX', 'SERVICEONTARIO',
-      'SERVICE ONTARIO', 'RECEIVER GENERAL', 'CRA',
+      'SERVICE ONTARIO', 'RECEIVER GENERAL', 'CRA', 'LOAN', 'ELECTRIC*', 'POWER', 'ENERGY', 'WATER', 'BROADBAND', 'WIRELESS', 'AIRTEL', 'JIO', 'MUNICIPAL*',
     ],
   },
   {
@@ -288,7 +293,7 @@ export const CATEGORY_RULES: ReadonlyArray<{ category: SpendingCategory; words: 
     words: [
       'HOME DEPOT', 'RONA', 'LOWES', 'IKEA', 'CANADIAN TIRE', 'HOME HARDWARE', 'STRUCTUBE', 'WAYFAIR', 'HARDWARE',
       'FURNITURE', 'HOMESENSE', 'BED BATH', 'LEON*', 'THE BRICK', 'SLEEP COUNTRY', 'LUMBER', 'GARDEN*', 'NURSERY',
-      'PLUMB*', 'CLEANING', 'MOVING', 'STORAGE', 'PAINT*',
+      'PLUMB*', 'MORTGAGE*', 'MTG', 'HYPOTHEQUE', 'RENT', 'CONDO*', 'STRATA', 'LANDLORD', 'PROPERTY MANAGEMENT', 'PROPERTY MGMT', 'CLEANING', 'MOVING', 'STORAGE', 'PAINT*',
     ],
   },
   {
@@ -298,7 +303,7 @@ export const CATEGORY_RULES: ReadonlyArray<{ category: SpendingCategory; words: 
       'WAX*', 'MASSAGE', 'DRY CLEAN*', 'CLEANERS', 'LAUNDR*', 'TAILOR*', 'COSMETIC*',
     ],
   },
-  { category: 'fees', words: ['ANNUAL FEE', 'INTEREST CHARGE', 'PURCHASE INTEREST', 'CASH ADVANCE FEE', 'OVERLIMIT FEE', 'LATE FEE', 'SERVICE CHARGE', 'FOREIGN TRANSACTION FEE', 'MONTHLY FEE', 'NSF'] },
+  { category: 'fees', words: ['ANNUAL FEE', 'INTEREST CHARGE', 'PURCHASE INTEREST', 'CASH ADVANCE FEE', 'OVERLIMIT FEE', 'LATE FEE', 'SERVICE CHARGE', 'FOREIGN TRANSACTION FEE', 'MONTHLY FEE', 'NSF', 'OVERDRAFT', 'BANK FEE', 'WIRE FEE', 'TRANSACTION FEE', 'CONVERSION FEE', 'INTEREST'] },
   {
     category: 'shopping',
     words: [
@@ -383,9 +388,14 @@ export function lookupMerchant(map: ReadonlyMap<string, string> | undefined, key
     const prefix = words.slice(0, n).join(' ');
     if (n === 1 && prefix.length < 4) break;
     const hit = map.get(prefix);
-    if (hit !== undefined) return hit;
+    if (hit !== undefined) return isAnotherShop(prefix, key) ? undefined : hit;
   }
   return undefined;
+}
+
+/** "COSTCO GAS" has a rule of its own, so an answer about "COSTCO" is not about it. */
+function isAnotherShop(prefix: string, key: string): boolean {
+  return CATEGORY_RULES.some((rule) => rule.words.some((word) => word.startsWith(`${prefix} `) && containsWord(key, word)));
 }
 
 /** Keyword rule category for a merchant, or null when no rule matches. */
@@ -400,11 +410,31 @@ export function ruleCategory(merchant: string | null | undefined): SpendingCateg
   return null;
 }
 
+/** Cash taken out: at a machine, over the counter, or on a card. */
+const CASH_OUT =
+  /\b(?:ATM|ABM|CASH|NFS|GAB)\b[\s\-/:]*(?:CASH\s*)?(?:WITHDRAWALS?|WITHDRAWL?|WDL|WD|WTHDRWL|RETRAIT|DEBIT)\b|\b(?:RETRAIT|WITHDRAWAL)\b.*\b(?:ATM|ABM|GAB|CASH)\b|\bCASH ADVANCE\b|^\s*(?:ATM|ABM)\b(?!.*\b(?:REFUND|ADJUSTMENT)\b)/i;
+/** What a bank charges for itself, a machine or a network: "PLUS - SC", "INTERAC FEE", "ATM SERVICE CHARGE". */
+const BANK_CHARGE =
+  /^\s*(?:ATM|ABM|PLUS|CIRRUS|MAESTRO|INTERAC|NETWORK)\b[\s\-/:]*(?:ATM|ABM)?[\s\-/:]*S\/?C\b|^(?!.*\bPURCHASE\b).*\b(?:ATM|ABM|PLUS|CIRRUS|MAESTRO|INTERAC|NETWORK|WIRE|E-?\s?TRANSFER|NEFT|IMPS|RTGS|SMS|OVERDRAFT|ACCOUNT|CASH ADVANCE)\b.*\b(?:SERVICE CHARGE|FEES?|FRAIS|CHARGES?|CHRGS?|CHGS?)\b/i;
+
+/**
+ * Lines that say what they are whoever the payee is: a bank's charge, cash
+ * taken out, or money sent to a person. Read from the bank's own text, because
+ * the clean name of a transfer is just somebody's name.
+ */
+export function moneyOutCategory(description: string | null | undefined): SpendingCategory | null {
+  if (!description) return null;
+  if (BANK_CHARGE.test(description)) return 'fees';
+  if (CASH_OUT.test(description)) return 'cash';
+  return isPersonTransfer(description) ? 'people' : null;
+}
+
 /** `category` is a built-in category or a user's custom key (from an override). */
 export type CategoryDecision = { category: string; source: CategorySource | null };
 
 /**
- * Resolve a category: user override, then Plaid, then learned, then
+ * Resolve a category: user override, then Plaid, then what the line itself
+ * says (moneyOutCategory), then learned, then
  * database keyword rules, then built-in rules, then 'other'. Overrides and
  * learned entries also match by whole-word prefix (see lookupMerchant). `overrides` maps normalized merchant key -> category (built-in
  * or custom key); `learned` maps normalized merchant key -> the category Plaid
@@ -412,6 +442,8 @@ export type CategoryDecision = { category: string; source: CategorySource | null
  */
 export function resolveCategory(args: {
   merchant: string | null | undefined;
+  /** The bank's own text, when `merchant` is a cleaned name. */
+  description?: string | null;
   plaid?: PlaidPersonalFinanceCategory;
   overrides?: ReadonlyMap<string, string>;
   learned?: ReadonlyMap<string, string>;
@@ -423,6 +455,8 @@ export function resolveCategory(args: {
   if (isCategoryKey(override)) return { category: override, source: 'user' };
   const fromPlaid = mapPlaidCategory(args.plaid);
   if (fromPlaid) return { category: fromPlaid, source: 'plaid' };
+  const own = moneyOutCategory(args.description ?? args.merchant);
+  if (own) return { category: own, source: 'rule' };
   const learned = lookupMerchant(args.learned, key);
   if (isSpendingCategory(learned) && learned !== 'other') return { category: learned, source: 'learned' };
   const fromDb = dbRuleCategory(key, args.keywordRules);

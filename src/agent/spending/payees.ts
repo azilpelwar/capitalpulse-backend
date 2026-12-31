@@ -78,6 +78,8 @@ export function payeeKind(row: PayeeRow, rules: PayeeRules): SpendKind {
     if (row.ownInvesting && row.kind === 'purchase' && !isPersonTransfer(row.description)) return 'other';
     // A bill or loan paid by automatic debit is spending; a fund paid that way is not.
     if (row.fromText && row.kind === 'other' && !row.ownInvesting && !row.toSelf && isAutomaticDebit(row.description)) return 'purchase';
+    // Money sent to a person who is the account holder went to their own account elsewhere: nothing was spent.
+    if (row.toSelf && isPersonTransfer(row.description) && row.kind === 'purchase') return 'transfer';
     if (!isPersonTransfer(row.description) || row.toSelf || (row.kind !== 'other' && row.kind !== 'purchase')) return row.kind;
     return rules.get(`debit|${PEOPLE_DEFAULT}`) === 'leave_out' ? 'other' : 'purchase';
   }
@@ -97,7 +99,7 @@ export async function applyPayeeRules(
   const rules = await loadPayeeRules(db, userId);
   const result = await db.query(
     `SELECT bt.id, bt.transaction_type, bt.spend_kind, bt.merchant_name, COALESCE(bt.description, '') AS description,
-            bt.source, bt.user_treat_as, ba.account_type
+            bt.source, bt.user_treat_as, ba.account_type, bt.category, bt.category_source
        FROM bank_transactions bt
        JOIN bank_accounts ba ON ba.id = bt.bank_account_id AND ba.user_id = bt.user_id
       WHERE bt.user_id = $1 AND bt.source IN ('plaid', 'gmail', 'statement', 'shortcut')
@@ -107,7 +109,7 @@ export async function applyPayeeRules(
   );
   const kinds = await loadAccountKinds(db);
   const ownMoney = await loadOwnMoneyHints(db, kinds, userId);
-  const changes: Array<{ id: string; kind: SpendKind; payee: string; description: string }> = [];
+  const changes: Array<{ id: string; kind: SpendKind; payee: string; description: string; kept: { category: string; source: string } | null }> = [];
   for (const r of result.rows as Array<Record<string, unknown>>) {
     const description = String(r.description);
     const current = r.spend_kind as SpendKind;
@@ -141,14 +143,17 @@ export async function applyPayeeRules(
       rules,
     );
     if (kind !== current || renamed) {
-      changes.push({ id: String(r.id), kind, payee, description });
+      changes.push({ id: String(r.id), kind, payee, description, kept: r.category_source === 'user' || r.category_source === 'plaid' ? { category: String(r.category), source: String(r.category_source) } : null });
     }
   }
   if (changes.length === 0) return 0;
   const categories = await loadCategoryContext(db, userId);
   const decided = changes.map((c) => {
+    // The user's category and the bank's own stay with the row, also while it isn't
+    // counted: nothing could bring them back when it counts again.
+    if (c.kept) return { ...c, ...c.kept };
     const spend = c.kind === 'purchase' || c.kind === 'refund';
-    return { ...c, ...(spend ? resolveCategory({ merchant: c.payee, ...categories }) : { category: 'other', source: null }) };
+    return { ...c, ...(spend ? resolveCategory({ merchant: c.payee, description: c.description || c.payee, ...categories }) : { category: 'other', source: null }) };
   });
   for (let i = 0; i < decided.length; i += 500) {
     const batch = decided.slice(i, i + 500);

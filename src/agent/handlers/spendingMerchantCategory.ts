@@ -20,6 +20,7 @@ import { withTransaction, type SpendingDb, type SpendingPool } from '../spending
 import { setPayeeRule, TREAT_AS } from '../spending/payees.js';
 import { applyPayeeRulesForUser } from '../spending/reconcile.js';
 import { corsHeaders, errorBody, INTERNAL_MESSAGE, json, parseJsonBody } from '../spending/http.js';
+import { spellings } from '../spending/bulk.js';
 import { recategorizeUserRows } from '../spending/recategorize.js';
 import { getAuthorizerUserId } from './auth.js';
 
@@ -58,12 +59,13 @@ export async function setMerchantCategory(
       const own = await db.query(`SELECT 1 FROM user_categories WHERE user_id = $1 AND key = $2`, [userId, category]);
       if (own.rows.length === 0) return 'unknown_category' as const;
     }
+    const keys = await spellings(db, userId, [merchant]);
     await db.query(
       `INSERT INTO merchant_categories (user_id, merchant_key, category, updated_at)
-       VALUES ($1, $2, $3, now())
+       SELECT $1, k, $3, now() FROM unnest($2::text[]) AS k
        ON CONFLICT (user_id, merchant_key)
        DO UPDATE SET category = EXCLUDED.category, updated_at = now()`,
-      [userId, key, category],
+      [userId, [...keys], category],
     );
     const candidates = await db.query(
       `SELECT id, COALESCE(merchant_name, description, '') AS merchant
@@ -74,7 +76,7 @@ export async function setMerchantCategory(
       [userId],
     );
     const ids = (candidates.rows as Array<{ id: string; merchant: string }>)
-      .filter((r) => normalizeMerchantKey(r.merchant) === key)
+      .filter((r) => keys.has(normalizeMerchantKey(r.merchant)))
       .map((r) => String(r.id));
     const updated =
       ids.length === 0

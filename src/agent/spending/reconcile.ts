@@ -756,6 +756,15 @@ export async function reconcileUser(db: SpendingDb, userId: string, fromDate: st
         AND gone.user_treat_as IS NOT NULL AND kept.user_treat_as IS NULL`,
     [userId],
   );
+  // So does a category the user picked.
+  await db.query(
+    `UPDATE bank_transactions kept
+        SET category = gone.category, category_source = 'user', updated_at = CURRENT_TIMESTAMP
+       FROM bank_transactions gone
+      WHERE kept.user_id = $1 AND gone.user_id = $1 AND gone.duplicate_of = kept.id AND gone.is_duplicate = true
+        AND gone.category_source = 'user' AND kept.category_source IS DISTINCT FROM 'user'`,
+    [userId],
+  );
   await applyPayeeRules(db, userId, (text) => namesUser(text, ctx.firstName, ctx.lastName));
   return dups.length + superseded.length;
 }

@@ -113,6 +113,8 @@ export interface SpendingPeriod {
   }[];
   /** True when `transactions` was cut at MAX_PERIOD_TRANSACTIONS (newest kept). */
   transactionsTruncated: boolean;
+  /** What each category is made of, from every row of the period. Largest first. */
+  insideCategory: { category: string; merchantKey: string; merchant: string; total: number; count: number }[];
   moneyIn: {
     id: string;
     date: string;
@@ -121,7 +123,7 @@ export interface SpendingPeriod {
     accountLabel: string;
     source: SpendingRowSource;
   }[];
-  otherCurrencies: { currency: string; spend: number; previousSpend: number | null; moneyIn: number }[];
+  otherCurrencies: { currency: string; spend: number; previousSpend: number | null; moneyIn: number; previousMoneyIn: number | null }[];
   /** What `totals` includes that was converted, in its own currency and in the primary one. */
   converted: { currency: string; spend: number; spendConverted: number; moneyIn: number; moneyInConverted: number }[];
   customCategories: CustomCategoryRef[];
@@ -337,7 +339,7 @@ export function buildSpendingPeriod(
 ): SpendingPeriod {
   const timezone = isValidTimeZone(tz) ? tz : DEFAULT_TIMEZONE;
   const { period, previous } = resolved;
-  const currency = primaryCurrency(data.accounts);
+  const currency = primaryCurrency(data.accounts, data.pinnedCurrency);
   const accountById = new Map(data.accounts.map((a) => [a.id, a]));
   const currencyOf = (row: SpendRow) => (row.currency ?? accountById.get(row.accountId)?.currency ?? '').toUpperCase();
   const customKeys = new Set(data.customCategories.map((c) => c.key));
@@ -411,6 +413,20 @@ export function buildSpendingPeriod(
     .sort((a, b) => b.total - a.total || a.merchantKey.localeCompare(b.merchantKey))
     .slice(0, MAX_MERCHANTS);
 
+  const inside = new Map<string, { category: string; merchantKey: string; cents: number; names: string[] }>();
+  for (const r of currentSpend) {
+    const group = merchantGroup(r.merchant);
+    const category = toCategoryKey(r.category, customKeys);
+    const key = `${category}|${group.key}`;
+    const agg = inside.get(key) ?? { category, merchantKey: group.key, cents: 0, names: [] };
+    agg.cents += toCents(r.amount);
+    agg.names.push(group.display);
+    inside.set(key, agg);
+  }
+  const insideCategory = [...inside.values()]
+    .map(({ category, merchantKey, cents, names }) => ({ category, merchantKey, merchant: mostCommon(names) || merchantKey, total: fromCents(cents), count: names.length }))
+    .sort((a, b) => b.total - a.total || a.merchantKey.localeCompare(b.merchantKey));
+
   const newestFirst = (a: SpendRow, b: SpendRow) => {
     if (a.date !== b.date) return a.date < b.date ? 1 : -1;
     const ca = a.createdAt ?? '';
@@ -447,19 +463,20 @@ export function buildSpendingPeriod(
       source: r.source,
     }));
 
-  const other = new Map<string, { spend: number; previous: number; moneyIn: number }>();
+  const other = new Map<string, { spend: number; previous: number; moneyIn: number; previousMoneyIn: number }>();
   for (const r of known) {
     const c = currencyOf(r);
     if (c === currency) continue;
     const isCurrent = inRange(r, period);
     const isBefore = comparable && previous !== null && inRange(r, previous);
     if (!isCurrent && !isBefore) continue;
-    const agg = other.get(c) ?? { spend: 0, previous: 0, moneyIn: 0 };
+    const agg = other.get(c) ?? { spend: 0, previous: 0, moneyIn: 0, previousMoneyIn: 0 };
     if (isSpend(r)) {
       if (isCurrent) agg.spend += toCents(r.amount);
       else agg.previous += toCents(r.amount);
-    } else if (isIncome(r) && isCurrent) {
-      agg.moneyIn += Math.abs(toCents(r.amount));
+    } else if (isIncome(r)) {
+      if (isCurrent) agg.moneyIn += Math.abs(toCents(r.amount));
+      else agg.previousMoneyIn += Math.abs(toCents(r.amount));
     }
     other.set(c, agg);
   }
@@ -469,6 +486,7 @@ export function buildSpendingPeriod(
       spend: fromCents(a.spend),
       previousSpend: comparable ? fromCents(a.previous) : null,
       moneyIn: fromCents(a.moneyIn),
+      previousMoneyIn: comparable ? fromCents(a.previousMoneyIn) : null,
     }))
     .sort((a, b) => a.currency.localeCompare(b.currency));
 
@@ -509,6 +527,7 @@ export function buildSpendingPeriod(
     byCategory,
     byMerchant,
     transactions,
+    insideCategory,
     transactionsTruncated: currentSpend.length > MAX_PERIOD_TRANSACTIONS,
     moneyIn,
     otherCurrencies,

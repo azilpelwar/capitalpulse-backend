@@ -1,7 +1,7 @@
 import { loadCommandConfig, requireProviderKeys, type Config } from './config.js';
 import { acquireJobLock, createPool, releaseJobLock } from './db.js';
 import { todayToronto, windowStart } from './dates.js';
-import { heldCurrencies, upsertFx } from './fx.js';
+import { daysWithoutFx, heldCurrencies, upsertFx } from './fx.js';
 import { alphaVantageCallsToday, finishJobRun, insertJobRun } from './job-run.js';
 import { log, safeError } from './logger.js';
 import { runPrices } from './price-run.js';
@@ -86,7 +86,7 @@ export async function run(command: 'sync' | 'backfill', options: RunOptions): Pr
       try {
         // Every currency money is held in, not a fixed list: a holding or
         // account in a new currency gets its rate with no code change.
-        const quotes = fxQuotes(await heldCurrencies(pool));
+        let quotes = fxQuotes(await heldCurrencies(pool));
         let rows: FxObservation[];
         try {
           rows = await fetchFrankfurter(from, runDate, onCall, quotes);
@@ -96,9 +96,16 @@ export async function run(command: 'sync' | 'backfill', options: RunOptions): Pr
           }
           // One currency the provider does not quote must not cost the others.
           stats.failed.push({ market: 'FX', symbol: quotes.filter((q) => !(BASE_QUOTES as readonly string[]).includes(q)).join(','), error: safeError(err) });
-          rows = await fetchFrankfurter(from, runDate, onCall);
+          quotes = [...BASE_QUOTES];
+          rows = await fetchFrankfurter(from, runDate, onCall, quotes);
         }
         stats.fxRows += await upsertFx(pool, rows, dryRun);
+        // Days further back that a transaction needs (an imported statement).
+        const held = new Set(await heldCurrencies(pool));
+        const missing = dryRun ? null : await daysWithoutFx(pool, quotes.filter((q) => held.has(q)), runDate);
+        if (missing) {
+          stats.fxRows += await upsertFx(pool, await fetchFrankfurter(windowStart(missing.from, 7), missing.to, onCall, quotes), dryRun);
+        }
       } catch (err) {
         stats.failed.push({ market: 'FX', symbol: 'USD', error: safeError(err) });
       }
