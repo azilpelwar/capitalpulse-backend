@@ -107,12 +107,14 @@ describe('csv mapping (pure)', () => {
     const c = await openSpendingDb();
     const db = asDb(c) as unknown as SpendingPool;
     const key = 'a'.repeat(32);
+    // (an empty bank name is allowed: the columns are kept, the bank is asked on review)
     const put = (user: string, bankName: string) =>
       handleStatements(event('PUT', '/spending/statements/mappings', user, { formatKey: key, bankName, mapping: GOOD }), { db });
     expect((await put(SPEND_USER.A, 'Example Bank')).statusCode).toBe(200);
     expect((await put(SPEND_USER.A, 'Example Bank 2')).statusCode).toBe(200);
     const a = JSON.parse((await handleStatements(event('GET', '/spending/statements/mappings', SPEND_USER.A), { db })).body);
     expect(a.mappings).toEqual([{ formatKey: key, bankName: 'Example Bank 2', mapping: GOOD }]);
+    expect((await put(SPEND_USER.A, '')).statusCode).toBe(200);
     const b = JSON.parse((await handleStatements(event('GET', '/spending/statements/mappings', SPEND_USER.B), { db })).body);
     expect(b.mappings).toEqual([]);
     const bad = await handleStatements(

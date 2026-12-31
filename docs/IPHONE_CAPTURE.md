@@ -27,6 +27,9 @@ GET    /spending/capture/review                -> {items:[{id, kind, text, recei
 POST   /spending/capture/review/{id}/dismiss   -> {dismissed:true}
 ```
 
+An amount with no currency in it ("12.34") is taken to be in the user's main
+currency: the one of most of their accounts.
+
 ## Flagged exception to the clerkAuthorizer rule
 
 Like the home-screen widget, a Shortcut can't hold a Clerk session.

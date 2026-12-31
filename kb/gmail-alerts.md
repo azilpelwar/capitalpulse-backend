@@ -36,6 +36,10 @@ Alerts that Gmail put in **Spam**, and alerts whose sender Gmail could not confi
 
 On **Spending**, a purchase marked **Email** has **Not a transaction** in its category menu. It removes that purchase, and the email it came from is never read into a transaction again. Deleting the email in Gmail does not remove the purchase.
 
+## Currency and dates
+
+An alert can be in any currency. If it doesn't name one, your main currency is used. A date such as 03/04 is read in the order that fits the day the email arrived.
+
 ## Limits
 
 - Only alerts that the bank emails are seen. Alerts deleted forever before CapitalPulse reads them, or purchases under your alert threshold, are missed. Alerts in Trash or Spam are still read.

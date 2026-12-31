@@ -4,11 +4,11 @@
  * person, so nothing is hidden for good: each match can be undone, stays
  * undone, and a confirmed one teaches the next (reconcile.ts, learnedKey).
  */
-import { isOwedAccount, loadAccountKinds } from './accountKinds.js';
+import { isOwedAccount, loadAccountKinds, treatmentOf, type AccountKind } from './accountKinds.js';
 import { withTransaction, type SpendingDb, type SpendingPool } from './db.js';
 import { loadOwnMoneyHints, type OwnMoneyHints } from './ownMoney.js';
 import { reconcileUser, suggestMatches } from './reconcile.js';
-import { statementSpendKind, type StatementAccountType } from './statementKind.js';
+import { statementSpendKind } from './statementKind.js';
 
 export type MatchSide = { id: string; date: string; description: string; account: string; source: string };
 
@@ -71,27 +71,28 @@ export async function listMatches(db: SpendingDb, userId: string): Promise<{ sug
     const [d, c] = [sides.get(s.debitId), sides.get(s.creditId)];
     return d && c ? [{ type: s.type, ...money(d), a: side(d), b: side(c) }] : [];
   });
+  const kinds = await loadAccountKinds(db);
   const matched = rows.map((r): Match => {
     const other = otherId(r) ? sides.get(otherId(r)!) : undefined;
-    const type = r.is_duplicate ? (other ? 'duplicate' : 'dropped') : other && isOwedAccount(String(other.account_type)) ? 'card_payment' : 'transfer';
+    const type = r.is_duplicate ? (other ? 'duplicate' : 'dropped') : other && isOwedAccount(String(other.account_type), kinds) ? 'card_payment' : 'transfer';
     return { type, ...money(r), a: side(r), b: other ? side(other) : null };
   });
   return { suggested, matched };
 }
 
 /** The kind a row has with no pair. */
-function unpairedKind(r: Row, ownMoney: OwnMoneyHints): string {
+function unpairedKind(r: Row, ownMoney: OwnMoneyHints, kinds: readonly AccountKind[]): string {
   const credit = r.transaction_type === 'credit';
   const type = String(r.account_type);
   if (r.source === 'statement') {
     return statementSpendKind(
-      type as StatementAccountType,
+      treatmentOf(type, kinds),
       { description: String(r.description), amount: Number(r.amount), direction: credit ? 'credit' : 'debit' },
       undefined,
       ownMoney,
     );
   }
-  return !credit ? 'other' : isOwedAccount(type) ? 'payment' : 'income';
+  return !credit ? 'other' : isOwedAccount(type, kinds) ? 'payment' : 'income';
 }
 
 /**
@@ -124,6 +125,7 @@ export async function decideMatch(
        ON CONFLICT (user_id, row_a, row_b) DO UPDATE SET decision = EXCLUDED.decision, updated_at = CURRENT_TIMESTAMP`,
       [userId, rowA, rowB, decision],
     );
+    const kinds = await loadAccountKinds(db);
     const setPair = (r: Row, kind: string, pairedWith: string | null) =>
       db.query(
         `UPDATE bank_transactions SET spend_kind = $3, paired_with = $4, updated_at = CURRENT_TIMESTAMP WHERE user_id = $1 AND id = $2`,
@@ -131,9 +133,9 @@ export async function decideMatch(
       );
     if (decision === 'same') {
       await setPair(debit!, 'transfer', String(credit!.id));
-      await setPair(credit!, isOwedAccount(String(credit!.account_type)) ? 'payment' : 'transfer', String(debit!.id));
+      await setPair(credit!, isOwedAccount(String(credit!.account_type), kinds) ? 'payment' : 'transfer', String(debit!.id));
     } else {
-      const ownMoney = await loadOwnMoneyHints(db, await loadAccountKinds(db));
+      const ownMoney = await loadOwnMoneyHints(db, kinds, userId);
       for (const [r, other] of [[first, second], [second, first]] as const) {
         if (!r) continue;
         if (r.is_duplicate && (r.duplicate_of ?? null) === (other?.id ?? null)) {
@@ -142,7 +144,7 @@ export async function decideMatch(
             [userId, r.id],
           );
         }
-        if (other && r.paired_with === other.id) await setPair(r, unpairedKind(r, ownMoney), null);
+        if (other && r.paired_with === other.id) await setPair(r, unpairedKind(r, ownMoney, kinds), null);
       }
     }
     // Same rules as an import, so what this frees or teaches takes effect now.

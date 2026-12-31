@@ -76,6 +76,26 @@ describeDb('statement reconciliation', () => {
     expect(await spend()).toBe(118);
   });
 
+  it('stops counting transfers to a broker on no list once the user links it', async () => {
+    const usd = { ...CHEQUING, currency: 'USD' };
+    await load(usd, [out('2026-03-02', 'CONTOSO WEALTH ACH', 500), out('2026-03-03', 'EXAMPLE GROCER', 40), back('2026-03-20', 'CONTOSO WEALTH ACH', 80)]);
+    expect(await spend()).toBe(540);
+    expect(await income()).toBe(80);
+    await c.query(
+      `INSERT INTO plaid_items (user_id, plaid_item_id, institution_name, access_token, products)
+       VALUES ($1, 'item-contoso', 'Contoso Wealth', 'x', ARRAY['investments'])`,
+      [USER],
+    );
+    try {
+      await reconcileUser(asDb(c), USER, '2026-01-01');
+      expect(await spend()).toBe(40);
+      expect(await income()).toBe(0);
+      expect((await listLeftOut(asDb(c), USER)).map((p) => [p.payee, p.total]).sort()).toEqual([['CONTOSO WEALTH ACH', 500], ['CONTOSO WEALTH ACH', 80]]);
+    } finally {
+      await c.query(`DELETE FROM plaid_items WHERE plaid_item_id = 'item-contoso'`);
+    }
+  });
+
   it('keeps real repeats: in one file, and either side of a month end in two files', async () => {
     await load(CARD, [out('2026-03-15', 'SAMPLE TRANSIT', 3.3), out('2026-03-15', 'SAMPLE TRANSIT', 3.3), out('2026-03-31', 'SAMPLE CAFE', 5)]);
     const r = await load(CARD, [out('2026-04-01', 'SAMPLE CAFE', 5), out('2026-04-20', 'SAMPLE TRANSIT', 3.3)]);

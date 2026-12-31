@@ -64,7 +64,8 @@ export const FormatKeySchema = z.string().regex(/^[a-f0-9]{16,64}$/);
 export const SaveMappingSchema = z
   .object({
     formatKey: FormatKeySchema,
-    bankName: z.string().trim().min(1).max(100),
+    // Empty when the user left the bank open: the columns are still worth keeping.
+    bankName: z.string().trim().max(100),
     mapping: CsvMappingSchema,
   })
   .strict();

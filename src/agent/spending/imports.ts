@@ -1053,7 +1053,7 @@ export async function changeAccountKind(pool: SpendingPool, userId: string, acco
       [userId, accountId],
     );
     const treatment = treatmentOf(kind, kinds);
-    const ownMoney = await loadOwnMoneyHints(db, kinds);
+    const ownMoney = await loadOwnMoneyHints(db, kinds, userId);
     for (const r of rows.rows as Array<Record<string, unknown>>) {
       const next = statementSpendKind(
         treatment,

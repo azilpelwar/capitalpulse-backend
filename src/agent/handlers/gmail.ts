@@ -47,6 +47,7 @@ import {
   createOAuthState,
   loadClientConfig,
 } from '../spending/gmail/oauth.js';
+import { homeCurrency } from '../spending/money.js';
 import { applyTemplate, extractCandidates, pickFor, TEMPLATE_KINDS, type ParseTemplate } from '../spending/gmail/generic.js';
 import { extractEmail } from '../spending/gmail/mime.js';
 import { subjectKey, suggestReviewAction } from '../spending/gmail/parsers.js';
@@ -604,7 +605,7 @@ export async function handleGmail(
           throw error;
         }
         const catalog = deps.banks ?? (await loadBankCatalog(db));
-        const currency = (msg.bank_id ? catalog.get(String(msg.bank_id))?.currency : null) ?? 'CAD';
+        const currency = (msg.bank_id ? catalog.get(String(msg.bank_id))?.currency : null) ?? (await homeCurrency(db, userId));
         let email;
         try {
           email = extractEmail(await api.getMessage(id));
@@ -614,7 +615,7 @@ export async function handleGmail(
           }
           throw error;
         }
-        const candidates = extractCandidates(email.text, currency);
+        const candidates = extractCandidates(email.text, currency, email.receivedAt);
 
         if (!mapBody) {
           // Shown to the signed-in user only; never stored or logged.

@@ -35,8 +35,8 @@
  * linked, and anything less certain becomes a suggestion for the user. Every
  * match can be undone, and an answer teaches later ones (matches.ts).
  */
-import { loadAccountKinds, treatmentOf, type Treatment } from './accountKinds.js';
-import { normalizeMerchantKey } from './categories.js';
+import { isOwedAccount, loadAccountKinds, treatmentOf, type Treatment } from './accountKinds.js';
+import { letterWords, normalizeMerchantKey } from './categories.js';
 import type { SpendingDb } from './db.js';
 import { loadOwnMoneyHints } from './ownMoney.js';
 import { applyPayeeRules } from './payees.js';
@@ -245,6 +245,29 @@ function namesBank(text: string, bankName: string | null | undefined): boolean {
   return nameInitials(nameKey).some((short) => words.has(short));
 }
 
+/** Words on a payment line that say how or what is paid, not who. */
+const PAYMENT_NOISE = new Set([
+  ...COMMON_NAME_WORDS,
+  'PAYMENT', 'PAYMENTS', 'PYMT', 'PMT', 'PAIEMENT', 'PAD', 'AUTOPAY', 'AUTO', 'PAY', 'BILL', 'PRE', 'AUTH', 'AUTHORIZED', 'PREAUTHORIZED', 'AUTOMATIC',
+  'MISC', 'ONLINE', 'WEB', 'MOBILE', 'INTERNET', 'BANKING', 'EPAY', 'EPAYMENT', 'ACH', 'DEBIT', 'WITHDRAWAL', 'TO', 'FROM', 'THANK', 'YOU', 'AMEX', 'MC',
+  'CRD', 'CCRD', 'CC', 'CARDS', 'BALANCE', 'STATEMENT', 'ID', 'WD', 'WWW', 'COM', 'INC', 'LTD', 'NA',
+]);
+
+/**
+ * The line names this card and nobody else. Stricter than namesBank, for when
+ * no matching card row backs it up: many bank names hold an ordinary word, and
+ * "AMERICAN WATER PAYMENT" is not a payment to an American Express card.
+ */
+export function clearlyNamesBank(text: string, bankName: string | null | undefined): boolean {
+  if (!namesBank(text, bankName)) return false;
+  const words = normalizeMerchantKey(text).split(' ');
+  const key = normalizeMerchantKey(bankName);
+  const own = new Set([...key.split(' '), ...nameInitials(key)]);
+  const named = new Set(words.filter((w) => own.has(w) && w.length >= 3 && !COMMON_NAME_WORDS.has(w)));
+  if (named.size >= 2) return true;
+  return words.every((w) => own.has(w) || PAYMENT_NOISE.has(w));
+}
+
 /**
  * Short forms a bank line may use for a name of several words: the first
  * letters of its first two or more words, where a word of up to three letters
@@ -270,14 +293,40 @@ function sharesReference(a: string, b: string): boolean {
 
 export type PairUpdate = { id: string; kind: 'transfer' | 'payment'; pairedWith: string | null };
 
-/** True when a reference string names the user (a token that starts with their first name). */
-export function namesUser(description: string, firstName: string | null): boolean {
-  const name = (firstName ?? '').toUpperCase().replace(/[^A-Z]/g, '');
-  if (name.length < 3) return false;
-  return description
-    .toUpperCase()
-    .split(/[^A-Z]+/)
-    .some((token) => token.startsWith(name));
+/** Titles and transfer words around a name; they don't make it someone else's. */
+const NAME_NOISE = new Set([
+  'MR', 'MRS', 'MS', 'DR', 'SHRI', 'SMT', 'FROM', 'TO', 'BY', 'SELF', 'SENT', 'RECEIVED', 'TRANSFER', 'ETRANSFER', 'INTERAC', 'ZELLE', 'VENMO', 'UPI', 'IMPS',
+  'NEFT', 'RTGS', 'WIRE', 'PAYMENT', 'CREDIT', 'DEPOSIT', 'AUTODEPOSIT', 'ONLINE', 'REF', 'E',
+]);
+const BETWEEN_PEOPLE = /\b(UPI|IMPS|NEFT|RTGS|WIRE|SELF)\b/i;
+const nameKey = (s: string | null) => letterWords(s ?? '').join('');
+
+/**
+ * True when a line names the account holder, so the money is their own.
+ *
+ * Banks print a name in full ("EXAMPLE SURNAME"), run together or cut short
+ * ("EXAMPLESUR"), or as a first name alone. A longer word that only begins
+ * with the first name is not enough: "SAL" is not "SALARY", "DAN" is not
+ * "DANIEL", and another person can share the first name. So the last name has
+ * to fit too, or the first name has to stand alone in a transfer between people.
+ */
+export function namesUser(description: string, firstName: string | null, lastName: string | null = null): boolean {
+  const first = nameKey(firstName);
+  const last = nameKey(lastName);
+  if (first.length < 3) return false;
+  return description.split(/[/|\\:,;*]/).some((part) => {
+    // A word with a digit in it is a reference code, not a name.
+    const words = part.split(/[\s\-_.@]+/).filter((w) => !/\d/.test(w)).flatMap(letterWords);
+    return words.some((word, i) => {
+      if (word !== first) {
+        const rest = word.startsWith(first) ? word.slice(first.length) : '';
+        return rest !== '' && last !== '' && (last.startsWith(rest) || rest.startsWith(last));
+      }
+      const others = words.filter((w, j) => j !== i && !NAME_NOISE.has(w));
+      if (others.length === 0) return isPersonTransfer(description) || BETWEEN_PEOPLE.test(description);
+      return last !== '' && others.some((w) => last.startsWith(w) || w.startsWith(last));
+    });
+  });
 }
 
 type Candidate = { debit: ReconcileRow; credit: ReconcileRow; rank: number; gap: number };
@@ -315,6 +364,7 @@ export function isDistinctive(cents: number): boolean {
 
 export type PairContext = {
   firstName?: string | null;
+  lastName?: string | null;
   /** decisionKey of rows the user said are not one transaction. */
   separate?: ReadonlySet<string>;
   /** learnedKey of links the user confirmed before. */
@@ -464,13 +514,13 @@ export function analyzePairs(
       (card) =>
         card.currency === debit.currency &&
         card.days.some((d) => d < day && day - d <= COVERED_DAYS) &&
-        (paysCard.get(normalizeMerchantKey(text))?.has(card.id) === true || (namesBank(text, card.bankName) && PAYS_TEXT.test(text))),
+        (paysCard.get(normalizeMerchantKey(text))?.has(card.id) === true || (PAYS_TEXT.test(text) && clearlyNamesBank(text, card.bankName))),
     );
     if (paid) updates.push({ id: debit.id, kind: 'transfer', pairedWith: null });
   }
 
   for (const credit of bankCredits) {
-    if (used.has(credit.id) || credit.kind !== 'income' || !namesUser(credit.description ?? '', ctx.firstName ?? null)) continue;
+    if (used.has(credit.id) || credit.kind !== 'income' || !namesUser(credit.description ?? '', ctx.firstName ?? null, ctx.lastName ?? null)) continue;
     updates.push({ id: credit.id, kind: 'transfer', pairedWith: null });
   }
   return { updates, suggestions };
@@ -544,19 +594,21 @@ async function loadDecisions(db: SpendingDb, userId: string): Promise<{ separate
 async function loadPairContext(db: SpendingDb, userId: string): Promise<Required<PairContext>> {
   const decisions = await loadDecisions(db, userId);
   const merchants = await db.query(
-    `SELECT DISTINCT bt.bank_account_id AS account, COALESCE(bt.merchant_name, bt.description, '') AS merchant
+    `SELECT DISTINCT bt.bank_account_id AS account, ba.account_type, COALESCE(bt.merchant_name, bt.description, '') AS merchant
        FROM bank_transactions bt
        JOIN bank_accounts ba ON ba.id = bt.bank_account_id AND ba.user_id = bt.user_id
-      WHERE bt.user_id = $1 AND bt.transaction_type = 'debit' AND ba.account_type = 'credit_card'`,
+      WHERE bt.user_id = $1 AND bt.transaction_type = 'debit'`,
     [userId],
   );
   const bought = new Map<string, string[]>();
-  for (const r of merchants.rows as Array<{ account: string; merchant: string }>) {
+  const kinds = await loadAccountKinds(db);
+  for (const r of merchants.rows as Array<{ account: string; account_type: string; merchant: string }>) {
+    if (!isOwedAccount(r.account_type, kinds)) continue;
     const list = bought.get(r.account) ?? [];
     list.push(r.merchant);
     bought.set(r.account, list);
   }
-  return { ...decisions, bought, firstName: await loadFirstName(db, userId) };
+  return { ...decisions, bought, ...(await loadUserName(db, userId)) };
 }
 
 /** Possible matches the user should decide, over all dates. */
@@ -565,15 +617,16 @@ export async function suggestMatches(db: SpendingDb, userId: string): Promise<Su
   return analyzePairs(rows, await loadPairContext(db, userId)).suggestions;
 }
 
-async function loadFirstName(db: SpendingDb, userId: string): Promise<string | null> {
-  const r = await db.query(`SELECT first_name FROM users WHERE user_id = $1`, [userId]);
-  return (r.rows[0] as { first_name?: string | null } | undefined)?.first_name ?? null;
+async function loadUserName(db: SpendingDb, userId: string): Promise<{ firstName: string | null; lastName: string | null }> {
+  const r = await db.query(`SELECT first_name, last_name FROM users WHERE user_id = $1`, [userId]);
+  const row = r.rows[0] as { first_name?: string | null; last_name?: string | null } | undefined;
+  return { firstName: row?.first_name ?? null, lastName: row?.last_name ?? null };
 }
 
 /** Apply the user's payee choices outside a full reconcile. */
 export async function applyPayeeRulesForUser(db: SpendingDb, userId: string): Promise<number> {
-  const firstName = await loadFirstName(db, userId);
-  return applyPayeeRules(db, userId, (text) => namesUser(text, firstName));
+  const { firstName, lastName } = await loadUserName(db, userId);
+  return applyPayeeRules(db, userId, (text) => namesUser(text, firstName, lastName));
 }
 
 /**
@@ -598,7 +651,7 @@ async function clearStaleLinks(db: SpendingDb, userId: string): Promise<void> {
     [userId],
   );
   const kinds = stale.rows.length > 0 ? await loadAccountKinds(db) : [];
-  const ownMoney = stale.rows.length > 0 ? await loadOwnMoneyHints(db, kinds) : undefined;
+  const ownMoney = stale.rows.length > 0 ? await loadOwnMoneyHints(db, kinds, userId) : undefined;
   for (const r of stale.rows as Array<Record<string, unknown>>) {
     const kind =
       r.source === 'statement'
@@ -694,6 +747,6 @@ export async function reconcileUser(db: SpendingDb, userId: string, fromDate: st
       [userId, p.id, p.kind, p.pairedWith],
     );
   }
-  await applyPayeeRules(db, userId, (text) => namesUser(text, ctx.firstName));
+  await applyPayeeRules(db, userId, (text) => namesUser(text, ctx.firstName, ctx.lastName));
   return dups.length + superseded.length;
 }

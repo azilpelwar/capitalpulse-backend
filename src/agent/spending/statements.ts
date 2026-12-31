@@ -290,7 +290,7 @@ export async function insertStatementRows(
 ): Promise<number> {
   const kinds = options.kinds ?? (await loadAccountKinds(db));
   const treatment = treatmentOf(acc.accountType, kinds);
-  const ownMoney = options.ownMoney ?? (await loadOwnMoneyHints(db, kinds));
+  const ownMoney = options.ownMoney ?? (await loadOwnMoneyHints(db, kinds, userId));
   const categories = await loadCategoryContext(db, userId);
   const seen = new Map<string, number>();
   const { from: minDate, to: maxDate } = dateRange(rows);

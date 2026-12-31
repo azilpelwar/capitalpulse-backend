@@ -55,6 +55,7 @@ Postgres container only — never against a real database).
 | 33 | `033_gmail_message_trust.sql` | 033 | |
 | 34 | `034_cas_evidence.sql` | 034 | Apply before deploying the backend: statement imports write its columns |
 | 35 | `035_account_reported_totals.sql` | 035 | Apply before deploying the backend and before pushing the market-data image: account totals as reported by the institution, and holdings.price_as_of, for the accuracy checks |
+| 36 | `036_us_broker_names.sql` | 036 | Data only: more names for US brokers, for search and for recognising transfers to them. Safe before or after the deploy |
 <!-- migration-apply-order:end -->
 
 pgvector 0.8.0 installed on the dev Postgres (PG 15, EC2) on 2026-10-28; created by the `postgres` superuser, so migration 005's `CREATE EXTENSION IF NOT EXISTS vector` is a no-op for `portfolio_user`.

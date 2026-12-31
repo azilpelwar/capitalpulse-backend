@@ -15,10 +15,11 @@
  *    amount (balances and limits excluded) and one masked card/account number.
  *    Anything less certain goes to review.
  */
+import { CURRENCY_TOKEN, currencyOf } from '../money.js';
 import type { SpendKind } from '../plaidSync.js';
 import {
   parseAmount,
-  parseDayFirstDate,
+  parseNumericDate,
   parseDayMonthNameDate,
   parseLongDate,
   type AlertAccountType,
@@ -75,18 +76,11 @@ function withNth(list: Omit<Candidate, 'id' | 'index' | 'nth'>[], kind: Candidat
   });
 }
 
-const CURRENCY_BEFORE = /(INR|Rs\.?|₹|CAD|USD|US\$|C\$|CA\$|\$)\s?(\d[\d,]*(?:\.\d{1,2})?)/g;
-const CURRENCY_AFTER = /(\d[\d,]*\.\d{2})\s?(INR|CAD|USD)\b/g;
+const CURRENCY_BEFORE = new RegExp(String.raw`(${CURRENCY_TOKEN})\s?(\d[\d,]*(?:\.\d{1,2})?)`, 'g');
+const CURRENCY_AFTER = /(\d[\d,]*\.\d{2})\s?([A-Z]{3})\b/g;
 
-function currencyCode(token: string, fallback: string): string {
-  const t = token.toUpperCase();
-  if (t.startsWith('INR') || t.startsWith('RS') || t === '₹') return 'INR';
-  if (t === 'USD' || t === 'US$') return 'USD';
-  if (t === 'CAD' || t === 'C$' || t === 'CA$') return 'CAD';
-  return fallback;
-}
 
-const DATE_PATTERNS: Array<{ re: RegExp; parse: (s: string) => string | null }> = [
+const DATE_PATTERNS: Array<{ re: RegExp; parse: (s: string, receivedAt: number | null) => string | null }> = [
   { re: /\b[A-Za-z]{3,9}\.? \d{1,2},? \d{4}\b/g, parse: parseLongDate },
   { re: /\b\d{1,2}-[A-Za-z]{3}-\d{2,4}\b/g, parse: parseDayMonthNameDate },
   {
@@ -98,7 +92,7 @@ const DATE_PATTERNS: Array<{ re: RegExp; parse: (s: string) => string | null }> 
       return d.getUTCMonth() === Number(m[2]) - 1 ? s : null;
     },
   },
-  { re: /\b\d{1,2}[/-]\d{1,2}[/-](?:\d{4}|\d{2})\b/g, parse: parseDayFirstDate },
+  { re: /\b\d{1,2}[/-]\d{1,2}[/-](?:\d{4}|\d{2})\b/g, parse: parseNumericDate },
 ];
 
 const CARD = /(?:[Xx*•]{2,}[\s-]?(\d{3,6})\b|\b(?:ending(?: in| with)?|ends in)\s+(\d{4})\b)/g;
@@ -110,21 +104,26 @@ const DEBIT_WORDS = /\b(debited|spent|purchase|withdrawal|withdrawn|charged|paid
 const CREDIT_WORDS = /\b(credited|received|deposit|deposited|refund|refunded|credit of)\b/i;
 const NOT_TRANSACTION_AMOUNT = /\b(balance|limit|available|due|minimum|outstanding|total)\b/;
 
-/** All candidate fields in an email body. `defaultCurrency` is used for a bare '$'. */
-export function extractCandidates(textIn: string, defaultCurrency = 'CAD'): Candidates {
+/**
+ * All candidate fields in an email body. `defaultCurrency` is used for a bare
+ * '$'; `receivedAt` settles which number is the day in a date like 03/04/2026.
+ */
+export function extractCandidates(textIn: string, defaultCurrency: string, receivedAt: number | null = null): Candidates {
   const text = textIn.slice(0, MAX_TEXT);
 
   const amountsRaw: Array<Omit<Candidate, 'id' | 'index' | 'nth'> & { at: number }> = [];
   for (const m of text.matchAll(CURRENCY_BEFORE)) {
     const value = parseAmount(m[2]!);
-    if (value == null) continue;
-    amountsRaw.push({ kind: 'amount', raw: m[0].trim(), context: contextBefore(text, m.index!), near: contextBefore(text, m.index!, 8), value, currency: currencyCode(m[1]!, defaultCurrency), at: m.index! });
+    const code = currencyOf(m[1]!);
+    if (value == null || code === undefined) continue;
+    amountsRaw.push({ kind: 'amount', raw: m[0].trim(), context: contextBefore(text, m.index!), near: contextBefore(text, m.index!, 8), value, currency: code ?? defaultCurrency, at: m.index! });
   }
   for (const m of text.matchAll(CURRENCY_AFTER)) {
     if (amountsRaw.some((a) => Math.abs(a.at - m.index!) < 6)) continue;
     const value = parseAmount(m[1]!);
-    if (value == null) continue;
-    amountsRaw.push({ kind: 'amount', raw: m[0].trim(), context: contextBefore(text, m.index!), near: contextBefore(text, m.index!, 8), value, currency: currencyCode(m[2]!, defaultCurrency), at: m.index! });
+    const code = currencyOf(m[2]!);
+    if (value == null || code === undefined) continue;
+    amountsRaw.push({ kind: 'amount', raw: m[0].trim(), context: contextBefore(text, m.index!), near: contextBefore(text, m.index!, 8), value, currency: code ?? defaultCurrency, at: m.index! });
   }
   amountsRaw.sort((a, b) => a.at - b.at);
 
@@ -135,7 +134,7 @@ export function extractCandidates(textIn: string, defaultCurrency = 'CAD'): Cand
       const start = m.index!;
       const end = start + m[0].length;
       if (taken.some(([s, e]) => start < e && end > s)) continue;
-      const value = parse(m[0]);
+      const value = parse(m[0], receivedAt);
       if (!value) continue;
       taken.push([start, end]);
       datesRaw.push({ kind: 'date', raw: m[0], context: contextBefore(text, start), value, at: start });
@@ -215,7 +214,7 @@ export function applyTemplate(
   input: ParseInput,
   defaultCurrency: string,
 ): ParsedAlert | null {
-  const c = extractCandidates(input.text, defaultCurrency);
+  const c = extractCandidates(input.text, defaultCurrency, input.receivedAt);
   const amount = pick(c.amounts, template.amount);
   if (!amount || typeof amount.value !== 'number') return null;
   const dateC = pick(c.dates, template.date);
@@ -244,7 +243,7 @@ export function applyTemplate(
 // ---------------------------------------------------------------------------
 
 export function parseGeneric(input: ParseInput, defaultCurrency: string): ParseResult {
-  const c = extractCandidates(input.text, defaultCurrency);
+  const c = extractCandidates(input.text, defaultCurrency, input.receivedAt);
   if (c.direction !== 'debit' && c.direction !== 'credit') return { status: 'unmatched' };
   // A limit or balance sentence names itself within a few words ("the available limit is now INR x").
   const txAmounts = c.amounts.filter((a) => !NOT_TRANSACTION_AMOUNT.test(a.near ?? a.context));

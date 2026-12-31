@@ -16,7 +16,11 @@ Use this for a bank that can't be linked, or to fill in history that a link or a
 6. Answer the questions, if there are any. CapitalPulse asks only when a file doesn't settle something, most often the kind of account. It remembers the answer for that account.
 7. Choose **Import**.
 
-For a CSV that CapitalPulse doesn't recognise, you confirm which column is the date, description and amount. **Suggest columns** can guess for you.
+For a CSV that CapitalPulse doesn't recognise, you confirm which column is the date, description and amount, and which bank it is from. **Suggest columns** can guess for you. Your answer is used for the other files with the same columns too, unless something in a file speaks against it.
+
+If every date in a file could be month/day or day/month, such as 03/04/2026, CapitalPulse doesn't guess. Choose the date format your bank uses.
+
+If the bank or the currency of an account is wrong on the review screen, choose **Change bank or currency** before you import. Different banks can use the same columns, so check the bank name there. A file name that contains the bank's name helps.
 
 ## How each kind of account is counted
 

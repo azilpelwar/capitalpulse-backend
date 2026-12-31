@@ -48,6 +48,13 @@ const DRAWN = /\b(TRANSFER|TFR|TRF|XFER|VIREMENT|ADVANCE|WITHDRAWAL|RETRAIT)\b/i
 const FEE = /\b(FEES?|FRAIS)\b/i;
 const CHARGED = /\b(INTEREST|INTERET|FEE|FRAIS|CHARGE)\b/i;
 
+/** A bank line that puts money into, or takes it out of, the user's own investments (ownMoney.ts). */
+export function movesOwnMoney(text: string, direction: 'debit' | 'credit', hints: OwnMoneyHints): boolean {
+  if (DEBIT_PURCHASE.test(text)) return false;
+  if (CHARGED.test(text) || (direction === 'credit' && PAID_OUT.test(text))) return false;
+  return namesOwnInvesting(text, hints);
+}
+
 /**
  * `account` is a kind or a treatment (accountKinds.ts); pass the treatment
  * when the kinds were loaded from the table.
@@ -81,9 +88,7 @@ export function statementSpendKind(
   const transfer = TRANSFER_LIKE.test(text) && !(DEBIT_PURCHASE.test(text) && !/TRANSFER/i.test(text));
   // The fee a bank takes for a transfer or a wire is spending; the money moved is not.
   if (transfer && !(row.direction === 'debit' && FEE.test(text))) return 'other';
-  // Money put into, or taken out of, the user's own investments (ownMoney.ts).
-  const paidOut = row.direction === 'credit' && PAID_OUT.test(text);
-  if (!DEBIT_PURCHASE.test(text) && !CHARGED.test(text) && !paidOut && namesOwnInvesting(text, ownMoney)) return 'other';
+  if (movesOwnMoney(text, row.direction, ownMoney)) return 'other';
   if (row.direction === 'debit') return 'purchase';
   return (MONEY_BACK.test(text) && !TAX.test(text)) || DEBIT_PURCHASE.test(text) ? 'refund' : 'income';
 }

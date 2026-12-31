@@ -89,7 +89,11 @@ Plaid Link (purpose 'spending')
   the name short) is `other` in both directions: a contribution is not
   spending and a withdrawal is not income. Fees, debit card purchases and
   money that is earned (pension, dividend, payroll) still count. A new word or
-  broker is a row, not a deploy. The fee for a transfer or a wire is spending.
+  broker is a row, not a deploy. Every broker on the Add connection list is
+  recognised by its name and `aliases`, so the two can't drift apart; a short
+  code (IBKR) counts as a whole word. Brokers the user linked or holds shares
+  at count too, listed or not. The rule runs on every reconcile, for alert and
+  statement rows alike; a payee choice by the user wins. The fee for a transfer or a wire is spending.
 - **Category.** User override (`merchant_categories`) → Plaid
   `personal_finance_category` → learned (the category Plaid gave the same
   merchant on another of the user's Plaid accounts, `category_source =

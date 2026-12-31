@@ -8,7 +8,7 @@ covers: [src/functions/portfolio-api/index.js]
 
 1. Open **Holdings** and choose **Add Holding**.
 2. Enter the symbol (up to 10 characters), the company name, the number of shares, the average purchase price per share, and the currency: USD, CAD or INR.
-3. Choose the broker and add notes if you like, then save.
+3. Type or choose the broker, any name works, and add notes if you like, then save.
 
 Shares and the average purchase price are required and must be more than zero, because CapitalPulse uses them for cost and gain.
 
