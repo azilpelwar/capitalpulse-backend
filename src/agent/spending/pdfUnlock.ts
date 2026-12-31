@@ -3,6 +3,10 @@
  * casParser Lambda (pypdfium2), invoked synchronously, so the password and
  * the PDF stay inside AWS. The password is used for this one call and is
  * never stored or logged.
+ *
+ * Many banks lock a statement against editing or copying only: it opens with
+ * no password, but is still an encrypted file. An empty password asks for
+ * that, so the user is only asked for a password when one is really needed.
  */
 export type UnlockResult = { ok: true; pdf: Buffer } | { ok: false; error: 'wrong_password' | 'failed' | 'unavailable' };
 export type PdfUnlocker = (pdf: Buffer, password: string) => Promise<UnlockResult>;

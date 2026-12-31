@@ -38,6 +38,7 @@
 import { loadAccountKinds, treatmentOf, type Treatment } from './accountKinds.js';
 import { normalizeMerchantKey } from './categories.js';
 import type { SpendingDb } from './db.js';
+import { loadOwnMoneyHints } from './ownMoney.js';
 import { applyPayeeRules } from './payees.js';
 import { isPersonTransfer } from './personTransfer.js';
 import { statementSpendKind, type StatementAccountType } from './statementKind.js';
@@ -227,6 +228,8 @@ const isBank = (r: ReconcileRow) => (r.treatment ? r.treatment === 'bank' : BANK
 const MOVEMENT_KINDS = new Set(['other', 'transfer']);
 
 const PAYMENT_TEXT = /\b(PAYMENTS?|PYMT|PMT|PAIEMENT|PAD|AUTO-?PAY|BILL PAY|PRE-?AUTH\w*|CREDIT CARD|MASTERCARD|AMEX|VISA)\b/i;
+/** Words for paying a bill or a balance, without card brand names (a debit card purchase carries those too). */
+const PAYS_TEXT = /\b(PAYMENTS?|PYMT|PMT|PAIEMENT|PAD|AUTO-?PAY|BILL PAY|PRE-?AUTH\w*)\b/i;
 const TRANSFER_TEXT = /\b(TRANSFER|TFR|TRF|XFER|VIREMENT)\b/i;
 const PURCHASE_TEXT = /\bPURCHASE\b/i;
 /** Words in bank names that don't tell one bank from another. */
@@ -238,9 +241,25 @@ function namesBank(text: string, bankName: string | null | undefined): boolean {
   const nameKey = normalizeMerchantKey(bankName);
   if (nameKey.includes(' ') && ` ${textKey} `.includes(` ${nameKey} `)) return true;
   const words = new Set(textKey.split(' '));
-  return nameKey
-    .split(' ')
-    .some((w) => w.length >= 3 && !COMMON_NAME_WORDS.has(w) && words.has(w));
+  if (nameKey.split(' ').some((w) => w.length >= 3 && !COMMON_NAME_WORDS.has(w) && words.has(w))) return true;
+  return nameInitials(nameKey).some((short) => words.has(short));
+}
+
+/**
+ * Short forms a bank line may use for a name of several words: the first
+ * letters of its first two or more words, where a word of up to three letters
+ * may also stand whole ("AB Example Card" is ABE, AE, ABEC, AEC). Forms under
+ * three letters are left out: too many words look like them.
+ */
+export function nameInitials(nameKey: string): string[] {
+  const parts = nameKey.split(' ').filter(Boolean);
+  const forms = new Set<string>();
+  let stems = [''];
+  for (const [i, w] of parts.slice(0, 5).entries()) {
+    stems = stems.flatMap((s) => (w.length <= 3 && w.length > 1 ? [s + w[0], s + w] : [s + w[0]]));
+    if (i >= 1) for (const s of stems) if (s.length >= 3) forms.add(s);
+  }
+  return [...forms];
 }
 
 /** Both texts carry the same reference number (3+ digits). */
@@ -401,14 +420,53 @@ export function analyzePairs(
   ].filter((c) => !used.has(c.debit.id) && !used.has(c.credit.id));
   const seen = new Map<string, number>();
   for (const c of weak) for (const id of [c.debit.id, c.credit.id]) seen.set(id, (seen.get(id) ?? 0) + 1);
+  const one = (c: Candidate) => seen.get(c.debit.id) === 1 && seen.get(c.credit.id) === 1;
+  // Wording already linked to a card, before or just now, says where the
+  // money goes: the next line worded the same way pays the same card.
+  const paysCard = knownCardPayees(rows, updates);
+  const unsure: typeof weak = [];
   for (const c of weak) {
-    if (isDistinctive(c.credit.amountCents) && seen.get(c.debit.id) === 1 && seen.get(c.credit.id) === 1) {
+    if (isDistinctive(c.credit.amountCents) && one(c)) {
       used.add(c.debit.id);
       used.add(c.credit.id);
       link(c, c.type === 'card_payment' ? 'payment' : 'transfer');
+      if (c.type === 'card_payment' && c.credit.accountId) {
+        const key = normalizeMerchantKey(c.debit.description ?? '');
+        if (key) paysCard.set(key, new Set([...(paysCard.get(key) ?? []), c.credit.accountId]));
+      }
+    } else {
+      unsure.push(c);
+    }
+  }
+  for (const c of unsure) {
+    const taught =
+      c.type === 'card_payment' && c.credit.kind === 'payment' && one(c) &&
+      paysCard.get(normalizeMerchantKey(c.debit.description ?? ''))?.has(c.credit.accountId ?? '') === true;
+    if (taught) {
+      used.add(c.debit.id);
+      used.add(c.credit.id);
+      link(c, 'payment');
     } else {
       suggestions.push({ debitId: c.debit.id, creditId: c.credit.id, type: c.type });
     }
+  }
+
+  // A payment to a card whose statement for that month is not in yet. The
+  // card's purchases before it are already counted, so counting the payment
+  // too would count them twice. It waits, unpaired, for the other half.
+  const cards = cardAccounts(rows);
+  for (const debit of live) {
+    if (used.has(debit.id) || debit.direction !== 'debit' || !isBank(debit) || debit.kind !== 'purchase') continue;
+    const text = debit.description ?? '';
+    if (PURCHASE_TEXT.test(text) || isPersonTransfer(text)) continue;
+    const day = dayNumber(debit.date);
+    const paid = [...cards.values()].some(
+      (card) =>
+        card.currency === debit.currency &&
+        card.days.some((d) => d < day && day - d <= COVERED_DAYS) &&
+        (paysCard.get(normalizeMerchantKey(text))?.has(card.id) === true || (namesBank(text, card.bankName) && PAYS_TEXT.test(text))),
+    );
+    if (paid) updates.push({ id: debit.id, kind: 'transfer', pairedWith: null });
   }
 
   for (const credit of bankCredits) {
@@ -416,6 +474,41 @@ export function analyzePairs(
     updates.push({ id: credit.id, kind: 'transfer', pairedWith: null });
   }
   return { updates, suggestions };
+}
+
+/**
+ * A card payment pays for what was bought in the statement period before it,
+ * up to about two months back (a month's statement plus the time to pay).
+ */
+const COVERED_DAYS = 62;
+
+/** Bank line wording -> the card accounts it has been linked to as a payment. */
+function knownCardPayees(rows: readonly ReconcileRow[], updates: readonly PairUpdate[]): Map<string, Set<string>> {
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const linked = new Map<string, string>();
+  for (const r of rows) if (r.pairedWith) linked.set(r.id, r.pairedWith);
+  for (const u of updates) if (u.pairedWith) linked.set(u.id, u.pairedWith);
+  const out = new Map<string, Set<string>>();
+  for (const [id, other] of linked) {
+    const debit = byId.get(id);
+    const credit = byId.get(other);
+    if (!debit || !credit || debit.direction !== 'debit' || !isBank(debit) || credit.direction !== 'credit' || !isCard(credit) || !credit.accountId) continue;
+    const key = normalizeMerchantKey(debit.description ?? '');
+    if (key) out.set(key, new Set([...(out.get(key) ?? []), credit.accountId]));
+  }
+  return out;
+}
+
+/** Card accounts with the days they have purchases on. */
+function cardAccounts(rows: readonly ReconcileRow[]): Map<string, { id: string; bankName: string | null; currency: string; days: number[] }> {
+  const out = new Map<string, { id: string; bankName: string | null; currency: string; days: number[] }>();
+  for (const r of rows) {
+    if (!isCard(r) || !r.accountId || r.isDuplicate || r.direction !== 'debit' || (r.source !== 'statement' && r.source !== 'plaid')) continue;
+    const card = out.get(r.accountId) ?? { id: r.accountId, bankName: r.bankName ?? null, currency: r.currency, days: [] };
+    card.days.push(dayNumber(r.date));
+    out.set(r.accountId, card);
+  }
+  return out;
 }
 
 function boughtFromRows(rows: readonly ReconcileRow[]): Map<string, string[]> {
@@ -505,14 +598,16 @@ async function clearStaleLinks(db: SpendingDb, userId: string): Promise<void> {
     [userId],
   );
   const kinds = stale.rows.length > 0 ? await loadAccountKinds(db) : [];
+  const ownMoney = stale.rows.length > 0 ? await loadOwnMoneyHints(db, kinds) : undefined;
   for (const r of stale.rows as Array<Record<string, unknown>>) {
     const kind =
       r.source === 'statement'
-        ? statementSpendKind(treatmentOf(String(r.account_type), kinds), {
-            description: String(r.description),
-            amount: Number(r.amount),
-            direction: r.transaction_type === 'credit' ? 'credit' : 'debit',
-          })
+        ? statementSpendKind(
+            treatmentOf(String(r.account_type), kinds),
+            { description: String(r.description), amount: Number(r.amount), direction: r.transaction_type === 'credit' ? 'credit' : 'debit' },
+            undefined,
+            ownMoney,
+          )
         : null;
     await db.query(
       `UPDATE bank_transactions

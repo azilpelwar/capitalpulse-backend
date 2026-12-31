@@ -421,10 +421,11 @@ export async function handleStatements(
         }
         if (pdf.length > MAX_PDF_BYTES) return json(CORS, 413, errorBody(event, 'PDF_TOO_LARGE', 'PDF must be 4 MB or smaller'));
         if (pdfLooksEncrypted(pdf)) {
+          // Without a password, try none first: a PDF locked against editing only opens that way.
           const password = typeof body.password === 'string' ? body.password.slice(0, 200) : '';
-          if (!password) return json(CORS, 422, errorBody(event, 'PDF_PASSWORD', 'This PDF is password-protected. Enter its password.'));
           const unlocked = await (deps.unlockPdf ?? lambdaPdfUnlocker())(pdf, password);
           if (!unlocked.ok) {
+            if (!password) return json(CORS, 422, errorBody(event, 'PDF_PASSWORD', 'This PDF is password-protected. Enter its password.'));
             return unlocked.error === 'wrong_password'
               ? json(CORS, 422, errorBody(event, 'PDF_PASSWORD_WRONG', 'That password did not open the PDF.'))
               : json(CORS, 422, errorBody(event, 'PDF_UNLOCK_FAILED', 'This PDF could not be unlocked. Save an unlocked copy and upload that.'));

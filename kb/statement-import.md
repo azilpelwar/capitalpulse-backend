@@ -39,7 +39,7 @@ You can change the kind on the review screen, or later under **Imported statemen
 
 - One import can hold up to 60 files. For more, import them in batches.
 - PDF files can be up to 4 MB. A file can hold up to 5,000 transactions.
-- A password-protected PDF asks for its password. The password is used once to open the file and is not kept.
+- A PDF that needs a password to open asks for it. The password is used once to open the file and is not kept. A PDF that is only locked against editing or copying, as many bank statements are, is read without asking.
 - Only the last 4 digits of an account number are kept.
 - Scanned or unusual PDFs may not read fully. CapitalPulse compares the total with the balances printed on the statement and tells you if it couldn't check them.
 - One file that can't be read doesn't stop the others.
@@ -48,6 +48,10 @@ You can change the kind on the review screen, or later under **Imported statemen
 ## Will it double count?
 
 No, in normal use. If the same purchase already came from Plaid, a Gmail alert, iPhone capture or another file, it is matched and counted once. Importing the same statement again adds nothing. A card payment or a transfer is matched with its other half when both accounts are in CapitalPulse, whichever file is imported first.
+
+A payment to a card whose statement for that month is not imported yet is left out of spending while the card's earlier purchases are already counted, and it is matched once that statement is imported.
+
+Money you move from a bank account into your own investments, such as a brokerage, a TFSA or a mutual fund, is not counted as spending, and money you take back out is not counted as income.
 
 ## Privacy
 

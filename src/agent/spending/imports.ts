@@ -35,6 +35,7 @@ import {
 import { normalizeMerchantKey } from './categories.js';
 import type { SpendingDb, SpendingPool } from './db.js';
 import { dayNumber, PAYMENT_DAY_GAP, reconcileUser, wordOverlap } from './reconcile.js';
+import { loadOwnMoneyHints } from './ownMoney.js';
 import { statementSpendKind } from './statementKind.js';
 import {
   dateRange,
@@ -1052,12 +1053,14 @@ export async function changeAccountKind(pool: SpendingPool, userId: string, acco
       [userId, accountId],
     );
     const treatment = treatmentOf(kind, kinds);
+    const ownMoney = await loadOwnMoneyHints(db, kinds);
     for (const r of rows.rows as Array<Record<string, unknown>>) {
-      const next = statementSpendKind(treatment, {
-        description: String(r.description),
-        amount: Number(r.amount),
-        direction: r.transaction_type === 'credit' ? 'credit' : 'debit',
-      });
+      const next = statementSpendKind(
+        treatment,
+        { description: String(r.description), amount: Number(r.amount), direction: r.transaction_type === 'credit' ? 'credit' : 'debit' },
+        undefined,
+        ownMoney,
+      );
       if (next === r.spend_kind) continue;
       const spend = next === 'purchase' || next === 'refund';
       await db.query(

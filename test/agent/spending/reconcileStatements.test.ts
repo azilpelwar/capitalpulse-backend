@@ -109,6 +109,8 @@ describe('statement rows', () => {
     expect(parseModelStatement(null)).toBeNull();
     expect(pdfLooksEncrypted(Buffer.from('%PDF-1.7\n/Encrypt 5 0 R'))).toBe(true);
     expect(pdfLooksEncrypted(Buffer.from('%PDF-1.7\n1 0 obj'))).toBe(false);
+    // The lock is named at the end of a file that is not web-optimised, however large it is.
+    expect(pdfLooksEncrypted(Buffer.concat([Buffer.from('%PDF-1.7\n'), Buffer.alloc(2_100_000, 0x20), Buffer.from('trailer << /Encrypt 5 0 R >>')]))).toBe(true);
   });
 });
 
