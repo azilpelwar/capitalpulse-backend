@@ -78,6 +78,8 @@ export function payeeKind(row: PayeeRow, rules: PayeeRules): SpendKind {
     if (row.ownInvesting && row.kind === 'purchase' && !isPersonTransfer(row.description)) return 'other';
     // A bill or loan paid by automatic debit is spending; a fund paid that way is not.
     if (row.fromText && row.kind === 'other' && !row.ownInvesting && !row.toSelf && isAutomaticDebit(row.description)) return 'purchase';
+    // Money sent to a person who is the account holder went to their own account elsewhere: nothing was spent.
+    if (row.toSelf && isPersonTransfer(row.description) && row.kind === 'purchase') return 'transfer';
     if (!isPersonTransfer(row.description) || row.toSelf || (row.kind !== 'other' && row.kind !== 'purchase')) return row.kind;
     return rules.get(`debit|${PEOPLE_DEFAULT}`) === 'leave_out' ? 'other' : 'purchase';
   }
