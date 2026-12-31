@@ -489,10 +489,64 @@ function groupPurchases(input: DetectInput): Grouped[] {
     });
     groups.set(key, group);
   }
+  takeOutRefunds(input, [...groups.values()]);
   for (const g of groups.values()) {
     g.charges.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.id < b.id ? -1 : 1));
   }
-  return [...groups.values()];
+  return [...groups.values()].filter((g) => g.charges.length > 0);
+}
+
+/** A refund belongs to a charge made up to this long before it... */
+const REFUND_WINDOW_DAYS = 62;
+/** ...or a few days after it: some banks post the rebate first. */
+const REFUND_EARLY_DAYS = 3;
+
+/** "NAME" and "NAME REBATE", or the same name twice: every word of one is in the other. */
+function sameMerchantWords(a: string, b: string): boolean {
+  const [wa, wb] = [a.split(' ').filter(Boolean), b.split(' ').filter(Boolean)];
+  if (wa.length === 0 || wb.length === 0) return false;
+  const [few, many] = wa.length <= wb.length ? [wa, new Set(wb)] : [wb, new Set(wa)];
+  return few.every((w) => many.has(w));
+}
+
+/**
+ * Takes money that came back out of the charge it came back for, so a fee the
+ * bank rebates or a subscription that was refunded is not counted as a cost.
+ * A refund goes to one charge on the same account, of at least its amount,
+ * whose name it shares, close in time: the same amount first, then the nearest
+ * day. A charge given back in full is dropped; one given back in part keeps
+ * what was really paid. Stored rows are not touched.
+ */
+function takeOutRefunds(input: DetectInput, groups: Grouped[]): void {
+  const left = new Map<Charge, number>();
+  const byAccount = new Map<string, Array<{ charge: Charge; key: string }>>();
+  for (const g of groups) {
+    for (const charge of g.charges) {
+      left.set(charge, toCents(charge.amount));
+      byAccount.set(charge.accountId, [...(byAccount.get(charge.accountId) ?? []), { charge, key: g.merchantKey }]);
+    }
+  }
+  const refunds = input.rows
+    .filter((r) => !r.isDuplicate && r.kind === 'refund' && r.amount < 0)
+    .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.id < b.id ? -1 : 1));
+  for (const r of refunds) {
+    const back = toCents(-r.amount);
+    const key = merchantGroup(r.merchant).key;
+    let best: { charge: Charge; exact: boolean; days: number } | null = null;
+    for (const { charge, key: chargeKey } of byAccount.get(r.accountId) ?? []) {
+      const remaining = left.get(charge) ?? 0;
+      const days = gap(charge.date, r.date);
+      if (remaining < back || back === 0 || days > REFUND_WINDOW_DAYS || days < -REFUND_EARLY_DAYS) continue;
+      if (!sameMerchantWords(chargeKey, key)) continue;
+      const found = { charge, exact: remaining === back, days: Math.abs(days) };
+      if (!best || (found.exact && !best.exact) || (found.exact === best.exact && found.days < best.days)) best = found;
+    }
+    if (best) left.set(best.charge, (left.get(best.charge) ?? 0) - back);
+  }
+  for (const g of groups) {
+    g.charges = g.charges.filter((c) => (left.get(c) ?? 0) > 0);
+    for (const c of g.charges) c.amount = fromCents(left.get(c) ?? 0);
+  }
 }
 
 /** Every recurring series found, including lapsed ones. Pure. */

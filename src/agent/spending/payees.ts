@@ -8,11 +8,13 @@
  * the end of every reconcile, so it covers Plaid, statements and alerts alike.
  * Rows paired with their other half are settled and never touched.
  */
-import { isOwedAccount } from './accountKinds.js';
+import { isOwedAccount, loadAccountKinds, treatmentOf } from './accountKinds.js';
 import { normalizeMerchantKey, resolveCategory } from './categories.js';
 import { loadCategoryContext, withTransaction, type SpendingDb, type SpendingPool } from './db.js';
+import { loadOwnMoneyHints } from './ownMoney.js';
 import { isPersonTransfer, isReturnedTransfer, personTransferName } from './personTransfer.js';
 import type { SpendKind } from './plaidSync.js';
+import { movesOwnMoney } from './statementKind.js';
 
 export type Direction = 'debit' | 'credit';
 export type TreatAs = 'count' | 'leave_out' | 'refund';
@@ -47,6 +49,8 @@ export type PayeeRow = {
   /** The line names the account holder, so it is their own account. */
   toSelf: boolean;
   isCard: boolean;
+  /** A bank line that names the user's own investments. */
+  ownInvesting?: boolean;
 };
 
 /** Pure: the kind an unpaired row should have. */
@@ -54,11 +58,13 @@ export function payeeKind(row: PayeeRow, rules: PayeeRules): SpendKind {
   const rule = payeeRule(rules, row.direction, normalizeMerchantKey(row.payee));
   if (row.direction === 'debit') {
     if (rule) return rule === 'leave_out' ? 'transfer' : 'purchase';
+    if (row.ownInvesting && row.kind === 'purchase' && !isPersonTransfer(row.description)) return 'other';
     if (!isPersonTransfer(row.description) || row.toSelf || (row.kind !== 'other' && row.kind !== 'purchase')) return row.kind;
     return rules.get(`debit|${PEOPLE_DEFAULT}`) === 'leave_out' ? 'other' : 'purchase';
   }
   if (row.isCard) return rule ? (rule === 'leave_out' ? 'payment' : 'refund') : row.kind;
   if (rule) return rule === 'count' ? 'income' : rule === 'refund' ? 'refund' : 'transfer';
+  if (row.ownInvesting && row.kind === 'income') return 'other';
   return row.kind === 'other' && isReturnedTransfer(row.description) ? 'refund' : row.kind;
 }
 
@@ -71,7 +77,7 @@ export async function applyPayeeRules(
   const rules = await loadPayeeRules(db, userId);
   const result = await db.query(
     `SELECT bt.id, bt.transaction_type, bt.spend_kind, bt.merchant_name, COALESCE(bt.description, '') AS description,
-            ba.account_type
+            bt.source, ba.account_type
        FROM bank_transactions bt
        JOIN bank_accounts ba ON ba.id = bt.bank_account_id AND ba.user_id = bt.user_id
       WHERE bt.user_id = $1 AND bt.source IN ('plaid', 'gmail', 'statement', 'shortcut')
@@ -79,13 +85,29 @@ export async function applyPayeeRules(
         AND bt.spend_kind IN ('purchase', 'refund', 'income', 'transfer', 'other', 'payment')`,
     [userId],
   );
+  const kinds = await loadAccountKinds(db);
+  const ownMoney = await loadOwnMoneyHints(db, kinds, userId);
   const changes: Array<{ id: string; kind: SpendKind; payee: string; description: string }> = [];
   for (const r of result.rows as Array<Record<string, unknown>>) {
     const description = String(r.description);
     const payee = isPersonTransfer(description) ? personTransferName(description) : String(r.merchant_name ?? description);
     const current = r.spend_kind as SpendKind;
+    const direction: Direction = r.transaction_type === 'credit' ? 'credit' : 'debit';
     const kind = payeeKind(
-      { direction: r.transaction_type === 'credit' ? 'credit' : 'debit', kind: current, description, payee, toSelf: namesUser(description), isCard: isOwedAccount(String(r.account_type)) },
+      {
+        direction,
+        kind: current,
+        description,
+        payee,
+        toSelf: namesUser(description),
+        isCard: isOwedAccount(String(r.account_type), kinds),
+        // Plaid says itself what a line is. Alerts and statements only have the text, and a
+        // broker linked after they were stored is known from now on.
+        ownInvesting:
+          r.source !== 'plaid' &&
+          treatmentOf(String(r.account_type), kinds) === 'bank' &&
+          movesOwnMoney(`${description} ${description.includes(payee) ? '' : payee}`, direction, ownMoney),
+      },
       rules,
     );
     if (kind !== current || (r.merchant_name !== payee && isPersonTransfer(description))) {
@@ -164,6 +186,7 @@ export async function listLeftOut(db: SpendingDb, userId: string): Promise<LeftO
       ORDER BY bt.transaction_date DESC, bt.id`,
     [userId],
   );
+  const kinds = await loadAccountKinds(db);
   const groups = new Map<string, LeftOutPayee & { cents: number }>();
   for (const r of result.rows as Array<Record<string, unknown>>) {
     const payee = String(r.payee).slice(0, 200);
@@ -171,7 +194,7 @@ export async function listLeftOut(db: SpendingDb, userId: string): Promise<LeftO
     if (!key) continue;
     const direction: Direction = r.transaction_type === 'credit' ? 'credit' : 'debit';
     const currency = String(r.currency).toUpperCase();
-    const countAs = direction === 'debit' ? 'spending' : isOwedAccount(String(r.account_type)) ? 'refund' : 'income';
+    const countAs = direction === 'debit' ? 'spending' : isOwedAccount(String(r.account_type), kinds) ? 'refund' : 'income';
     const id = `${countAs}|${currency}|${key}`;
     const g = groups.get(id) ?? { payee, direction, countAs, currency, count: 0, total: 0, lastDate: String(r.date), cents: 0 };
     g.count += 1;

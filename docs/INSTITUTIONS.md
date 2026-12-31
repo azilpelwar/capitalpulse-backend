@@ -14,7 +14,7 @@ deploy of either repo.
 | Column | Meaning |
 | --- | --- |
 | `id` | Stable id (`[a-z0-9-]`, max 40). Stored in users' Gmail bank selections: don't rename. |
-| `name`, `aliases`, `hint` | What the user sees and searches. |
+| `name`, `aliases`, `hint` | What the user sees and searches. A bank's `id`, name and aliases also label a statement CSV whose file name carries them; a broker's name and aliases also mark money moved to it as own investments (docs/SPENDING.md). Add the words the bank prints. |
 | `group_key` | `ca-banks`, `in-banks`, `brokers` (section on the screen). |
 | `connect_method` | `plaid-spending` (cards, chequing, savings), `plaid-investments`, `alerts` (not on Plaid: statement + Gmail + iPhone), `kite` (Zerodha). |
 | `investment_fallback` | `questrade` to offer the Questrade API when Plaid fails. |

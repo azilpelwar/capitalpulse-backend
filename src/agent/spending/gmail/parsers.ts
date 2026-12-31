@@ -79,6 +79,22 @@ export function parseDayFirstDate(s: string): string | null {
   return ymd(year, Number(m[2]), Number(m[1]));
 }
 
+const NEAR_MS = 10 * 86_400_000;
+
+/**
+ * A numeric date in an alert from any bank. Banks write the day or the month
+ * first; an alert is sent within days of the transaction, so when both
+ * readings are real dates the one near the day it arrived is right. When
+ * neither is near, day first stands.
+ */
+export function parseNumericDate(s: string, receivedAt: number | null): string | null {
+  const dayFirst = parseDayFirstDate(s);
+  const monthFirst = parseDayFirstDate(s.replace(/(\d{1,2})([/-])(\d{1,2})/, '$3$2$1'));
+  if (!dayFirst || !monthFirst || receivedAt == null) return dayFirst ?? monthFirst;
+  const off = (d: string) => Math.abs(Date.parse(`${d}T12:00:00Z`) - receivedAt);
+  return off(monthFirst) < off(dayFirst) && off(monthFirst) <= NEAR_MS ? monthFirst : dayFirst;
+}
+
 /** "05-SEP-2026" / "05 Sep 26" -> 2026-09-05. */
 export function parseDayMonthNameDate(s: string): string | null {
   const m = /(\d{1,2})[-\s]([A-Za-z]{3,9})[-\s,]+(\d{2}|\d{4})\b/.exec(s);

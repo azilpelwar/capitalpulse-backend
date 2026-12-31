@@ -15,6 +15,7 @@
 import { createHash } from 'node:crypto';
 import { resolveCategory } from './categories.js';
 import { loadCategoryContext, newAccountId, newTransactionId, type SpendingDb } from './db.js';
+import { currencyOf, homeCurrency } from './money.js';
 import type { SpendKind } from './plaidSync.js';
 import { reconcileUser } from './reconcile.js';
 
@@ -34,26 +35,21 @@ export type CapturedTxn = {
   last4: string | null;
 };
 
-const CURRENCY_PREFIX: Array<[RegExp, string]> = [
-  [/CA\$|C\$|CAD/i, 'CAD'],
-  [/US\$|USD/i, 'USD'],
-  [/₹|INR|Rs\.?/i, 'INR'],
-  [/€|EUR/i, 'EUR'],
-  [/£|GBP/i, 'GBP'],
-];
+/** The currency an amount is written in, wherever the sign or code stands; null when it doesn't say. */
+function writtenCurrency(text: string): string | null {
+  for (const m of text.toUpperCase().matchAll(/[A-Z]{1,2}\$|₹|€|£|RS(?![A-Z])|[A-Z]{3}(?![A-Z])/g)) {
+    const code = currencyOf(m[0]);
+    if (code) return code;
+  }
+  return null;
+}
 
 /** "$12.34", "CA$1,234.50", "₹ 1,00,000", 12.3 → {amount, currency|null}. Null when no number. */
 export function parseMoney(value: string | number): { amount: number; currency: string | null } | null {
   if (typeof value === 'number') return Number.isFinite(value) && value !== 0 ? { amount: Math.abs(value), currency: null } : null;
   const v = String(value).trim();
   if (!v) return null;
-  let currency: string | null = null;
-  for (const [re, code] of CURRENCY_PREFIX) {
-    if (re.test(v)) {
-      currency = code;
-      break;
-    }
-  }
+  const currency = writtenCurrency(v);
   // Decimal comma ("12,34 $") when there's no dot and exactly two trailing digits.
   const numeric = /^[^\d]*\d{1,3}(\.\d{3})*,\d{2}[^\d]*$/.test(v) ? v.replace(/\./g, '').replace(',', '.') : v.replace(/,/g, '');
   const m = /(\d+(?:\.\d+)?)/.exec(numeric);
@@ -115,7 +111,16 @@ export function parseWallet(
 const CREDIT_WORDS = /\b(refund|credited|credit of|deposit|received|reversal|returned)\b/i;
 const SKIP_WORDS = /\b(OTP|one[- ]time (pass)?code|verification code|password|do not share)\b/i;
 const AMOUNT_RE =
-  /(?:CA\$|US\$|C\$|\$|₹|INR|Rs\.?|CAD|USD|€|£)\s?([\d,]+(?:\.\d{1,2})?)|([\d,]+\.\d{2})\s?(?:CAD|USD|INR|\$)/i;
+  /(?:\b[A-Z]{1,2}\$|\$|₹|INR|Rs\.?|CAD|USD|€|£)\s?([\d,]+(?:\.\d{1,2})?)|([\d,]+\.\d{2})\s?(?:CAD|USD|INR|\$)/i;
+/** Any other currency code, in capitals: "AED 25.00", "25.00 AUD". */
+const OTHER_CODE_RE = /\b([A-Z]{3})\s?([\d,]*\d(?:\.\d{1,2})?)|([\d,]*\d\.\d{2})\s?([A-Z]{3})\b/g;
+
+function findAmount(text: string): { text: string; index: number } | null {
+  const found = [...text.matchAll(OTHER_CODE_RE)].filter((m) => currencyOf(m[1] ?? m[4] ?? ''));
+  const usual = AMOUNT_RE.exec(text);
+  const first = [...(usual ? [usual] : []), ...found].sort((a, b) => a.index - b.index)[0];
+  return first ? { text: first[0], index: first.index } : null;
+}
 const MERCHANT_STOP = String.raw`(?=\s+(?:on|using|with|for|was|has|from|ref|avl|available|info)\b|[.\n]|$)`;
 /** Keywords in order of trust: "towards X" beats "from A/c …". */
 const MERCHANT_RES = ['towards', 'at', '@', 'to', 'from'].map(
@@ -143,11 +148,9 @@ export function parseSms(
 ): CapturedTxn | null {
   const text = input.text.replace(/\s+/g, ' ').trim();
   if (!text || SKIP_WORDS.test(text)) return null;
-  const am = AMOUNT_RE.exec(text);
-  const rawAmount = am?.[1] ?? am?.[2];
-  if (!am || !rawAmount) return null;
-  const money = parseMoney(am[0]);
-  if (!money) return null;
+  const am = findAmount(text);
+  const money = am && parseMoney(am.text);
+  if (!am || !money) return null;
   const merchant = cleanMerchant(findMerchant(text.slice(am.index)) ?? findMerchant(text));
   return {
     date: pickDate(input.date, tz, now),
@@ -207,7 +210,7 @@ export async function ingestCapture(
 ): Promise<CaptureResult> {
   const now = opts.now ?? new Date();
   const tz = opts.tz ?? 'America/Toronto';
-  const currency = opts.defaultCurrency ?? 'CAD';
+  const currency = opts.defaultCurrency ?? (await homeCurrency(db, userId));
   if (input.kind === 'sms' && isIgnorableSms(input.text)) return { status: 'ignored', duplicate: false };
   const fingerprint = captureFingerprint(input);
 
