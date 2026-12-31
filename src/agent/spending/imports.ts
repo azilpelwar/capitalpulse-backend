@@ -407,6 +407,8 @@ type PartRow = {
   to: string;
   printed: boolean;
   balanceCheck: string | null;
+  balanceDifference: number | null;
+  fileName: string;
   rowCount: number;
   targetAccountId: string | null;
   accountId: string | null;
@@ -417,7 +419,7 @@ type PartRow = {
 async function loadParts(db: SpendingDb, userId: string, importId: string, withRows = false): Promise<PartRow[]> {
   const r = await db.query(
     `SELECT p.id::text AS id, p.file_id::text AS file_id, p.bank_name, p.kind, p.kind_source, p.kind_suggestion, p.last4, p.currency,
-            p.period_from::text AS period_from, p.period_to::text AS period_to, p.period_printed, p.balance_check, p.row_count,
+            p.period_from::text AS period_from, p.period_to::text AS period_to, p.period_printed, p.balance_check, p.balance_difference, f.file_name, p.row_count,
             p.target_account_id, p.account_id, p.skipped${withRows ? ', p.rows' : ''}
        FROM statement_import_parts p
        JOIN statement_import_files f ON f.id = p.file_id
@@ -438,6 +440,8 @@ async function loadParts(db: SpendingDb, userId: string, importId: string, withR
     to: String(p.period_to),
     printed: p.period_printed === true,
     balanceCheck: p.balance_check == null ? null : String(p.balance_check),
+    balanceDifference: p.balance_difference == null ? null : Number(p.balance_difference),
+    fileName: String(p.file_name ?? ''),
     rowCount: Number(p.row_count),
     targetAccountId: p.target_account_id == null ? null : String(p.target_account_id),
     accountId: p.account_id == null ? null : String(p.account_id),
@@ -513,6 +517,11 @@ export type ImportAccountView = {
   to: string;
   gaps: Gap[];
   balance: { match: number; mismatch: number; unknown: number };
+  /**
+   * The files that did not add up to their printed balance, oldest first, and
+   * by how much: closing balance printed minus the one the rows give.
+   */
+  unbalanced: Array<{ fileName: string; from: string; to: string; difference: number | null }>;
   /** The account already in CapitalPulse these rows go to, when there is one. */
   targetAccountId: string | null;
   skipped: boolean;
@@ -559,6 +568,9 @@ function accountViews(parts: readonly PartRow[], kinds: readonly AccountKind[]):
         mismatch: list.filter((p) => p.balanceCheck === 'mismatch').length,
         unknown: list.filter((p) => p.balanceCheck === 'unknown').length,
       },
+      unbalanced: list
+        .filter((p) => p.balanceCheck === 'mismatch')
+        .map((p) => ({ fileName: p.fileName, from: p.from, to: p.to, difference: p.balanceDifference })),
       targetAccountId: first.targetAccountId,
       skipped,
       needs: skipped || (treatment !== null && !imported) ? [] : needs,

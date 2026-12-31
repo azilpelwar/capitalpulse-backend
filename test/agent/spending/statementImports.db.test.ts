@@ -114,6 +114,16 @@ describeDb('statement import batches', () => {
   beforeEach(cleanSpendingDb);
   afterAll(closeSpendingDb);
 
+  it('names the files that do not add up to their printed balance, and by how much', async () => {
+    const id = await createImport(db(), USER);
+    const card = (over: Partial<DetectedAccount>) => account({ kind: 'credit_card', kindStated: true, last4: '4242', rows: CARD_ROWS, ...over });
+    await add(id, 'march.pdf', [card({ periodFrom: '2026-03-01', periodTo: '2026-03-31', balanceCheck: 'mismatch', balanceDifference: -12.5 })]);
+    await add(id, 'february.pdf', [card({ rows: [out('2026-02-10', 'SAMPLE CAFE', 9)], periodFrom: '2026-02-01', periodTo: '2026-02-28', balanceCheck: 'match', balanceDifference: 0 })]);
+    const [found] = (await view(id)).accounts;
+    expect(found!.balance).toEqual({ match: 1, mismatch: 1, unknown: 0 });
+    expect(found!.unbalanced).toEqual([{ fileName: 'march.pdf', from: '2026-03-01', to: '2026-03-31', difference: -12.5 }]);
+  });
+
   it('works out the kind from the words in the file, and asks only when nothing settles it', async () => {
     const id = await createImport(db(), USER);
     await add(id, 'a.csv', [account({ kindText: 'Visa Infinite credit card', last4: '1111', rows: CARD_ROWS })]);
