@@ -4,8 +4,9 @@
  * person, so nothing is hidden for good: each match can be undone, stays
  * undone, and a confirmed one teaches the next (reconcile.ts, learnedKey).
  */
-import { isOwedAccount } from './accountKinds.js';
+import { isOwedAccount, loadAccountKinds } from './accountKinds.js';
 import { withTransaction, type SpendingDb, type SpendingPool } from './db.js';
+import { loadOwnMoneyHints, type OwnMoneyHints } from './ownMoney.js';
 import { reconcileUser, suggestMatches } from './reconcile.js';
 import { statementSpendKind, type StatementAccountType } from './statementKind.js';
 
@@ -79,15 +80,16 @@ export async function listMatches(db: SpendingDb, userId: string): Promise<{ sug
 }
 
 /** The kind a row has with no pair. */
-function unpairedKind(r: Row): string {
+function unpairedKind(r: Row, ownMoney: OwnMoneyHints): string {
   const credit = r.transaction_type === 'credit';
   const type = String(r.account_type);
   if (r.source === 'statement') {
-    return statementSpendKind(type as StatementAccountType, {
-      description: String(r.description),
-      amount: Number(r.amount),
-      direction: credit ? 'credit' : 'debit',
-    });
+    return statementSpendKind(
+      type as StatementAccountType,
+      { description: String(r.description), amount: Number(r.amount), direction: credit ? 'credit' : 'debit' },
+      undefined,
+      ownMoney,
+    );
   }
   return !credit ? 'other' : isOwedAccount(type) ? 'payment' : 'income';
 }
@@ -131,6 +133,7 @@ export async function decideMatch(
       await setPair(debit!, 'transfer', String(credit!.id));
       await setPair(credit!, isOwedAccount(String(credit!.account_type)) ? 'payment' : 'transfer', String(debit!.id));
     } else {
+      const ownMoney = await loadOwnMoneyHints(db, await loadAccountKinds(db));
       for (const [r, other] of [[first, second], [second, first]] as const) {
         if (!r) continue;
         if (r.is_duplicate && (r.duplicate_of ?? null) === (other?.id ?? null)) {
@@ -139,7 +142,7 @@ export async function decideMatch(
             [userId, r.id],
           );
         }
-        if (other && r.paired_with === other.id) await setPair(r, unpairedKind(r), null);
+        if (other && r.paired_with === other.id) await setPair(r, unpairedKind(r, ownMoney), null);
       }
     }
     // Same rules as an import, so what this frees or teaches takes effect now.

@@ -18,7 +18,7 @@ Output:
     {"ok": false, "error": "wrong_password" | "not_cas" | "parse_failed" | "bad_input"}
 
 A second action unlocks a password-protected PDF for the statement import:
-    {"action": "unlock", "pdf": "<base64>", "password": "..."}
+    {"action": "unlock", "pdf": "<base64>", "password": "..."}   ("" for a PDF locked against editing only)
     -> {"ok": true, "pdf": "<base64, no password>"}
     -> {"ok": false, "error": "wrong_password" | "parse_failed" | "bad_input"}
 
@@ -240,7 +240,7 @@ def unlock(pdf: bytes, password: str) -> Dict[str, Any]:
     import pypdfium2.raw as pdfium_c
 
     try:
-        document = pdfium.PdfDocument(pdf, password=password)
+        document = pdfium.PdfDocument(pdf, password=password or None)
     except pdfium.PdfiumError as error:
         wrong = "password" in str(error).lower()
         return {"ok": False, "error": "wrong_password" if wrong else "parse_failed"}
@@ -262,7 +262,9 @@ def handler(event, context):  # noqa: ARG001 - Lambda signature
         return {"ok": False, "error": "bad_input"}
     if event.get("action") == "unlock":
         password = event.get("password")
-        if not pdf or len(pdf) > MAX_UNLOCK_BYTES or not pdf.startswith(b"%PDF-") or not isinstance(password, str) or not password:
+        # An empty password is allowed: many banks lock a statement against
+        # editing only, and such a PDF opens with no password at all.
+        if not pdf or len(pdf) > MAX_UNLOCK_BYTES or not pdf.startswith(b"%PDF-") or not isinstance(password, str):
             return {"ok": False, "error": "bad_input"}
         try:
             return unlock(pdf, password[:200])

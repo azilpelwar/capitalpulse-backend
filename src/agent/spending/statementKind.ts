@@ -8,6 +8,7 @@
  */
 import { normalizeMerchantKey } from './categories.js';
 import { TREATMENTS, treatmentOf, type Treatment } from './accountKinds.js';
+import { BUILT_IN_HINTS, namesOwnInvesting, type OwnMoneyHints } from './ownMoney.js';
 import type { SpendKind } from './plaidSync.js';
 
 /** A kind from account_kinds ('checking', 'line_of_credit', ...). */
@@ -40,18 +41,24 @@ const TAX = /\b(TAX|GST|HST|IMPOT)\b/i;
  * A card credit such as "EXAMPLE TELECOM BILL PAYMENT" is a refund, not a
  * card payment, when the card was charged by that same name.
  */
+/** Money in that is earned, even when the line also names a plan or a fund. */
+const PAID_OUT = /\b(PENSION|ANNUITY|BENEFITS?|PAYROLL|SALARY|SALAIRE|DIVIDENDS?)\b/i;
 /** Money taken from a credit line into another account, not paid to anyone. */
 const DRAWN = /\b(TRANSFER|TFR|TRF|XFER|VIREMENT|ADVANCE|WITHDRAWAL|RETRAIT)\b/i;
+const FEE = /\b(FEES?|FRAIS)\b/i;
 const CHARGED = /\b(INTEREST|INTERET|FEE|FRAIS|CHARGE)\b/i;
 
 /**
  * `account` is a kind or a treatment (accountKinds.ts); pass the treatment
  * when the kinds were loaded from the table.
+ * `ownMoney`: the words and broker names that mark money moved to or from
+ * the user's own investments on a bank account (ownMoney.ts).
  */
 export function statementSpendKind(
   account: StatementAccountType | Treatment,
   row: KindInput,
   boughtFrom: ReadonlySet<string> = new Set(),
+  ownMoney: OwnMoneyHints = BUILT_IN_HINTS,
 ): SpendKind {
   if (row.amount === 0) return 'other';
   const text = row.description;
@@ -72,7 +79,11 @@ export function statementSpendKind(
     return namesMerchant && boughtFrom.has(key) ? 'refund' : 'payment';
   }
   const transfer = TRANSFER_LIKE.test(text) && !(DEBIT_PURCHASE.test(text) && !/TRANSFER/i.test(text));
-  if (transfer) return 'other';
+  // The fee a bank takes for a transfer or a wire is spending; the money moved is not.
+  if (transfer && !(row.direction === 'debit' && FEE.test(text))) return 'other';
+  // Money put into, or taken out of, the user's own investments (ownMoney.ts).
+  const paidOut = row.direction === 'credit' && PAID_OUT.test(text);
+  if (!DEBIT_PURCHASE.test(text) && !CHARGED.test(text) && !paidOut && namesOwnInvesting(text, ownMoney)) return 'other';
   if (row.direction === 'debit') return 'purchase';
   return (MONEY_BACK.test(text) && !TAX.test(text)) || DEBIT_PURCHASE.test(text) ? 'refund' : 'income';
 }

@@ -22,6 +22,7 @@ import { BUILT_IN_KINDS, isKnownKind, isOwedAccount, loadAccountKinds, treatment
 import { normalizeMerchantKey, resolveCategory } from './categories.js';
 import { loadCategoryContext, newAccountId, newTransactionId, withTransaction, type SpendingDb, type SpendingPool } from './db.js';
 import { dayNumber, MAX_DAY_GAP, reconcileUser, wordOverlap } from './reconcile.js';
+import { loadOwnMoneyHints, type OwnMoneyHints } from './ownMoney.js';
 import { statementSpendKind, type StatementAccountType } from './statementKind.js';
 
 export { statementSpendKind, type StatementAccountType };
@@ -285,10 +286,11 @@ export async function insertStatementRows(
   userId: string,
   acc: { id: string; accountType: StatementAccountType },
   rows: readonly StatementRow[],
-  options: { importId?: string | null; kinds?: readonly AccountKind[] } = {},
+  options: { importId?: string | null; kinds?: readonly AccountKind[]; ownMoney?: OwnMoneyHints } = {},
 ): Promise<number> {
   const kinds = options.kinds ?? (await loadAccountKinds(db));
   const treatment = treatmentOf(acc.accountType, kinds);
+  const ownMoney = options.ownMoney ?? (await loadOwnMoneyHints(db, kinds));
   const categories = await loadCategoryContext(db, userId);
   const seen = new Map<string, number>();
   const { from: minDate, to: maxDate } = dateRange(rows);
@@ -328,7 +330,7 @@ export async function insertStatementRows(
     ...(bought.rows as Array<{ merchant_name: string }>).map((r) => normalizeMerchantKey(String(r.merchant_name))),
     ...rows.filter((r) => r.direction === 'debit').map((r) => normalizeMerchantKey(r.description)),
   ]);
-  const kindOf = (row: StatementRow) => statementSpendKind(treatment, row, boughtFrom);
+  const kindOf = (row: StatementRow) => statementSpendKind(treatment, row, boughtFrom, ownMoney);
   const isSpend = (row: StatementRow) => ['purchase', 'refund'].includes(kindOf(row));
   const alreadyStored = matchKnownRows(withIds, known, isSpend);
 
@@ -592,6 +594,8 @@ export function legacyPdfStatement(statement: PdfStatement): Record<string, unkn
 
 /** True when the buffer looks like an encrypted PDF. */
 export function pdfLooksEncrypted(pdf: Buffer): boolean {
+  // The entry is in the trailer: at the start of a web-optimised file, at the end of any other.
   const head = pdf.subarray(0, Math.min(pdf.length, 2_000_000)).toString('latin1');
-  return /\/Encrypt\s/.test(head);
+  const tail = pdf.subarray(Math.max(0, pdf.length - 200_000)).toString('latin1');
+  return /\/Encrypt\s/.test(head) || /\/Encrypt\s/.test(tail);
 }

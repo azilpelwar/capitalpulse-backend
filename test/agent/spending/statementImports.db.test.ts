@@ -459,12 +459,15 @@ describeDb('statement import batches', () => {
       const locked = Buffer.from('%PDF-1.7\n1 0 obj\n<< /Encrypt 5 0 R >>\nendobj\n').toString('base64');
       const send = (password: string | undefined, unlockPdf: (pdf: Buffer, password: string) => Promise<unknown>) =>
         call('POST', '/spending/imports/{id}/files', { id, body: { fileName: 'locked.pdf', format: 'pdf', dataBase64: locked, password } }, { unlockPdf });
-      const never = async () => {
-        throw new Error('must not be called');
-      };
-      const asked = await send(undefined, never);
+      // No password given: it is tried with none first, and asked for only when that fails.
+      const asked = await send(undefined, async (_pdf, password) => {
+        expect(password).toBe('');
+        return { ok: false, error: 'wrong_password' };
+      });
       expect(asked.statusCode).toBe(422);
       expect(body(asked).error.code).toBe('PDF_PASSWORD');
+      const offline = await send(undefined, async () => ({ ok: false, error: 'unavailable' }));
+      expect(body(offline).error.code).toBe('PDF_PASSWORD');
 
       const wrong = await send('guess', async () => ({ ok: false, error: 'wrong_password' }));
       expect(body(wrong).error.code).toBe('PDF_PASSWORD_WRONG');
@@ -482,6 +485,20 @@ describeDb('statement import batches', () => {
         [id],
       );
       expect(everything.rows.some((r) => r.t.includes('open sesame'))).toBe(false);
+    });
+
+    it('opens a PDF that is locked against editing only without asking for a password', async () => {
+      const id = body(await call('POST', '/spending/imports')).id as string;
+      const locked = Buffer.from('%PDF-1.7\n1 0 obj\n<< /Encrypt 5 0 R >>\nendobj\n').toString('base64');
+      const opened = await call(
+        'POST',
+        '/spending/imports/{id}/files',
+        { id, body: { fileName: 'no-editing.pdf', format: 'pdf', dataBase64: locked } },
+        { unlockPdf: async (_pdf: Buffer, password: string) => (password === '' ? { ok: true, pdf: Buffer.from('%PDF-1.7 open') } : { ok: false, error: 'failed' }) },
+      );
+      expect(opened.statusCode).toBe(201);
+      const kept = await c.query<{ pdf: Buffer }>(`SELECT pdf FROM statement_import_files WHERE id = $1::uuid`, [body(opened).fileId]);
+      expect(kept.rows[0]!.pdf.toString()).toBe('%PDF-1.7 open');
     });
 
     it('never returns the error text on a failure', async () => {

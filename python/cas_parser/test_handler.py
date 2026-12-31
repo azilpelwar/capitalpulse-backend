@@ -228,8 +228,17 @@ class UnlockTest(unittest.TestCase):
     def test_wrong_password(self):
         self.assertEqual(handler.handler(self.event("nope"), None), {"ok": False, "error": "wrong_password"})
 
+    def test_no_password_opens_a_pdf_locked_against_editing_only(self):
+        event = {"action": "unlock", "pdf": base64.b64encode(locked_pdf("")).decode(), "password": ""}
+        result = handler.handler(event, None)
+        self.assertTrue(result["ok"])
+        self.assertNotIn(b"/Encrypt", base64.b64decode(result["pdf"]))
+
+    def test_no_password_for_a_pdf_that_needs_one(self):
+        self.assertEqual(handler.handler(self.event(""), None), {"ok": False, "error": "wrong_password"})
+
     def test_missing_password_or_not_a_pdf(self):
-        self.assertEqual(handler.handler(self.event(""), None), {"ok": False, "error": "bad_input"})
+        self.assertEqual(handler.handler({**self.event(""), "password": None}, None), {"ok": False, "error": "bad_input"})
         bad = {"action": "unlock", "pdf": base64.b64encode(b"hello").decode(), "password": "x"}
         self.assertEqual(handler.handler(bad, None), {"ok": False, "error": "bad_input"})
 

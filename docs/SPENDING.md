@@ -75,6 +75,21 @@ Plaid Link (purpose 'spending')
   alerts, card payments, transfers). `PUT /spending/matches {a, b, decision}`
   saves `same` or `separate` in `match_decisions` (migration 025). `separate` undoes a
   match for good; `same` teaches later rows with the same wording and account.
+  A bank line can name the card by a short form of its name (the first letters
+  of its words, `nameInitials`). Wording that was linked to a card once, by the
+  user or by an amount the app was sure of, links later payments worded the
+  same way. A payment to a known card with no other half (that month's card
+  statement is not imported) is an unpaired `transfer` when the card has
+  purchases in the two months before it, so those purchases are not counted a
+  second time; with nothing imported before it, the payment stays the only
+  trace of that spending and counts.
+- **Own investments** (`spending/ownMoney.ts`). On a bank account, a line that
+  names investing (the keywords of the investment kinds in `account_kinds`) or
+  a broker (`institutions` rows in the `brokers` group, also when the bank cuts
+  the name short) is `other` in both directions: a contribution is not
+  spending and a withdrawal is not income. Fees, debit card purchases and
+  money that is earned (pension, dividend, payroll) still count. A new word or
+  broker is a row, not a deploy. The fee for a transfer or a wire is spending.
 - **Category.** User override (`merchant_categories`) → Plaid
   `personal_finance_category` → learned (the category Plaid gave the same
   merchant on another of the user's Plaid accounts, `category_source =
