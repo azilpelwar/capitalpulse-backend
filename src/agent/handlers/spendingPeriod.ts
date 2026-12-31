@@ -9,6 +9,9 @@
  * GET /spending/transactions?from=…&to=…&q=…&type=…&category=…&account=…&page=…&pageSize=…
  * Every transaction with how it counts; `view=attention` lists what needs the user's answer.
  * PUT /spending/transactions {transactionId, treatAs, applyTo} -> {appliedTo}
+ *
+ * GET /spending/review?from=…&to=…&compareFrom=…&compareTo=…&exclude=…
+ * What was invested, the largest purchases, how investments moved, and days no statement covers (review.ts).
  * userId comes only from the clerkAuthorizer context.
  */
 import type { APIGatewayProxyEvent, APIGatewayProxyResult } from 'aws-lambda';
@@ -18,7 +21,8 @@ import type { SpendingDb, SpendingPool } from '../spending/db.js';
 import { corsHeaders, errorBody, INTERNAL_MESSAGE, json, parseJsonBody } from '../spending/http.js';
 import { loadSpendingMonthly } from '../spending/monthly.js';
 import { TREAT_AS } from '../spending/payees.js';
-import { loadSpendingPeriod } from '../spending/periods.js';
+import { daysBetween, isIsoDate, loadSpendingPeriod, MAX_PERIOD_DAYS } from '../spending/periods.js';
+import { loadSpendingReview } from '../spending/review.js';
 import { DEFAULT_TIMEZONE, isValidTimeZone } from '../spending/summary.js';
 import { loadAttention, loadTransactions, parseTransactionQuery, setCountsAs } from '../spending/transactions.js';
 import { parseExclude } from '../spending/rows.js';
@@ -81,6 +85,15 @@ export async function handleSpendingPeriod(
       const monthly = await loadSpendingMonthly(db, userId, { months: query.months }, clock(), tz, parseExclude(query.exclude));
       if (!monthly.ok) return json(CORS, 400, errorBody(event, 'INVALID_INPUT', monthly.message));
       return json(CORS, 200, monthly.value);
+    }
+    if (path.endsWith('/spending/review')) {
+      const { from, to } = query;
+      if (!isIsoDate(from) || !isIsoDate(to) || from > to || daysBetween(from, to) > MAX_PERIOD_DAYS) {
+        return json(CORS, 400, errorBody(event, 'INVALID_INPUT', `from and to must be dates (YYYY-MM-DD) at most ${MAX_PERIOD_DAYS} days apart`));
+      }
+      const { compareFrom, compareTo } = query;
+      const compare = isIsoDate(compareFrom) && isIsoDate(compareTo) ? { from: compareFrom, to: compareTo } : null;
+      return json(CORS, 200, await loadSpendingReview(db, userId, { from, to, compare, exclude: parseExclude(query.exclude) }));
     }
     const result = await loadSpendingPeriod(
       db,

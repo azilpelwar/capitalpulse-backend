@@ -1,6 +1,6 @@
 ---
 status: supported
-covers: [src/agent/spending/summary.ts, src/agent/spending/periods.ts, src/agent/spending/monthly.ts, src/agent/spending/chatSpending.ts]
+covers: [src/agent/spending/summary.ts, src/agent/spending/periods.ts, src/agent/spending/review.ts, src/agent/spending/monthly.ts, src/agent/spending/chatSpending.ts]
 ---
 # Using the Spending page
 
@@ -10,11 +10,22 @@ covers: [src/agent/spending/summary.ts, src/agent/spending/periods.ts, src/agent
 
 The page has three tabs.
 
-- **Overview** opens first: what you spent, your income and what is left over, then where the money went by category, and your **Latest transactions**. Select a figure or a category to see the transactions in it. The chart switches between **Months** and **Days**.
+- **Overview** opens first: what you earned, spent and saved in the dates you picked, and how your income was split between spending, investing and what stayed in your accounts. Select a figure to see the transactions in it. More about it is below.
 - **Transactions** lists everything, including transfers and investments, and says how each one counts.
 - **Recurring** lists subscriptions and other charges that repeat.
 
-The arrows move a month back or forward. Select the month itself for other dates.
+The arrows move a month back or forward. Select the month itself for other dates, such as **Last year** or any range up to two years.
+
+## Reviewing a month, a year or any dates
+
+On **Overview**, below the figures:
+
+- The chart shows days, weeks or months, depending on the range. By day and by week, payments that repeat (such as rent) aren't drawn, and the page says how much they came to. Months with a missing statement are striped.
+- **Top spending** lists your categories, merchants or biggest purchases. Select a category to see it over time and open its transactions.
+- **Where your money came from** lists who paid you.
+- **Your investments** shows how their value changed over the dates, what you bought and sold, and dividends. The part that came from prices is shown only when every broker's trades are known. Some brokers don't send past trades, so for those the past value assumes the shares you hold today, and the card names them.
+
+The comparison with the period before is left out when statements are missing on either side, because it would be wrong. **Needs your answer** says which statement is missing.
 
 ## Needs your answer
 
@@ -43,7 +54,7 @@ Select **Ask AI** and ask, for example, "Why is Dining up?" or "Show my spending
 - A refund is subtracted from spending.
 - Transfers between your own accounts and credit card payments don't count, because the purchases on the card are already counted.
 - Money you put into your own investments doesn't count.
-- Income is money you earned or were given. **Left over** is income minus what you spent.
+- Income is money you earned or were given. **Saved** is what you earned minus what you spent, so it includes money you invested.
 - Purchases in another currency are converted at that day's exchange rate. If there is no rate for the day, the purchase is left out of the totals and the page says so.
 
 ## Correcting it

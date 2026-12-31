@@ -1786,6 +1786,21 @@ functions:
               - Content-Type
               - Authorization
             allowCredentials: false
+      # What the Overview shows beside the spending of a range (same handler).
+      - http:
+          path: /spending/review
+          method: get
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
     environment:
       FUNCTION_NAME: spending-period
 

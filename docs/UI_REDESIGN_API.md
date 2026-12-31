@@ -754,10 +754,29 @@ rows, one item per payee, largest first, at most 100. An answer changes a total.
 → `{appliedTo}`. `all` covers the payee, past and future; a line that names nobody
 is saved as `one`. 404 when the row is not the caller's or a match settles it.
 
+## `GET /spending/review`
+
+What the Overview tab shows beside `/spending/period`. Same Lambda.
+`from`, `to` (required, at most 731 days), `compareFrom`, `compareTo` (the range
+the page compares with) and `exclude`. The answer is `SpendingReview` in
+`src/agent/spending/review.ts`:
+
+- `invested`: moved from bank accounts into investments, less what came back.
+  Counted by the same rows as `type=investment` in the transaction list.
+- `largest`: the 40 largest single purchases. `incomeSources`: income per payer.
+- `missingStatements`: days no statement covers, per account: `gap` (between two
+  statements), `before_first`, `after_last`. Only accounts read from statements
+  have the last two. `compareComplete` is false when the compared range has any.
+- `investments`: value at both ends as the net worth chart has it, what was
+  `bought` and `sold`, `income` (dividends and interest). `priceChange` is null
+  unless every holding has prices and trades back to `from`; `unknownSources`
+  names the ones that lack them, and their past values assume today's number of
+  shares. Does not follow `exclude`: investment accounts are not on this page.
+
 ## `exclude` on the Spending page's endpoints
 
-`/spending/period`, `/spending/monthly`, `/spending/recurring` and
-`/spending/transactions` take `exclude=<accountId>,<accountId>` (at most 200;
+`/spending/period`, `/spending/monthly`, `/spending/recurring`,
+`/spending/review` and `/spending/transactions` take `exclude=<accountId>,<accountId>` (at most 200;
 unknown ids do nothing). It only changes that answer. Nothing is stored, and no
 other page, the chat or the widget feed uses it. Matches and refunds are settled over all
 accounts first, so a card payment to a left-out card does not become spending.
