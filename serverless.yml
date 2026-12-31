@@ -1757,6 +1757,35 @@ functions:
               - Content-Type
               - Authorization
             allowCredentials: false
+      # Every transaction with how it counts, what needs an answer, and the answer (same handler).
+      - http:
+          path: /spending/transactions
+          method: get
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /spending/transactions
+          method: put
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
     environment:
       FUNCTION_NAME: spending-period
 

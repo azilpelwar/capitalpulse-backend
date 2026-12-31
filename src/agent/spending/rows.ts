@@ -8,18 +8,20 @@
  */
 export { toCategoryKey } from './categories.js';
 import { loadCustomCategories, toIsoOrNull, type CustomCategory, type SpendingDb } from './db.js';
+import { convertRows, type Convertible } from './fxRows.js';
+import type { TreatAs } from './payees.js';
 import type { SpendKind } from './plaidSync.js';
-import type { SpendingRowSource, SummaryAccount } from './summary.js';
+import { primaryCurrency, type SpendingRowSource, type SummaryAccount } from './summary.js';
 
 const ROW_SOURCES: readonly SpendingRowSource[] = ['plaid', 'gmail', 'statement', 'shortcut'];
 
 export type CustomCategoryRef = CustomCategory;
 
-export type SpendRow = {
+export type SpendRow = Convertible & {
   id: string;
   /** Calendar date 'YYYY-MM-DD'. */
   date: string;
-  /** Signed: > 0 money out, < 0 money in. */
+  /** Signed: > 0 money out, < 0 money in. In the primary currency when `original` is set. */
   amount: number;
   kind: SpendKind | null;
   category: string | null;
@@ -29,6 +31,12 @@ export type SpendRow = {
   source: SpendingRowSource;
   isDuplicate: boolean;
   createdAt: string | null;
+  /** The bank's own text. */
+  description?: string;
+  /** The other half of a matched card payment or own-account move. */
+  pairedWith?: string | null;
+  /** The user's answer for this row alone. */
+  choice?: TreatAs | null;
 };
 
 export type SpendData = {
@@ -51,15 +59,21 @@ export function fromCents(cents: number): number {
   return Math.round(cents) / 100;
 }
 
-/** Rows dated `from`..`to` (inclusive). Every query is scoped to `userId`. */
+/**
+ * Rows dated `from`..`to` (inclusive). Every query is scoped to `userId`.
+ * Amounts in other currencies are converted to the primary one at their own
+ * day's rate (fxRows.ts); `convert: false` keeps them as the bank recorded
+ * them, for the recurring detector, which compares charges with each other.
+ */
 export async function loadSpendData(
   db: SpendingDb,
   userId: string,
   from: string,
   to: string,
+  options: { convert?: boolean } = {},
 ): Promise<SpendData> {
   const accountsResult = await db.query(
-    `SELECT id, bank_name, account_number_last4, currency, source
+    `SELECT id, bank_name, account_number_last4, currency, source, account_type
        FROM bank_accounts
       WHERE user_id = $1
         AND is_active = true
@@ -74,12 +88,14 @@ export async function loadSpendData(
     last4: a.account_number_last4 == null ? null : String(a.account_number_last4),
     currency: String(a.currency).toUpperCase(),
     source: toRowSource(a.source),
+    accountType: String(a.account_type ?? ''),
   }));
 
   const rowsResult = await db.query(
     `SELECT bt.id, bt.transaction_date::text AS date, bt.amount, bt.transaction_type,
             bt.spend_kind, bt.category, COALESCE(bt.merchant_name, bt.description, '') AS merchant,
-            bt.bank_account_id, bt.pending, bt.is_duplicate, bt.created_at, bt.source
+            bt.bank_account_id, bt.pending, bt.is_duplicate, bt.created_at, bt.source,
+            COALESCE(bt.description, '') AS description, bt.paired_with, bt.user_treat_as
        FROM bank_transactions bt
        JOIN bank_accounts ba ON ba.id = bt.bank_account_id AND ba.user_id = bt.user_id
       WHERE bt.user_id = $1
@@ -90,7 +106,7 @@ export async function loadSpendData(
       ORDER BY bt.transaction_date DESC, bt.created_at DESC, bt.id DESC`,
     [userId, from, to],
   );
-  const rows: SpendRow[] = (rowsResult.rows as Array<Record<string, unknown>>).map((r) => {
+  const loaded: SpendRow[] = (rowsResult.rows as Array<Record<string, unknown>>).map((r) => {
     const amount = Number(r.amount);
     return {
       id: String(r.id),
@@ -104,8 +120,16 @@ export async function loadSpendData(
       source: toRowSource(r.source),
       isDuplicate: r.is_duplicate === true,
       createdAt: toIsoOrNull(r.created_at),
+      description: String(r.description ?? ''),
+      pairedWith: r.paired_with == null ? null : String(r.paired_with),
+      choice: (r.user_treat_as as TreatAs | null) ?? null,
     };
   });
+  const currencyById = new Map(accounts.map((a) => [a.id, a.currency]));
+  const rows =
+    options.convert === false
+      ? loaded
+      : await convertRows(db, loaded, (r) => currencyById.get(r.accountId) ?? '', primaryCurrency(accounts));
 
   const earliest = await db.query(
     `SELECT MIN(bt.transaction_date)::text AS d

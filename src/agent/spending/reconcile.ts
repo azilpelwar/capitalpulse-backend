@@ -617,7 +617,7 @@ export async function suggestMatches(db: SpendingDb, userId: string): Promise<Su
   return analyzePairs(rows, await loadPairContext(db, userId)).suggestions;
 }
 
-async function loadUserName(db: SpendingDb, userId: string): Promise<{ firstName: string | null; lastName: string | null }> {
+export async function loadUserName(db: SpendingDb, userId: string): Promise<{ firstName: string | null; lastName: string | null }> {
   const r = await db.query(`SELECT first_name, last_name FROM users WHERE user_id = $1`, [userId]);
   const row = r.rows[0] as { first_name?: string | null; last_name?: string | null } | undefined;
   return { firstName: row?.first_name ?? null, lastName: row?.last_name ?? null };
@@ -747,6 +747,15 @@ export async function reconcileUser(db: SpendingDb, userId: string, fromDate: st
       [userId, p.id, p.kind, p.pairedWith],
     );
   }
+  // An answer about one row moves to the row that replaces it.
+  await db.query(
+    `UPDATE bank_transactions kept
+        SET user_treat_as = gone.user_treat_as, updated_at = CURRENT_TIMESTAMP
+       FROM bank_transactions gone
+      WHERE kept.user_id = $1 AND gone.user_id = $1 AND gone.duplicate_of = kept.id AND gone.is_duplicate = true
+        AND gone.user_treat_as IS NOT NULL AND kept.user_treat_as IS NULL`,
+    [userId],
+  );
   await applyPayeeRules(db, userId, (text) => namesUser(text, ctx.firstName, ctx.lastName));
   return dups.length + superseded.length;
 }

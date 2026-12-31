@@ -3,8 +3,9 @@
  *
  * E-transfers to other people count as spending unless the user turns that
  * off (payee '*'). Any payee can be marked: 'leave_out' (own account, own
- * money, a card payment), 'count', or 'refund' (a deposit that gives back
- * spending). This is also how wording our rules can't read gets corrected. Runs at
+ * money, a card payment), 'count', 'refund' (a deposit that gives back
+ * spending) or 'investment'. One row can be marked by itself
+ * (`user_treat_as`), which wins over its payee's rule. This is also how wording our rules can't read gets corrected. Runs at
  * the end of every reconcile, so it covers Plaid, statements and alerts alike.
  * Rows paired with their other half are settled and never touched.
  */
@@ -12,12 +13,14 @@ import { isOwedAccount, loadAccountKinds, treatmentOf } from './accountKinds.js'
 import { normalizeMerchantKey, resolveCategory } from './categories.js';
 import { loadCategoryContext, withTransaction, type SpendingDb, type SpendingPool } from './db.js';
 import { loadOwnMoneyHints } from './ownMoney.js';
+import { isAutomaticDebit, railPayee } from './payeeName.js';
 import { isPersonTransfer, isReturnedTransfer, personTransferName } from './personTransfer.js';
 import type { SpendKind } from './plaidSync.js';
-import { movesOwnMoney } from './statementKind.js';
+import { isMoneyBack, movesOwnMoney } from './statementKind.js';
 
 export type Direction = 'debit' | 'credit';
-export type TreatAs = 'count' | 'leave_out' | 'refund';
+export const TREAT_AS = ['count', 'leave_out', 'refund', 'investment'] as const;
+export type TreatAs = (typeof TREAT_AS)[number];
 /** payee_key of the user's default for payments to people. */
 export const PEOPLE_DEFAULT = '*';
 /** `${direction}|${payee key}` -> choice */
@@ -41,6 +44,15 @@ export function payeeRule(rules: PayeeRules, direction: Direction, key: string):
   return undefined;
 }
 
+/** The rule for the first of these names that has one: the clean name, then the bank's text (older rules are keyed by it). */
+export function choiceFor(rules: PayeeRules, direction: Direction, names: readonly string[]): TreatAs | undefined {
+  for (const name of names) {
+    const hit = payeeRule(rules, direction, normalizeMerchantKey(name));
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
 export type PayeeRow = {
   direction: Direction;
   kind: SpendKind;
@@ -51,20 +63,28 @@ export type PayeeRow = {
   isCard: boolean;
   /** A bank line that names the user's own investments. */
   ownInvesting?: boolean;
+  /** The user's answer for this row alone. */
+  choice?: TreatAs | null;
+  /** The kind was read from the bank's text (alerts, statements), so the text may correct it. */
+  fromText?: boolean;
 };
 
 /** Pure: the kind an unpaired row should have. */
 export function payeeKind(row: PayeeRow, rules: PayeeRules): SpendKind {
-  const rule = payeeRule(rules, row.direction, normalizeMerchantKey(row.payee));
+  const rule = row.choice ?? choiceFor(rules, row.direction, [row.payee, row.description]);
+  if (rule === 'investment') return 'other';
   if (row.direction === 'debit') {
     if (rule) return rule === 'leave_out' ? 'transfer' : 'purchase';
     if (row.ownInvesting && row.kind === 'purchase' && !isPersonTransfer(row.description)) return 'other';
+    // A bill or loan paid by automatic debit is spending; a fund paid that way is not.
+    if (row.fromText && row.kind === 'other' && !row.ownInvesting && !row.toSelf && isAutomaticDebit(row.description)) return 'purchase';
     if (!isPersonTransfer(row.description) || row.toSelf || (row.kind !== 'other' && row.kind !== 'purchase')) return row.kind;
     return rules.get(`debit|${PEOPLE_DEFAULT}`) === 'leave_out' ? 'other' : 'purchase';
   }
   if (row.isCard) return rule ? (rule === 'leave_out' ? 'payment' : 'refund') : row.kind;
   if (rule) return rule === 'count' ? 'income' : rule === 'refund' ? 'refund' : 'transfer';
   if (row.ownInvesting && row.kind === 'income') return 'other';
+  if (row.fromText && row.kind === 'income' && isMoneyBack(row.description)) return 'refund';
   return row.kind === 'other' && isReturnedTransfer(row.description) ? 'refund' : row.kind;
 }
 
@@ -77,7 +97,7 @@ export async function applyPayeeRules(
   const rules = await loadPayeeRules(db, userId);
   const result = await db.query(
     `SELECT bt.id, bt.transaction_type, bt.spend_kind, bt.merchant_name, COALESCE(bt.description, '') AS description,
-            bt.source, ba.account_type
+            bt.source, bt.user_treat_as, ba.account_type
        FROM bank_transactions bt
        JOIN bank_accounts ba ON ba.id = bt.bank_account_id AND ba.user_id = bt.user_id
       WHERE bt.user_id = $1 AND bt.source IN ('plaid', 'gmail', 'statement', 'shortcut')
@@ -90,9 +110,17 @@ export async function applyPayeeRules(
   const changes: Array<{ id: string; kind: SpendKind; payee: string; description: string }> = [];
   for (const r of result.rows as Array<Record<string, unknown>>) {
     const description = String(r.description);
-    const payee = isPersonTransfer(description) ? personTransferName(description) : String(r.merchant_name ?? description);
     const current = r.spend_kind as SpendKind;
     const direction: Direction = r.transaction_type === 'credit' ? 'credit' : 'debit';
+    const person = isPersonTransfer(description);
+    // Plaid sends a clean name. An alert or a statement line can be a payment reference with the name inside.
+    const rail = !person && r.source !== 'plaid' && (r.merchant_name == null || r.merchant_name === description);
+    const payee = person
+      ? personTransferName(description)
+      : rail
+        ? railPayee(description, direction).name
+        : String(r.merchant_name ?? description);
+    const renamed = r.merchant_name !== payee && (person || (rail && payee !== description));
     const kind = payeeKind(
       {
         direction,
@@ -101,6 +129,8 @@ export async function applyPayeeRules(
         payee,
         toSelf: namesUser(description),
         isCard: isOwedAccount(String(r.account_type), kinds),
+        choice: (r.user_treat_as as TreatAs | null) ?? null,
+        fromText: r.source !== 'plaid',
         // Plaid says itself what a line is. Alerts and statements only have the text, and a
         // broker linked after they were stored is known from now on.
         ownInvesting:
@@ -110,7 +140,7 @@ export async function applyPayeeRules(
       },
       rules,
     );
-    if (kind !== current || (r.merchant_name !== payee && isPersonTransfer(description))) {
+    if (kind !== current || renamed) {
       changes.push({ id: String(r.id), kind, payee, description });
     }
   }
@@ -153,6 +183,31 @@ export async function setPayeeRule(
       [userId, key, direction, treatAs],
     );
     return apply(db);
+  });
+}
+
+/**
+ * Save the user's answer for one row and apply it. False when the row is not
+ * theirs or is settled by a match (undo the match first, matches.ts).
+ */
+export async function setRowChoice(
+  pool: SpendingPool,
+  userId: string,
+  transactionId: string,
+  treatAs: TreatAs,
+  apply: (db: SpendingDb) => Promise<number>,
+): Promise<boolean> {
+  return withTransaction(pool, async (db) => {
+    const r = await db.query(
+      `UPDATE bank_transactions SET user_treat_as = $3, updated_at = CURRENT_TIMESTAMP
+        WHERE user_id = $1 AND id = $2 AND paired_with IS NULL AND is_duplicate IS NOT TRUE
+          AND source IN ('plaid', 'gmail', 'statement', 'shortcut')
+        RETURNING id`,
+      [userId, transactionId, treatAs],
+    );
+    if (r.rows.length === 0) return false;
+    await apply(db);
+    return true;
   });
 }
 

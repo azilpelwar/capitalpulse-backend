@@ -3,7 +3,7 @@
  * `buildSpendingMonthly` is pure.
  *
  * Same counting rules as periods.ts: only purchases and refunds that are not
- * duplicates count, primary currency only, calendar dates in the caller's
+ * duplicates count, in the primary currency (others converted, fxRows.ts), calendar dates in the caller's
  * time zone. The newest month is the current, unfinished one.
  *
  * `monthlyAverage` is the mean over finished months the user's history
@@ -29,6 +29,8 @@ export interface SpendingMonthly {
   averagedMonths: number;
   /** All spend per month; same order as `months`. */
   totals: number[];
+  /** Money in per month (never taken off `totals`); same order as `months`. */
+  income: number[];
   monthlyAverage: number | null;
   /** Largest average first (then largest current month). */
   categories: {
@@ -82,13 +84,18 @@ export function buildSpendingMonthly(
   }
 
   const totalCents = new Array<number>(months).fill(0);
+  const incomeCents = new Array<number>(months).fill(0);
   const byCategory = new Map<string, { cents: number[]; counts: number[] }>();
   for (const r of data.rows) {
-    if (r.isDuplicate || (r.kind !== 'purchase' && r.kind !== 'refund')) continue;
-    if ((accountById.get(r.accountId)?.currency ?? '').toUpperCase() !== currency) continue;
+    if (r.isDuplicate || (r.kind !== 'purchase' && r.kind !== 'refund' && r.kind !== 'income')) continue;
+    if ((r.currency ?? accountById.get(r.accountId)?.currency ?? '').toUpperCase() !== currency) continue;
     const i = indexOf.get(r.date.slice(0, 7));
     if (i === undefined || r.date > today) continue;
     const cents = toCents(r.amount);
+    if (r.kind === 'income') {
+      incomeCents[i] = (incomeCents[i] ?? 0) + Math.abs(cents);
+      continue;
+    }
     totalCents[i] = (totalCents[i] ?? 0) + cents;
     const key = toCategoryKey(r.category, customKeys);
     let agg = byCategory.get(key);
@@ -129,6 +136,7 @@ export function buildSpendingMonthly(
     months: monthKeys,
     averagedMonths: averaged.length,
     totals: totalCents.map(fromCents),
+    income: incomeCents.map(fromCents),
     monthlyAverage: average(totalCents),
     categories,
     customCategories: [...data.customCategories],
