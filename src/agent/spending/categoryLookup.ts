@@ -21,6 +21,8 @@ export const BUILT_IN_CATEGORY_LABELS: Record<SpendingCategory, string> = {
   home: 'Home',
   personal: 'Personal care',
   fees: 'Fees & interest',
+  cash: 'Cash withdrawals',
+  people: 'Payments to people',
   other: 'Other',
 };
 

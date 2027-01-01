@@ -746,13 +746,36 @@ exchange rate, not in `totals`), every account (left-out ones too) and the page 
 converted, `original`.
 
 `view=attention` (with `exclude`) answers `{currency, total, items}`: the `unsure`
-rows, one item per payee, largest first, at most 100. An answer changes a total.
+rows, one item per payee, largest first, at most 1,000. An answer changes a total.
 
 ## `PUT /spending/transactions`
 
 `{transactionId, treatAs: 'count' | 'leave_out' | 'refund' | 'investment', applyTo: 'one' | 'all'}`
 → `{appliedTo}`. `all` covers the payee, past and future; a line that names nobody
 is saved as `one`. 404 when the row is not the caller's or a match settles it.
+
+Many at once: `{ids, category?, treatAs?, applyTo}` (at most 10,000 ids; at least
+one of the two changes) → `{changed, alsoChanged, skipped, undo}`. `one` changes
+the rows themselves (`category_source = 'user'`, `user_treat_as`), which no
+automatic run touches. `all` also saves the answer for their names. `skipped`
+rows are settled by a match, not the caller's, or have no category because they
+aren't spending. Sending `{undo}` back restores exactly what was there →
+`{restored}`; it is scoped by user like everything else.
+
+`PUT /spending/period` `{currency}` sets the currency totals are in, for this and
+every other reader (`users.spending_currency`, migration 040). 400 unless one of
+the user's accounts is in it. Without a pick, the daily `spendingRules` run
+settles it once on the currency most accounts are in, so linking accounts abroad
+later doesn't change it.
+
+`GET /spending/period` also answers `insideCategory` (`{category, merchantKey,
+merchant, total, count}`, from every row, not only the 2,000 in `transactions`)
+and `previousMoneyIn` per currency in `otherCurrencies`. A comparison is only
+fair when both sides of `otherCurrencies` are empty.
+
+`GET /spending/transactions` takes `sort` (`date`, `amount`, `name`, `category`,
+`account`) and `direction` (`asc`, `desc`). An amount without an exchange rate is
+last either way.
 
 ## `GET /spending/review`
 
@@ -970,6 +993,7 @@ currency, charged at a regular gap for a similar amount.
 | Cadence | Gap between charges | Charges needed |
 | --- | --- | --- |
 | `weekly` | 5 to 9 days | 4 |
+| `biweekly` | 12 to 16 days | 4 |
 | `monthly` | 26 to 35 days | 3 |
 | `quarterly` | 80 to 102 days | 3 |
 | `yearly` | 350 to 380 days | 2 |
@@ -979,12 +1003,18 @@ a cadence by chance, most easily a long one. So a series must also pass these
 checks, which are arithmetic on the merchant's own charges (no merchant or
 category is named):
 
+A payment sent by hand doesn't keep a gap. At one price, 4 charges that each lie
+within 9 days of the same day of the month are `monthly` too; with changing
+amounts it takes 6 charges within 5 days. A name with one or two charges that
+only makes a known one longer (a city, a branch) joins it when it carries that
+series on.
+
 | Check | Rule |
 | --- | --- |
 | Two charges only (a yearly series can be that short) | the same price (within 2%), and the second lands within 10 days of a year after the first |
-| A bill whose amount moves (`amountType: "variable"`) | one charge more than the table above (4 monthly, 4 quarterly, 3 yearly); every gap within 4 days of 30 (monthly) or within 10 days of the cadence's length (quarterly, yearly), a skipped bill allowed; every amount between 0.4 and 2.5 times the median |
+| A bill whose amount moves (`amountType: "variable"`) | one charge more than the table above (4 monthly, 4 quarterly, 3 yearly); every gap within 4 days of 30 (monthly) or within 10 days of the cadence's length (quarterly, yearly), a skipped bill allowed; every amount between 0.4 and 2.5 times the median (0.2 and 5 times with 6 charges or more) |
 | Quarterly or yearly series at a merchant that has other charges too | the merchant's other charges must be fewer than the charges in the series: a few same-priced visits among many irregular ones are visits |
-| Weekly | amounts must be the same price (unchanged) |
+| Weekly and biweekly | amounts must be the same price (unchanged) |
 
 A subscription inside a shop (a monthly plan at a merchant with many one-off
 purchases) is still found: weekly and monthly series need several same-priced
@@ -1015,7 +1045,7 @@ type RecurringResponse = {
   customCategories: { key: string; label: string }[];
 };
 
-type Cadence = 'weekly' | 'monthly' | 'quarterly' | 'yearly';
+type Cadence = 'weekly' | 'biweekly' | 'monthly' | 'quarterly' | 'yearly';
 
 type RecurringSeries = {
   id: string;                    // 'rec_' + 16 hex, see "Id stability"

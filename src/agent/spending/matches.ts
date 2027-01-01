@@ -112,7 +112,15 @@ export async function decideMatch(
     const second = b ? rows.get(b) : undefined;
     if (!first || (b && !second)) return false;
     const [debit, credit] = [first, second].sort((x) => (x?.transaction_type === 'debit' ? -1 : 1));
-    if (decision === 'same') {
+    // An alert and the charge it was for: the alert steps aside.
+    const seenTwice = first && second && first.transaction_type === second.transaction_type;
+    if (decision === 'same' && seenTwice) {
+      const [alert, kept] = first.source === 'gmail' ? [first, second] : [second, first];
+      const fits =
+        alert.source === 'gmail' && (kept.source === 'plaid' || kept.source === 'statement') && alert.currency === kept.currency &&
+        !alert.is_duplicate && !kept.is_duplicate && !alert.paired_with && !kept.paired_with;
+      if (!fits) return false;
+    } else if (decision === 'same') {
       const fits =
         debit && credit && debit.transaction_type === 'debit' && credit.transaction_type === 'credit' &&
         Number(debit.amount) === Number(credit.amount) && debit.currency === credit.currency &&
@@ -131,7 +139,13 @@ export async function decideMatch(
         `UPDATE bank_transactions SET spend_kind = $3, paired_with = $4, updated_at = CURRENT_TIMESTAMP WHERE user_id = $1 AND id = $2`,
         [userId, r.id, kind, pairedWith],
       );
-    if (decision === 'same') {
+    if (decision === 'same' && seenTwice) {
+      const [alert, kept] = first.source === 'gmail' ? [first, second] : [second, first];
+      await db.query(
+        `UPDATE bank_transactions SET is_duplicate = true, duplicate_of = $3, updated_at = CURRENT_TIMESTAMP WHERE user_id = $1 AND id = $2`,
+        [userId, alert.id, kept.id],
+      );
+    } else if (decision === 'same') {
       await setPair(debit!, 'transfer', String(credit!.id));
       await setPair(credit!, isOwedAccount(String(credit!.account_type), kinds) ? 'payment' : 'transfer', String(debit!.id));
     } else {

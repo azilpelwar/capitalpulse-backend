@@ -71,6 +71,7 @@ function fakeDb(txns: Txn[] = TXNS, custom = [{ key: 'c_pets', label: 'Pets' }])
       calls.push(text);
       if (/^\s*(BEGIN|COMMIT|ROLLBACK|SET)/.test(text)) return { rows: [] };
       if (values[0] !== USER) return { rows: text.includes('MIN(') ? [{ d: null }] : [] };
+      if (text.includes('spending_currency')) return { rows: [] };
       if (text.includes('FROM bank_accounts')) {
         return {
           rows: [
@@ -379,6 +380,7 @@ describe('spending charts', () => {
     const original = db.query;
     db.query = async (text, values) => {
       const out = await original(text, values);
+      if (text.includes('spending_currency')) return { rows: [] };
       if (text.includes('FROM bank_accounts')) {
         return { rows: [{ id: 'card_cad', bank_name: 'Euro Bank', account_number_last4: null, currency: 'EUR', source: 'statement' }] };
       }

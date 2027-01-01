@@ -12,11 +12,11 @@
 import { isOwedAccount, loadAccountKinds, treatmentOf } from './accountKinds.js';
 import { normalizeMerchantKey, resolveCategory } from './categories.js';
 import { loadCategoryContext, withTransaction, type SpendingDb, type SpendingPool } from './db.js';
-import { loadOwnMoneyHints } from './ownMoney.js';
-import { isAutomaticDebit, railPayee } from './payeeName.js';
-import { isPersonTransfer, isReturnedTransfer, personTransferName } from './personTransfer.js';
+import { isBankName, loadOwnMoneyHints } from './ownMoney.js';
+import { isAutomaticDebit, isGenericPayee, railPayee } from './payeeName.js';
+import { isPersonTransfer, isReturnedTransfer, stablePeople } from './personTransfer.js';
 import type { SpendKind } from './plaidSync.js';
-import { isMoneyBack, movesOwnMoney } from './statementKind.js';
+import { creditKind, movesBetweenAccounts, movesOwnMoney, statementSpendKind } from './statementKind.js';
 
 export type Direction = 'debit' | 'credit';
 export const TREAT_AS = ['count', 'leave_out', 'refund', 'investment'] as const;
@@ -38,7 +38,10 @@ export function payeeRule(rules: PayeeRules, direction: Direction, key: string):
   const words = key.split(' ');
   for (let n = words.length; n >= 1; n -= 1) {
     if (n === 1 && words.length > 1) break;
-    const hit = rules.get(`${direction}|${words.slice(0, n).join(' ')}`);
+    const name = words.slice(0, n).join(' ');
+    // An answer kept under a name that names nobody ("WIRE TRANSFER") says nothing about this payment.
+    if (isGenericPayee(name)) continue;
+    const hit = rules.get(`${direction}|${name}`);
     if (hit) return hit;
   }
   return undefined;
@@ -63,6 +66,8 @@ export type PayeeRow = {
   isCard: boolean;
   /** A bank line that names the user's own investments. */
   ownInvesting?: boolean;
+  /** The payee is a bank: the line doesn't say who got the money. */
+  toBank?: boolean;
   /** The user's answer for this row alone. */
   choice?: TreatAs | null;
   /** The kind was read from the bank's text (alerts, statements), so the text may correct it. */
@@ -78,14 +83,75 @@ export function payeeKind(row: PayeeRow, rules: PayeeRules): SpendKind {
     if (row.ownInvesting && row.kind === 'purchase' && !isPersonTransfer(row.description)) return 'other';
     // A bill or loan paid by automatic debit is spending; a fund paid that way is not.
     if (row.fromText && row.kind === 'other' && !row.ownInvesting && !row.toSelf && isAutomaticDebit(row.description)) return 'purchase';
+    // Money sent to a person who is the account holder went to their own account elsewhere: nothing was spent.
+    if (row.toSelf && isPersonTransfer(row.description) && row.kind === 'purchase') return 'transfer';
+    // Sent over a bank rail: to somebody named is spending, like an e-transfer to a person. A line that names nobody is asked about.
+    if (row.fromText && (row.kind === 'purchase' || row.kind === 'other') && movesBetweenAccounts(row.description)) {
+      if (row.toSelf) return 'transfer';
+      return row.ownInvesting || row.toBank || isGenericPayee(row.payee) || rules.get(`debit|${PEOPLE_DEFAULT}`) === 'leave_out' ? 'other' : 'purchase';
+    }
     if (!isPersonTransfer(row.description) || row.toSelf || (row.kind !== 'other' && row.kind !== 'purchase')) return row.kind;
     return rules.get(`debit|${PEOPLE_DEFAULT}`) === 'leave_out' ? 'other' : 'purchase';
   }
   if (row.isCard) return rule ? (rule === 'leave_out' ? 'payment' : 'refund') : row.kind;
   if (rule) return rule === 'count' ? 'income' : rule === 'refund' ? 'refund' : 'transfer';
   if (row.ownInvesting && row.kind === 'income') return 'other';
-  if (row.fromText && row.kind === 'income' && isMoneyBack(row.description)) return 'refund';
+  if (row.fromText && row.kind !== 'payment' && !row.toSelf) {
+    const read = creditKind(row.description);
+    // Money the text calls a transfer, or a deposit that doesn't say what it is, isn't earned.
+    if (row.kind === 'income' || (row.kind === 'refund' && read === 'income') || (row.kind === 'other' && read === 'income' && !row.ownInvesting)) return read;
+  }
   return row.kind === 'other' && isReturnedTransfer(row.description) ? 'refund' : row.kind;
+}
+
+/**
+ * Answers saved under a name that names nobody, from before each such line was
+ * asked about by itself. One answer covered every wire. An answer that fits a
+ * single row stays, as that row's own; the others go, and their rows are read
+ * from the bank's text again. Rows with an answer of their own keep it.
+ */
+async function retireNamelessRules(db: SpendingDb, userId: string): Promise<void> {
+  const stale = [...(await loadPayeeRules(db, userId))].filter(([id]) => {
+    const key = id.slice(id.indexOf('|') + 1);
+    return key !== PEOPLE_DEFAULT && isGenericPayee(key);
+  });
+  if (stale.length === 0) return;
+  const kinds = await loadAccountKinds(db);
+  const ownMoney = await loadOwnMoneyHints(db, kinds, userId);
+  const r = await db.query(
+    `SELECT bt.id, bt.transaction_type, bt.amount, COALESCE(bt.description, '') AS description, COALESCE(bt.merchant_name, bt.description, '') AS merchant,
+            bt.source, ba.account_type
+       FROM bank_transactions bt
+       JOIN bank_accounts ba ON ba.id = bt.bank_account_id AND ba.user_id = bt.user_id
+      WHERE bt.user_id = $1 AND bt.source IN ('plaid', 'gmail', 'statement', 'shortcut') AND bt.paired_with IS NULL
+        AND bt.is_duplicate IS NOT TRUE AND bt.user_treat_as IS NULL`,
+    [userId],
+  );
+  const rows = (r.rows as Array<Record<string, unknown>>).map((x) => ({ ...x, id: String(x.id), direction: x.transaction_type === 'credit' ? 'credit' as const : 'debit' as const }) as {
+    id: string; direction: Direction; amount: unknown; description: string; merchant: string; source: string; account_type: string;
+  });
+  for (const [id, treatAs] of stale) {
+    const [direction, key] = [id.slice(0, id.indexOf('|')), id.slice(id.indexOf('|') + 1)];
+    const under = (name: string) => {
+      const k = normalizeMerchantKey(name);
+      return isGenericPayee(k) && (k === key || (key.includes(' ') && k.startsWith(`${key} `)));
+    };
+    const covered = rows.filter((x) => x.direction === direction && (under(x.merchant) || under(x.description)));
+    if (covered.length === 1) {
+      await db.query(`UPDATE bank_transactions SET user_treat_as = $3 WHERE user_id = $1 AND id = $2`, [userId, covered[0]!.id, treatAs]);
+    } else {
+      for (const x of covered) {
+        const kind = statementSpendKind(
+          treatmentOf(x.account_type, kinds),
+          { description: x.description || x.merchant, amount: Number(x.amount), direction: x.direction },
+          undefined,
+          ownMoney,
+        );
+        await db.query(`UPDATE bank_transactions SET spend_kind = $3, updated_at = CURRENT_TIMESTAMP WHERE user_id = $1 AND id = $2`, [userId, x.id, kind]);
+      }
+    }
+    await db.query(`DELETE FROM payee_rules WHERE user_id = $1 AND direction = $2 AND payee_key = $3`, [userId, direction, key]);
+  }
 }
 
 /** Bring one user's unpaired rows in line with the rules. Returns rows changed. */
@@ -94,10 +160,11 @@ export async function applyPayeeRules(
   userId: string,
   namesUser: (description: string) => boolean,
 ): Promise<number> {
+  await retireNamelessRules(db, userId);
   const rules = await loadPayeeRules(db, userId);
   const result = await db.query(
     `SELECT bt.id, bt.transaction_type, bt.spend_kind, bt.merchant_name, COALESCE(bt.description, '') AS description,
-            bt.source, bt.user_treat_as, ba.account_type
+            bt.source, bt.user_treat_as, ba.account_type, bt.category, bt.category_source
        FROM bank_transactions bt
        JOIN bank_accounts ba ON ba.id = bt.bank_account_id AND ba.user_id = bt.user_id
       WHERE bt.user_id = $1 AND bt.source IN ('plaid', 'gmail', 'statement', 'shortcut')
@@ -107,7 +174,8 @@ export async function applyPayeeRules(
   );
   const kinds = await loadAccountKinds(db);
   const ownMoney = await loadOwnMoneyHints(db, kinds, userId);
-  const changes: Array<{ id: string; kind: SpendKind; payee: string; description: string }> = [];
+  const people = stablePeople((result.rows as Array<{ description: string }>).map((r) => String(r.description)));
+  const changes: Array<{ id: string; kind: SpendKind; payee: string; description: string; kept: { category: string; source: string } | null }> = [];
   for (const r of result.rows as Array<Record<string, unknown>>) {
     const description = String(r.description);
     const current = r.spend_kind as SpendKind;
@@ -116,7 +184,7 @@ export async function applyPayeeRules(
     // Plaid sends a clean name. An alert or a statement line can be a payment reference with the name inside.
     const rail = !person && r.source !== 'plaid' && (r.merchant_name == null || r.merchant_name === description);
     const payee = person
-      ? personTransferName(description)
+      ? people(description)
       : rail
         ? railPayee(description, direction).name
         : String(r.merchant_name ?? description);
@@ -133,6 +201,7 @@ export async function applyPayeeRules(
         fromText: r.source !== 'plaid',
         // Plaid says itself what a line is. Alerts and statements only have the text, and a
         // broker linked after they were stored is known from now on.
+        toBank: isBankName(payee, ownMoney),
         ownInvesting:
           r.source !== 'plaid' &&
           treatmentOf(String(r.account_type), kinds) === 'bank' &&
@@ -141,14 +210,17 @@ export async function applyPayeeRules(
       rules,
     );
     if (kind !== current || renamed) {
-      changes.push({ id: String(r.id), kind, payee, description });
+      changes.push({ id: String(r.id), kind, payee, description, kept: r.category_source === 'user' || r.category_source === 'plaid' ? { category: String(r.category), source: String(r.category_source) } : null });
     }
   }
   if (changes.length === 0) return 0;
   const categories = await loadCategoryContext(db, userId);
   const decided = changes.map((c) => {
+    // The user's category and the bank's own stay with the row, also while it isn't
+    // counted: nothing could bring them back when it counts again.
+    if (c.kept) return { ...c, ...c.kept };
     const spend = c.kind === 'purchase' || c.kind === 'refund';
-    return { ...c, ...(spend ? resolveCategory({ merchant: c.payee, ...categories }) : { category: 'other', source: null }) };
+    return { ...c, ...(spend ? resolveCategory({ merchant: c.payee, description: c.description || c.payee, ...categories }) : { category: 'other', source: null }) };
   });
   for (let i = 0; i < decided.length; i += 500) {
     const batch = decided.slice(i, i + 500);

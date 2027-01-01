@@ -13,7 +13,7 @@
  *   a calendar date (DATE column), compared against "today" in that zone.
  */
 import { toCategoryKey } from './categories.js';
-import { loadCustomCategories, toIsoOrNull, type CustomCategory, type SpendingDb } from './db.js';
+import { loadCustomCategories, loadPinnedCurrency, toIsoOrNull, type CustomCategory, type SpendingDb } from './db.js';
 import { convertRows, type Convertible } from './fxRows.js';
 import type { SpendKind } from './plaidSync.js';
 
@@ -190,7 +190,13 @@ function fromCents(cents: number): number {
   return Math.round(cents) / 100;
 }
 
-export function primaryCurrency(accounts: readonly SummaryAccount[]): string {
+/**
+ * The currency totals are in: the one settled for this user (users.spending_currency)
+ * while an account still has it, else the one most accounts are in. Settled,
+ * because linking two more accounts abroad must not turn every figure over.
+ */
+export function primaryCurrency(accounts: readonly SummaryAccount[], pinned?: string | null): string {
+  if (pinned && accounts.some((a) => a.currency.toUpperCase() === pinned)) return pinned;
   const counts = new Map<string, number>();
   for (const a of accounts) {
     const c = (a.currency || 'CAD').toUpperCase();
@@ -219,11 +225,12 @@ export function buildSpendingSummary(
   now: Date,
   tz: string,
   customCategories: readonly CustomCategory[] = [],
+  pinnedCurrency: string | null = null,
 ): SpendingSummary {
   const customKeys = new Set(customCategories.map((c) => c.key));
   const timezone = isValidTimeZone(tz) ? tz : DEFAULT_TIMEZONE;
   const w = summaryWindows(localDate(now, timezone));
-  const currency = primaryCurrency(accounts);
+  const currency = primaryCurrency(accounts, pinnedCurrency);
   const accountById = new Map(accounts.map((a) => [a.id, a]));
   const currencyOf = (row: SummaryRow) =>
     (row.currency ?? accountById.get(row.accountId)?.currency ?? '').toUpperCase();
@@ -462,7 +469,8 @@ export async function loadSpendingSummary(
     };
   });
   const currencyById = new Map(accounts.map((a) => [a.id, a.currency]));
-  const rows = await convertRows(db, loaded, (r) => currencyById.get(r.accountId) ?? '', primaryCurrency(accounts));
+  const pinnedCurrency = await loadPinnedCurrency(db, userId);
+  const rows = await convertRows(db, loaded, (r) => currencyById.get(r.accountId) ?? '', primaryCurrency(accounts, pinnedCurrency));
 
   const itemsResult = await db.query(
     `SELECT institution_name, status, last_sync
@@ -495,5 +503,5 @@ export async function loadSpendingSummary(
   }
 
   const customCategories = await loadCustomCategories(db, userId);
-  return buildSpendingSummary(rows, accounts, sources, now, timezone, customCategories);
+  return buildSpendingSummary(rows, accounts, sources, now, timezone, customCategories, pinnedCurrency);
 }

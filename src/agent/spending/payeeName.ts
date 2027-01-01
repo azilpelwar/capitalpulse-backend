@@ -12,8 +12,9 @@ import { letterWords } from './categories.js';
 
 /** Rails and the short codes banks put around them. */
 const RAIL = /^(NEFT|IMPS|RTGS|ACH|NACH|ECS|UPI|NBSM|CMS)\b/i;
+/** Words about how money moves, not about who got it: a line of only these names nobody. */
 const RAIL_WORDS = new Set(
-  'NEFT IMPS RTGS ACH NACH ECS UPI NBSM CMS CR DR BD MB IB INB OUT IN TO BY FROM TRF TFR XFR XFER AC GL TRANSFER RECEIVED SENT DEBIT CREDIT DEBITED CREDITED DEPOSIT WITHDRAWAL PAYMENT PMT ONLINE BANKING MOBILE BANK ACCOUNT ACCT FUNDS NO NAME OF THE CASH ATM SELF REF UNKNOWN'.split(
+  'NEFT IMPS RTGS ACH NACH ECS UPI NBSM CMS CR DR BD MB IB INB OUT IN TO BY FROM TRF TFR XFR XFER AC GL TRANSFER RECEIVED SENT DEBIT CREDIT DEBITED CREDITED DEPOSIT WITHDRAWAL PAYMENT PMT ONLINE BANKING MOBILE BANK ACCOUNT ACCT FUNDS NO NAME OF THE CASH ATM SELF REF UNKNOWN WIRE WIRED EFT PAD PAP ABM POS TXN TRANSACTION TRANS REFERENCE CHQ CHEQUE CHECK DRAFT ORDER MONEY REMITTANCE REMIT INTERNATIONAL INTL DOMESTIC INTERNAL EXTERNAL OUTGOING INCOMING OUTWARD INWARD PREAUTHORIZED PREAUTHORISED PRE AUTHORIZED AUTHORISED AUTOMATIC AUTO STANDING INSTRUCTION SCHEDULED RECURRING ELECTRONIC DIRECT INTERNET WEB BRANCH TELLER SAVINGS CHEQUING CHECKING BILL PAY PAID PYMT PMNT AND ON VIA ID NUMBER NUM CONFIRMATION MISC MISCELLANEOUS OTHER MEMO'.split(
     ' ',
   ),
 );
@@ -45,7 +46,18 @@ export function railPayee(text: string, direction: 'debit' | 'credit'): { name: 
   return { name: `${rail} ${direction === 'debit' ? 'transfer' : 'received'}`, named: false };
 }
 
+/** Ordinary words too: on their own they can be a shop's name ("The Order", "Direct Auto"). */
+const ORDINARY = new Set(
+  'THE OF AND ON IN TO BY FROM VIA NO ORDER DIRECT AUTO WEB BRANCH OTHER BILL PAY PAID STANDING INTERNAL EXTERNAL DOMESTIC INTERNATIONAL INSTRUCTION SCHEDULED ELECTRONIC PRE MEMO OUT'.split(' '),
+);
+
+/** The words of a name that are not about moving money. */
+export function withoutRailWords(name: string): string {
+  return letterWords(name).filter((w) => !RAIL_WORDS.has(w)).join(' ');
+}
+
 /** True when every word is about moving money, so the name could be anybody. */
 export function isGenericPayee(name: string): boolean {
-  return letterWords(name).every((w) => w.length < 2 || RAIL_WORDS.has(w.toUpperCase()));
+  const words = letterWords(name).filter((w) => w.length >= 2);
+  return words.every((w) => RAIL_WORDS.has(w)) && (words.length === 0 || words.some((w) => !ORDINARY.has(w)));
 }

@@ -23,7 +23,7 @@ export async function recategorizeUserRows(
   const prefix = opts.merchantKeyPrefix;
   const categories = await loadCategoryContext(db, userId);
   const result = await db.query(
-    `SELECT id, COALESCE(merchant_name, description, '') AS merchant, category, category_source
+    `SELECT id, COALESCE(merchant_name, description, '') AS merchant, COALESCE(description, '') AS description, category, category_source
        FROM bank_transactions
       WHERE user_id = $1
         AND source IN ('plaid', 'gmail', 'statement', 'shortcut')
@@ -32,12 +32,12 @@ export async function recategorizeUserRows(
     [userId],
   );
   const changes: Array<{ id: string; category: string; source: string | null }> = [];
-  for (const row of result.rows as Array<{ id: string; merchant: string; category: string | null; category_source: string | null }>) {
+  for (const row of result.rows as Array<{ id: string; merchant: string; description: string; category: string | null; category_source: string | null }>) {
     if (prefix !== undefined) {
       const key = normalizeMerchantKey(row.merchant);
       if (key !== prefix && !key.startsWith(`${prefix} `)) continue;
     }
-    const decision = resolveCategory({ merchant: row.merchant, ...categories });
+    const decision = resolveCategory({ merchant: row.merchant, description: row.description || row.merchant, ...categories });
     if (decision.category !== row.category || decision.source !== row.category_source) {
       changes.push({ id: String(row.id), category: decision.category, source: decision.source });
     }

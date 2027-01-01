@@ -29,3 +29,35 @@ export function personTransferName(text: string): string {
     .trim();
   return `E-transfer ${name || '(no name)'}`.slice(0, 200);
 }
+
+const lastToken = (text: string) => text.trim().split(/\s+/).pop() ?? '';
+
+/**
+ * personTransferName over all of a user's transfers. A reference code made of
+ * letters only looks like a last name, so one person would be two payees. When
+ * the same person also has lines that end in a code with digits, a last word
+ * as long as those codes is a code too.
+ */
+export function stablePeople(texts: readonly string[]): (text: string) => string {
+  const codeLengths = new Map<string, Set<number>>();
+  for (const text of texts) {
+    if (!isPersonTransfer(text)) continue;
+    const code = lastToken(text);
+    if (!/\p{N}/u.test(code)) continue;
+    const name = personTransferName(text);
+    codeLengths.set(name, new Set([...(codeLengths.get(name) ?? []), code.length]));
+  }
+  return (text) => {
+    const name = personTransferName(text);
+    const code = lastToken(text);
+    if (!/^\p{Lu}+$/u.test(code) || !name.endsWith(` ${code}`)) return name;
+    const without = name.slice(0, -code.length - 1);
+    return codeLengths.get(without)?.has(code.length) ? without : name;
+  };
+}
+
+/** The payee a stored row is known by: its saved clean name, or the one its text gives. */
+export function payeeOf(row: { merchant: string; description: string }): string {
+  if (!isPersonTransfer(row.description) || row.merchant.startsWith('E-transfer ')) return row.merchant;
+  return personTransferName(row.description);
+}

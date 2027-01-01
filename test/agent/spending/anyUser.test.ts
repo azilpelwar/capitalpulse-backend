@@ -1,3 +1,4 @@
+import { stablePeople } from '../../../src/agent/spending/personTransfer';
 /**
  * Rules that must hold for people, banks, brokers and currencies nobody here
  * has seen. Names, merchants and amounts are invented; where a test needs a
@@ -8,7 +9,7 @@ import { parseNumericDate } from '../../../src/agent/spending/gmail/parsers';
 import { BUILT_IN_KINDS } from '../../../src/agent/spending/accountKinds';
 import { parseMoney, parseSms } from '../../../src/agent/spending/capture';
 import { currencyOf, homeCurrency } from '../../../src/agent/spending/money';
-import { loadOwnMoneyHints, namesOwnInvesting } from '../../../src/agent/spending/ownMoney';
+import { isBankName, loadOwnMoneyHints, namesOwnInvesting } from '../../../src/agent/spending/ownMoney';
 import { payeeKind, type PayeeRow } from '../../../src/agent/spending/payees';
 import { clearlyNamesBank, namesUser } from '../../../src/agent/spending/reconcile';
 import type { SpendingDb } from '../../../src/agent/spending/db';
@@ -87,6 +88,21 @@ describe('own investments', () => {
   });
 });
 
+describe('money sent to the account holder', () => {
+  const sent: PayeeRow = { direction: 'debit', kind: 'purchase', description: 'E-TRANSFER REQUEST FULFILLED SAM SAMPLE AB12', payee: 'SAM SAMPLE', toSelf: true, isCard: false, fromText: true };
+
+  it('is a move between their own accounts, not spending', () => {
+    expect(payeeKind(sent, new Map())).toBe('transfer');
+    expect(payeeKind({ ...sent, fromText: false }, new Map())).toBe('transfer');
+  });
+
+  it('still counts for another person, for a shop that shares the name, and when the user says so', () => {
+    expect(payeeKind({ ...sent, toSelf: false }, new Map())).toBe('purchase');
+    expect(payeeKind({ ...sent, description: 'SAM SAMPLE BAKERY', payee: 'SAM SAMPLE BAKERY' }, new Map())).toBe('purchase');
+    expect(payeeKind(sent, new Map([['debit|SAM SAMPLE', 'count']]))).toBe('purchase');
+  });
+});
+
 describe('dates and currencies in alerts', () => {
   it('reads the day and the month the way round that fits when the alert came', () => {
     const april = Date.parse('2026-04-03T15:00:00Z');
@@ -137,5 +153,30 @@ describe('dates and currencies in alerts', () => {
     expect(await homeCurrency(db('USD', 'INR'), 'u')).toBe('USD');
     expect(await homeCurrency(db(null, 'INR'), 'u')).toBe('INR');
     expect(await homeCurrency(db(null, null), 'u')).toBe('CAD');
+  });
+});
+
+describe('stablePeople', () => {
+  it('knows a reference code made of letters only by the codes on the same person\'s other lines', () => {
+    const lines = ['E-TRANSFER SENT EXAMPLE PERSON K7Q2ZD', 'E-TRANSFER SENT EXAMPLE PERSON QWZXPL', 'E-TRANSFER SENT SAMPLE MARTIN'];
+    const name = stablePeople(lines);
+    expect(lines.map(name)).toEqual(['E-transfer EXAMPLE PERSON', 'E-transfer EXAMPLE PERSON', 'E-transfer SAMPLE MARTIN']);
+  });
+
+  it.each([
+    ['NEFT/N123/EXAMPLE PERSON', 'EXAMPLE PERSON', false, 'purchase'],
+    ['IMPS-12345-EXAMPLE PERSON-NWBK', 'EXAMPLE PERSON', false, 'purchase'],
+    ['RTGS DR EXAMPLE PERSON', 'RTGS DR EXAMPLE PERSON', false, 'purchase'],
+    ['WIRE TRANSFER TO EXAMPLE PERSON', 'WIRE TRANSFER TO EXAMPLE PERSON', false, 'purchase'],
+    ['NEFT DR EXAMPLE STORES', 'NEFT DR EXAMPLE STORES', false, 'purchase'],
+    ['NEFT/N123/NWBK', 'NWBK', true, 'other'],
+    ['WIRE TRANSFER NORTHWIND BANK', 'WIRE TRANSFER NORTHWIND BANK', true, 'other'],
+    ['WIRE TRANSFER 000222', 'WIRE TRANSFER 000222', false, 'other'],
+  ])('money sent over a bank rail is spending when the line names who got it: %s', (description, payee, toBank, kind) => {
+    const hints = { investingWords: [], brokerNames: [], bankNames: ['Northwind', 'NWBK'] };
+    expect(isBankName(payee, hints)).toBe(toBank);
+    const row = { direction: 'debit' as const, description, payee, toBank, toSelf: false, isCard: false, fromText: true };
+    for (const was of ['purchase', 'other'] as const) expect(payeeKind({ ...row, kind: was }, new Map())).toBe(kind);
+    expect(payeeKind({ ...row, toSelf: true, kind: 'purchase' }, new Map())).toBe('transfer');
   });
 });
