@@ -51,6 +51,11 @@ const ORDINARY = new Set(
   'THE OF AND ON IN TO BY FROM VIA NO ORDER DIRECT AUTO WEB BRANCH OTHER BILL PAY PAID STANDING INTERNAL EXTERNAL DOMESTIC INTERNATIONAL INSTRUCTION SCHEDULED ELECTRONIC PRE MEMO OUT'.split(' '),
 );
 
+/** The words of a name that are not about moving money. */
+export function withoutRailWords(name: string): string {
+  return letterWords(name).filter((w) => !RAIL_WORDS.has(w)).join(' ');
+}
+
 /** True when every word is about moving money, so the name could be anybody. */
 export function isGenericPayee(name: string): boolean {
   const words = letterWords(name).filter((w) => w.length >= 2);

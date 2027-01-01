@@ -12,7 +12,7 @@
 import { isOwedAccount, loadAccountKinds, treatmentOf } from './accountKinds.js';
 import { normalizeMerchantKey, resolveCategory } from './categories.js';
 import { loadCategoryContext, withTransaction, type SpendingDb, type SpendingPool } from './db.js';
-import { loadOwnMoneyHints } from './ownMoney.js';
+import { isBankName, loadOwnMoneyHints } from './ownMoney.js';
 import { isAutomaticDebit, isGenericPayee, railPayee } from './payeeName.js';
 import { isPersonTransfer, isReturnedTransfer, stablePeople } from './personTransfer.js';
 import type { SpendKind } from './plaidSync.js';
@@ -66,6 +66,8 @@ export type PayeeRow = {
   isCard: boolean;
   /** A bank line that names the user's own investments. */
   ownInvesting?: boolean;
+  /** The payee is a bank: the line doesn't say who got the money. */
+  toBank?: boolean;
   /** The user's answer for this row alone. */
   choice?: TreatAs | null;
   /** The kind was read from the bank's text (alerts, statements), so the text may correct it. */
@@ -83,8 +85,11 @@ export function payeeKind(row: PayeeRow, rules: PayeeRules): SpendKind {
     if (row.fromText && row.kind === 'other' && !row.ownInvesting && !row.toSelf && isAutomaticDebit(row.description)) return 'purchase';
     // Money sent to a person who is the account holder went to their own account elsewhere: nothing was spent.
     if (row.toSelf && isPersonTransfer(row.description) && row.kind === 'purchase') return 'transfer';
-    // A rail that names no shop moved money; whether it was spent is asked.
-    if (row.fromText && row.kind === 'purchase' && movesBetweenAccounts(row.description)) return row.toSelf ? 'transfer' : 'other';
+    // Sent over a bank rail: to somebody named is spending, like an e-transfer to a person. A line that names nobody is asked about.
+    if (row.fromText && (row.kind === 'purchase' || row.kind === 'other') && movesBetweenAccounts(row.description)) {
+      if (row.toSelf) return 'transfer';
+      return row.ownInvesting || row.toBank || isGenericPayee(row.payee) || rules.get(`debit|${PEOPLE_DEFAULT}`) === 'leave_out' ? 'other' : 'purchase';
+    }
     if (!isPersonTransfer(row.description) || row.toSelf || (row.kind !== 'other' && row.kind !== 'purchase')) return row.kind;
     return rules.get(`debit|${PEOPLE_DEFAULT}`) === 'leave_out' ? 'other' : 'purchase';
   }
@@ -196,6 +201,7 @@ export async function applyPayeeRules(
         fromText: r.source !== 'plaid',
         // Plaid says itself what a line is. Alerts and statements only have the text, and a
         // broker linked after they were stored is known from now on.
+        toBank: isBankName(payee, ownMoney),
         ownInvesting:
           r.source !== 'plaid' &&
           treatmentOf(String(r.account_type), kinds) === 'bank' &&

@@ -57,6 +57,14 @@ describe('reconcile', () => {
       expect(findDuplicates([alert(), charge('s1', posted)])).toEqual([{ id: 'g1', duplicateOf: 's1' }]);
     });
 
+    it('leaves a charge dated before the alert alone: it is an earlier purchase', () => {
+      expect(findDuplicates([alert({ date: '2026-12-13' }), charge('s1', 10250)])).toEqual([]);
+      expect(findDuplicates([alert({ date: '2026-12-13' }), charge('s1', 4000), charge('s2', 6000)])).toEqual([]);
+      expect(nearAlerts([alert({ date: '2026-12-13' }), charge('s1', 10250, { merchant: 'OTHER NAME' })], new Set()).ask).toEqual([]);
+      // An alert sent late in the evening can carry the next day's date.
+      expect(findDuplicates([alert({ date: '2026-12-12' }), charge('s1', 10250)])).toHaveLength(1);
+    });
+
     it('leaves each charge to the alert with its own amount first', () => {
       const dups = findDuplicates([alert(), alert({ id: 'g2', amountCents: 10250 }), charge('s1', 10250)]);
       expect(dups).toEqual([{ id: 'g2', duplicateOf: 's1' }]);

@@ -121,8 +121,8 @@ describe('transactions route without a DB', () => {
 
   it('asks about a nameless transfer once per line, and an answer covers only that line', async () => {
     await load(CHEQUING, [
-      out('2026-03-01', 'WIRE TRANSFER EXAMPLE STUDIO', 100),
-      out('2026-03-08', 'WIRE TRANSFER EXAMPLE STUDIO', 150),
+      out('2026-03-01', 'WIRE TRANSFER FABRIKAM BANK', 100),
+      out('2026-03-08', 'WIRE TRANSFER FABRIKAM BANK', 150),
       out('2026-03-20', 'TRANSFER 000222', 900),
       out('2026-03-21', 'TRANSFER 000333', 700),
     ]);
@@ -130,7 +130,7 @@ describe('transactions route without a DB', () => {
     expect(asked.items.map((i) => [i.merchant, i.count, i.amount, i.namesPayee])).toEqual([
       ['TRANSFER 000222', 1, 900, false],
       ['TRANSFER 000333', 1, 700, false],
-      ['WIRE TRANSFER EXAMPLE STUDIO', 2, 250, true],
+      ['WIRE TRANSFER FABRIKAM BANK', 2, 250, true],
     ]);
     const one = await answer(asked.items[0]!.transactionId, 'count', 'all');
     expect(JSON.parse(one.body)).toEqual({ appliedTo: 'one' });
@@ -491,13 +491,15 @@ describe('transactions route without a DB', () => {
       back('2026-03-01', 'NEFT Cr-ABCD0000001-EXAMPLE PERSON', 500),
       back('2026-03-02', 'NEFT Cr-ABCD0000001-SAMPLE FRIEND', 600),
       out('2026-03-03', 'NEFT Dr-ABCD0000001-SAMPLE PAYEE', 50),
+      out('2026-03-03', 'NEFT/MB/000111222333/A', 60),
+      out('2026-03-03', 'WIRE TRANSFER SAMPLE PAYEE 000111', 70),
       out('2026-03-04', 'E-TRANSFER SENT EXAMPLE PERSON K7Q2ZD', 40),
     ]);
     const rows = (await get<TransactionList>()).transactions;
     await answer(rows.find((t) => t.amount === 600)!.id, 'count', 'one');
     await c.query(`UPDATE bank_transactions SET spend_kind = CASE WHEN transaction_type = 'credit' THEN 'income' ELSE 'purchase' END WHERE user_id = $1`, [USER]);
     await runSpendingRules({ pool: asDb(c) });
-    expect(Object.fromEntries((await get<TransactionList>()).transactions.map((t) => [t.amount, t.countsAs]))).toEqual({ 500: 'transfer', 600: 'income', 50: 'unsure', 40: 'spending' });
+    expect(Object.fromEntries((await get<TransactionList>()).transactions.map((t) => [t.amount, t.countsAs]))).toEqual({ 500: 'transfer', 600: 'income', 50: 'spending', 60: 'unsure', 70: 'spending', 40: 'spending' });
   });
 
   it('retires an old answer that covered every nameless wire, and keeps one that was about a single row', async () => {

@@ -200,7 +200,8 @@ export type NearAlerts = { sure: Array<{ id: string; duplicateOf: string }>; ask
  * Pure: alerts whose purchase posted at another amount. The alert is sent when
  * the card is used; the bank settles later, with a tip, at another exchange
  * rate, or split in two. `settled`: rows that already found their other half
- * at the same amount, which always goes first.
+ * at the same amount, which always goes first. A charge dated before its alert
+ * is another purchase; one day is allowed for time zones.
  *
  * The names agree and the posted amount is a little higher, or two charges of
  * that shop add up to the alert: one purchase. The amounts are close and the
@@ -215,7 +216,7 @@ export function nearAlerts(rows: readonly ReconcileRow[], settled: ReadonlySet<s
   const posted = rows.filter((r) => (r.source === 'plaid' || r.source === 'statement') && r.direction === 'debit' && !r.isDuplicate && !r.pairedWith);
   const agree = (a: ReconcileRow, b: ReconcileRow) => wordOverlap(a.merchant, b.merchant).share >= 0.5;
   const gapOf = (a: ReconcileRow, b: ReconcileRow) => Math.abs(dayNumber(a.date) - dayNumber(b.date));
-  const open = (alert: ReconcileRow) => posted.filter((p) => !taken.has(p.id) && isCard(p) && sameCard(alert, p) && !separate.has(decisionKey(alert.id, p.id)));
+  const open = (alert: ReconcileRow) => posted.filter((p) => !taken.has(p.id) && isCard(p) && sameCard(alert, p) && dayNumber(p.date) >= dayNumber(alert.date) - 1 && !separate.has(decisionKey(alert.id, p.id)));
 
   const pairs = alerts.flatMap((alert) =>
     open(alert)

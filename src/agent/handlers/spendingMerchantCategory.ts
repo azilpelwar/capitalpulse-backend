@@ -12,6 +12,7 @@
  * card rows for the same normalized merchant (category_source = 'user').
  * Every statement is scoped by the authorizer userId.
  */
+import { isGenericPayee } from '../spending/payeeName.js';
 import type { APIGatewayProxyEvent, APIGatewayProxyResult } from 'aws-lambda';
 import { z } from 'zod';
 import { getAgentPool } from '../db.js';
@@ -43,7 +44,8 @@ const PayeeSchema = z
 
 /**
  * Apply an override for one user. Returns how many rows changed, null when the
- * merchant has no letters, or 'unknown_category' when a custom key is not one
+ * merchant names nobody ("WIRE TRANSFER 000112": a category for that name would
+ * cover unrelated payments; PUT /spending/transactions sets it for one), or 'unknown_category' when a custom key is not one
  * of the user's categories.
  */
 export async function setMerchantCategory(
@@ -53,7 +55,7 @@ export async function setMerchantCategory(
   category: string,
 ): Promise<number | null | 'unknown_category'> {
   const key = normalizeMerchantKey(merchant);
-  if (!key) return null;
+  if (!key || isGenericPayee(merchant)) return null;
   return withTransaction(pool, async (db: SpendingDb) => {
     if (!isSpendingCategory(category)) {
       const own = await db.query(`SELECT 1 FROM user_categories WHERE user_id = $1 AND key = $2`, [userId, category]);
@@ -122,7 +124,7 @@ export async function handleMerchantCategory(
       return json(CORS, 400, errorBody(event, 'INVALID_INPUT', 'Unknown category'));
     }
     if (updated === null) {
-      return json(CORS, 400, errorBody(event, 'INVALID_INPUT', 'Merchant name has no letters'));
+      return json(CORS, 400, errorBody(event, 'INVALID_INPUT', 'This name does not say who was paid'));
     }
     return json(CORS, 200, { updated });
   } catch (error) {
