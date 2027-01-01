@@ -22,6 +22,9 @@ const RUPEES: StatementAccountInput = { bankName: 'Contoso Bank', accountType: '
 const out = (date: string, description: string, amount: number): StatementRow => ({ date, description, amount, direction: 'debit' });
 const back = (date: string, description: string, amount: number): StatementRow => ({ date, description, amount, direction: 'credit' });
 
+/** Thousands of rows take 2 s on an idle machine; the whole suite runs beside them. */
+const MANY_ROWS_MS = 20_000;
+
 describe('transactions route without a DB', () => {
   it('rejects bad input before any query', async () => {
     const get = (query: Record<string, string>) => handleSpendingPeriod(httpEvent({ method: 'GET', path: PATH, userId: 'u', query }), { db: noDb });
@@ -402,7 +405,7 @@ describe('transactions route without a DB', () => {
     expect(period.transactionsTruncated).toBe(true);
     const list = await get<TransactionList>({ merchant: merchantGroupKey('UNKNOWN PLACE') });
     expect(period.insideCategory.find((m) => m.merchantKey === merchantGroupKey('UNKNOWN PLACE'))).toMatchObject({ category: 'other', count: 1050, total: list.totals.spending });
-  });
+  }, MANY_ROWS_MS);
 
   it('asks about each wire that names nobody by itself', async () => {
     await load(CHEQUING, [out('2026-03-01', 'WIRE TRANSFER 000123', 100), out('2026-03-02', 'WIRE TRANSFER 000124', 200), out('2026-03-03', 'WIRE TRANSFER 000125', 300)]);
@@ -565,7 +568,7 @@ describe('transactions route without a DB', () => {
     expect(body).toMatchObject({ changed: 2500, skipped: 0 });
     expect(await change({ undo: body.undo })).toMatchObject({ status: 200, body: { restored: 2500 } });
     expect((await get<TransactionList>({ pageSize: '5000' })).transactions).toEqual(before.transactions);
-  });
+  }, MANY_ROWS_MS);
 
   it('covers the statement days of an account that was linked for a while', async () => {
     await load(CHEQUING, [out('2026-03-01', 'EXAMPLE SHOP', 10), out('2026-06-30', 'EXAMPLE SHOP', 20), out('2026-12-30', 'EXAMPLE SHOP', 30)]);
