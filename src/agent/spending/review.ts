@@ -111,11 +111,12 @@ export function statementHoles(accounts: readonly Account[], covered: readonly A
   for (const a of accounts) {
     const c = byId.get(a.id);
     if (!c) continue;
+    const lastSeen = c.latest && c.latest > c.to ? c.latest : c.to;
     const add = (kind: StatementHole['kind'], start: string, end: string) => {
       const f = start > from ? start : from;
       const t = end < to ? end : to;
       if (f > t || (kind !== 'gap' && daysBetween(f, t) <= SLACK_DAYS)) return;
-      out.push({ accountId: a.id, label: cardLabel(a), kind, from: f, to: t, ...(kind === 'after_last' && addDays(c.to, DORMANT_DAYS) < newest ? { dormant: true as const } : {}) });
+      out.push({ accountId: a.id, label: cardLabel(a), kind, from: f, to: t, ...(kind === 'after_last' && addDays(lastSeen, DORMANT_DAYS) < newest ? { dormant: true as const } : {}) });
     };
     for (const g of c.gaps) add('gap', g.from, g.to);
     // A linked account is read up to today; one read from statements ends with the last file.

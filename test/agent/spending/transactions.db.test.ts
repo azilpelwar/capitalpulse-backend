@@ -6,6 +6,7 @@ import type { Client } from 'pg';
 import { handleSpendingPeriod } from '../../../src/agent/handlers/spendingPeriod';
 import { runSpendingRules } from '../../../src/agent/handlers/spendingRules';
 import { merchantGroupKey, type SpendingPeriod } from '../../../src/agent/spending/periods';
+import { coverage } from '../../../src/agent/spending/imports';
 import { reconcileUser } from '../../../src/agent/spending/reconcile';
 import { importStatementRows, type StatementAccountInput, type StatementRow } from '../../../src/agent/spending/statements';
 import type { Attention, TransactionList } from '../../../src/agent/spending/transactions';
@@ -564,5 +565,11 @@ describe('transactions route without a DB', () => {
     expect(body).toMatchObject({ changed: 2500, skipped: 0 });
     expect(await change({ undo: body.undo })).toMatchObject({ status: 200, body: { restored: 2500 } });
     expect((await get<TransactionList>({ pageSize: '5000' })).transactions).toEqual(before.transactions);
+  });
+
+  it('covers the statement days of an account that was linked for a while', async () => {
+    await load(CHEQUING, [out('2026-03-01', 'EXAMPLE SHOP', 10), out('2026-06-30', 'EXAMPLE SHOP', 20), out('2026-12-30', 'EXAMPLE SHOP', 30)]);
+    await c.query(`UPDATE bank_transactions SET source = 'plaid' WHERE user_id = $1 AND amount < 25`, [USER]);
+    expect(await coverage(asDb(c), USER)).toMatchObject([{ from: '2026-03-01', to: '2026-12-30', latest: '2026-12-30' }]);
   });
 });
