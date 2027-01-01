@@ -4,11 +4,19 @@ covers: [src/agent/spending/categories.ts, src/agent/spending/recategorize.ts, s
 ---
 # Spending categories
 
-Purchases are sorted into categories automatically: Groceries, Dining, Transport, Shopping, Bills & utilities, Subscriptions, Travel, Health, Entertainment, Home, Personal care, Fees & interest, Cash withdrawals, Payments to people, and Other. Fixed rules and the bank's own labels decide, not an AI model.
+Purchases are sorted into categories automatically: Rent & mortgage (housing), Groceries, Dining, Transport, Car loan & lease (vehicle), Shopping, Bills & utilities, Subscriptions, Loans, Childcare & school, Travel, Health, Entertainment, Home, Personal care, Fees & interest, Cash withdrawals, Payments to people, and Other. Fixed rules and the bank's own labels decide, not an AI model.
 
 ## Change a category
 
-On **Spending**, select a transaction and pick another category. It applies to every purchase from that merchant, past and future.
+On **Spending**, open **Transactions**, select a transaction and pick another category. **A change covers** decides whether it applies to all from this name, past and future, or just this one. The list shows it at once, with **Undo**.
+
+## Payments the app can't name
+
+Rent sent to a person, or a lease that shows only a code, doesn't say what it is for. When such a payment repeats, **Needs your answer** on the **Overview** asks once. Pick a category and it covers past and later payments to the same name.
+
+## Change many at once
+
+Tick the transactions in the list (on a phone, tap **Select** first), or **Select this page** and then **Select all** in this list. Choose a category, or what they count as, and select **Apply**. Tick **Also all others from the same names** to cover past and future ones too. Matched payments between your accounts keep their own answer, and only spending has a category. **Undo** puts everything back as it was.
 
 ## Make your own
 

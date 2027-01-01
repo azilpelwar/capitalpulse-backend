@@ -61,8 +61,10 @@ describe('reconcile', () => {
       expect(findDuplicates([alert({ date: '2026-12-13' }), charge('s1', 10250)])).toEqual([]);
       expect(findDuplicates([alert({ date: '2026-12-13' }), charge('s1', 4000), charge('s2', 6000)])).toEqual([]);
       expect(nearAlerts([alert({ date: '2026-12-13' }), charge('s1', 10250, { merchant: 'OTHER NAME' })], new Set()).ask).toEqual([]);
-      // An alert sent late in the evening can carry the next day's date.
-      expect(findDuplicates([alert({ date: '2026-12-12' }), charge('s1', 10250)])).toHaveLength(1);
+      // An alert sent late in the evening can carry the next day's date, and so can the next day's purchase: asked.
+      const nextDay = [alert({ date: '2026-12-12' }), charge('s1', 10250)];
+      expect(findDuplicates(nextDay)).toEqual([]);
+      expect(nearAlerts(nextDay, new Set()).ask).toEqual([{ id: 'g1', other: 's1' }]);
     });
 
     it('leaves each charge to the alert with its own amount first', () => {

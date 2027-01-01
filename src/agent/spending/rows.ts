@@ -25,6 +25,8 @@ export type SpendRow = Convertible & {
   amount: number;
   kind: SpendKind | null;
   category: string | null;
+  /** 'user' when the user picked it. */
+  categorySource?: string | null;
   merchant: string;
   accountId: string;
   pending: boolean;
@@ -121,7 +123,7 @@ export async function loadSpendData(
 
   const rowsResult = await db.query(
     `SELECT bt.id, bt.transaction_date::text AS date, bt.amount, bt.transaction_type,
-            bt.spend_kind, bt.category, COALESCE(bt.merchant_name, bt.description, '') AS merchant,
+            bt.spend_kind, bt.category, bt.category_source, COALESCE(bt.merchant_name, bt.description, '') AS merchant,
             bt.bank_account_id, bt.pending, bt.is_duplicate, bt.created_at, bt.source,
             COALESCE(bt.description, '') AS description, bt.paired_with, bt.user_treat_as
        FROM bank_transactions bt
@@ -142,6 +144,7 @@ export async function loadSpendData(
       amount: r.transaction_type === 'credit' ? -amount : amount,
       kind: (r.spend_kind as SpendKind | null) ?? null,
       category: r.category == null ? null : String(r.category),
+      categorySource: r.category_source == null ? null : String(r.category_source),
       merchant: String(r.merchant ?? '').slice(0, 200),
       accountId: String(r.bank_account_id),
       pending: r.pending === true,

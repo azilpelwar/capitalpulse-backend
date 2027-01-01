@@ -43,8 +43,11 @@ const ChoiceSchema = z
   })
   .strict();
 
+/** A change can name thousands of rows, and its undo carries what each was. Lambda itself takes 6 MB. */
+const MAX_BULK_BODY = 5_900_000;
+
 async function putTransaction(event: APIGatewayProxyEvent, userId: string, pool?: SpendingPool): Promise<APIGatewayProxyResult> {
-  const raw = parseJsonBody(event);
+  const raw = parseJsonBody(event, MAX_BULK_BODY);
   const body = ChoiceSchema.safeParse(raw);
   const many = BulkSchema.safeParse(raw);
   const undo = UndoSchema.safeParse(raw);
@@ -105,7 +108,7 @@ export async function handleSpendingPeriod(
   try {
     const db = deps.db ?? getAgentPool();
     if (onTransactions) {
-      if (query.view === 'attention') return json(CORS, 200, await loadAttention(db, userId, parseExclude(query.exclude)));
+      if (query.view === 'attention') return json(CORS, 200, await loadAttention(db, userId, parseExclude(query.exclude), (deps.now ?? (() => new Date()))()));
       const parsed = parseTransactionQuery(query);
       if (!parsed.ok) return json(CORS, 400, errorBody(event, 'INVALID_INPUT', parsed.message));
       return json(CORS, 200, await loadTransactions(db, userId, parsed.value));

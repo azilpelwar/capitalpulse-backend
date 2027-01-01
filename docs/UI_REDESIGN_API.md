@@ -746,7 +746,10 @@ exchange rate, not in `totals`), every account (left-out ones too) and the page 
 converted, `original`.
 
 `view=attention` (with `exclude`) answers `{currency, total, items}`: the `unsure`
-rows, one item per payee, largest first, at most 1,000. An answer changes a total.
+rows, one item per payee, largest first, at most 1,000. It also holds
+`repeating`: payments that repeat (as in `GET /spending/recurring`) under a category that says nothing
+(`other`, `people`), to ask once what they are for. Send the answer as a category for `transactionId`
+with `applyTo: 'all'`; keeping the category it has is an answer too. An answer changes a total.
 
 ## `PUT /spending/transactions`
 

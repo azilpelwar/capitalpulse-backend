@@ -524,4 +524,45 @@ describe('transactions route without a DB', () => {
       ZORBLAX: 'groceries', 'ZORBLAX GAS': 'transport', 'ZORBLAX PHARMACY': 'health', 'ZORBLAX SPRINGFIELD': 'groceries',
     });
   });
+
+  it('asks once what a repeating payment is for, and applies the answer to past and later ones', async () => {
+    const rent = ['2025-10-01', '2025-11-03', '2025-12-01', '2026-01-02', '2026-01-30', '2026-03-02'];
+    await load(CHEQUING, [
+      ...rent.map((d, i) => out(d, `E-TRANSFER SENT EXAMPLE PERSON ${['K7Q2ZD', 'QWZXPL', 'A1B2C3', 'D4E5F6', 'G7H8J9', 'L1M2N3'][i]}`, 1800)),
+      ...['2025-12-15', '2026-01-15', '2026-02-16'].map((d) => out(d, 'XQZLT', 400)),
+      ...['2025-12-10', '2026-01-10', '2026-02-10'].map((d) => out(d, 'EXAMPLE HYDRO', 90)),
+      ...['2025-12-11', '2026-01-23', '2026-02-02'].map((d) => out(d, 'SAMPLE PLACE', 33)),
+    ]);
+    const asked = async () => ((await attention()).repeating ?? []).map((r) => [r.merchant, r.cadence, r.typicalAmount, r.count, r.category]);
+    expect(await asked()).toEqual([
+      ['E-transfer EXAMPLE PERSON', 'monthly', 1800, 6, 'people'],
+      ['XQZLT', 'monthly', 400, 3, 'other'],
+    ]);
+    const [first, second] = (await attention()).repeating!;
+    const spent = (await get<TransactionList>()).totals.spending;
+    const { body } = await change({ ids: [first!.transactionId], category: 'housing', applyTo: 'all' });
+    expect(body).toMatchObject({ changed: 1, alsoChanged: 5 });
+    // Keeping it where it is counts as an answer too.
+    await change({ ids: [second!.transactionId], category: 'other', applyTo: 'all' });
+    expect(await asked()).toEqual([]);
+    await load(CHEQUING, [out('2026-03-30', 'E-TRANSFER SENT EXAMPLE PERSON P1Q2R3', 1800)]);
+    expect(await asked()).toEqual([]);
+    expect((await get<TransactionList>({ category: 'housing' })).total).toBe(7);
+    expect((await get<TransactionList>()).totals.spending).toBe(spent + 1800);
+    await change({ undo: body.undo });
+    expect((await asked()).length).toBeGreaterThan(0);
+  });
+
+  it('changes thousands of rows at once and undoes it', async () => {
+    const rows = Array.from({ length: 2500 }, (_, i) => out(`2026-0${1 + (i % 3)}-${String(1 + (i % 28)).padStart(2, '0')}`, `EXAMPLE PLACE ${'ABCDEFGHIJ'[i % 10]}`, 10 + i));
+    await load(CARD, rows);
+    const before = await get<TransactionList>({ pageSize: '5000' });
+    const ids = before.transactions.map((t) => t.id);
+    expect(ids).toHaveLength(2500);
+    const { status, body } = await change({ ids, category: 'travel', treatAs: 'refund', applyTo: 'one' });
+    expect(status).toBe(200);
+    expect(body).toMatchObject({ changed: 2500, skipped: 0 });
+    expect(await change({ undo: body.undo })).toMatchObject({ status: 200, body: { restored: 2500 } });
+    expect((await get<TransactionList>({ pageSize: '5000' })).transactions).toEqual(before.transactions);
+  });
 });

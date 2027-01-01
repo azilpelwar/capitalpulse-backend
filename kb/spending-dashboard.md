@@ -34,7 +34,10 @@ When a transaction can't be settled from what the bank says, and your answer wou
 ## Finding a transaction
 
 - On **Transactions**, search by name, account or amount. A search covers every date unless you pick dates.
-- Narrow the list by dates or category, or with the buttons for spending, income, transfers, investments and the ones that are not sure.
+- Sort by date, amount, name, category or account with **Sort by**.
+- The dates at the top of the page apply to the list; pick **All dates** there to see everything. A search looks in all dates.
+- Tick several transactions to give them one category, or change how they count, in one go.
+- Narrow the list by category, or with the buttons for spending, income, transfers, investments and the ones that are not sure.
 - **Export CSV** downloads the transactions that are listed.
 - Pick a category to see what it came to in the period, its usual month, and the merchants inside it.
 
@@ -62,7 +65,7 @@ Select **Ask AI** and ask, for example, "Why is Dining up?" or "Show my spending
 ## Correcting it
 
 - Select a transaction to see why it counts the way it does. Under **Counts as**, pick what it really was. You can change just that one, or everything with the same name.
-- Under **Rules and matches** on the **Transactions** tab you can choose whether payments to people count, and undo a match.
+- Under **Rules, currency and matches** on the **Transactions** tab you can choose whether payments to people count, undo a match, and pick the currency of every total with **Show totals in** (shown when your accounts are in more than one).
 - **Worth a look** points out things like unusual or duplicate-looking charges. Insights with a small **AI** mark are worded by AI from numbers the app worked out.
 
 ## Why a purchase is missing

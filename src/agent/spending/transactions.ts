@@ -6,6 +6,7 @@
  * Totals here use the counting rules of periods.ts, so a list filtered to a
  * month adds up to that month on the page.
  */
+import { unnamedPayments, type UnnamedPayment } from './unnamedPayments.js';
 import { normalizeMerchantKey } from './categories.js';
 import { categoryOptions } from './categoryLookup.js';
 import { countsAs, loadCountContext, type CountContext, type CountReason, type CountsAs } from './countsAs.js';
@@ -227,7 +228,13 @@ export type AttentionItem = {
   namesPayee: boolean;
 };
 
-export type Attention = { currency: string; total: number; items: AttentionItem[] };
+export type Attention = {
+  currency: string;
+  total: number;
+  items: AttentionItem[];
+  /** Payments that repeat and have no category that says what they are for. */
+  repeating?: UnnamedPayment[];
+};
 
 /** Pure. Rows whose answer would change a total, one item per payee, largest first. */
 export function buildAttention(data: SpendData, ctx: CountContext): Attention {
@@ -316,9 +323,12 @@ export async function loadTransactions(db: SpendingDb, userId: string, query: Pa
   return buildTransactionList(data, await loadCountContext(db, userId, data.accounts), query.filter);
 }
 
-export async function loadAttention(db: SpendingDb, userId: string, exclude?: AccountFilter): Promise<Attention> {
+export async function loadAttention(db: SpendingDb, userId: string, exclude?: AccountFilter, now: Date = new Date()): Promise<Attention> {
   const data = await loadSpendData(db, userId, '1900-01-01', '9999-12-31', { exclude });
-  return buildAttention(data, await loadCountContext(db, userId, data.accounts));
+  return {
+    ...buildAttention(data, await loadCountContext(db, userId, data.accounts)),
+    repeating: unnamedPayments(data, now.toISOString().slice(0, 10)),
+  };
 }
 
 /**

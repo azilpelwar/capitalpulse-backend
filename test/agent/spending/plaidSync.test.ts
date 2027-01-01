@@ -159,13 +159,13 @@ describe('mapPlaidTransaction', () => {
       expect(mapPlaidTransaction(txn('t', -300, pfc('TRANSFER_IN', 'TRANSFER_IN_SAVINGS')), new Map(), 'savings').spendKind).toBe('other');
     });
 
-    it('a mortgage payment counts as spend under home', () => {
+    it('a mortgage payment counts as spend under housing', () => {
       const r = mapPlaidTransaction(
         txn('t', 1800, { name: 'MORTGAGE PMT', merchant_name: null, ...pfc('LOAN_PAYMENTS', 'LOAN_PAYMENTS_MORTGAGE_PAYMENT') }),
         new Map(),
         'checking',
       );
-      expect(r).toMatchObject({ spendKind: 'purchase', category: 'home' });
+      expect(r).toMatchObject({ spendKind: 'purchase', category: 'housing' });
     });
 
     it('pay and interest are not refunds; a categorised refund is', () => {

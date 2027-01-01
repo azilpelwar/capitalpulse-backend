@@ -39,9 +39,9 @@ export function errorBody(event: APIGatewayProxyEvent, code: string, message: st
 export const INTERNAL_MESSAGE = 'Something went wrong. Please try again.';
 
 /** Parse a JSON body; null when missing or not an object. */
-export function parseJsonBody(event: APIGatewayProxyEvent): Record<string, unknown> | null {
+export function parseJsonBody(event: APIGatewayProxyEvent, maxLength = 10_000): Record<string, unknown> | null {
   if (!event.body) return null;
-  if (event.body.length > 10_000) return null;
+  if (event.body.length > maxLength) return null;
   try {
     const raw = event.isBase64Encoded
       ? Buffer.from(event.body, 'base64').toString('utf8')

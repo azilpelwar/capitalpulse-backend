@@ -17,12 +17,16 @@ import { isGenericPayee } from './payeeName.js';
 import { isPersonTransfer } from './personTransfer.js';
 
 export const SPENDING_CATEGORIES = [
+  'housing',
   'groceries',
   'dining',
   'transport',
+  'vehicle',
   'shopping',
   'bills',
   'subscriptions',
+  'loans',
+  'childcare',
   'travel',
   'health',
   'entertainment',
@@ -105,7 +109,7 @@ const DETAILED_MAP: Record<string, SpendingCategory> = {
   GENERAL_SERVICES_POSTAGE_AND_SHIPPING: 'other',
   RENT_AND_UTILITIES_TELEPHONE: 'bills',
   RENT_AND_UTILITIES_INTERNET_AND_CABLE: 'bills',
-  RENT_AND_UTILITIES_RENT: 'home',
+  RENT_AND_UTILITIES_RENT: 'housing',
   ENTERTAINMENT_TV_AND_MOVIES: 'entertainment',
   ENTERTAINMENT_MUSIC_AND_AUDIO: 'entertainment',
   TRANSPORTATION_GAS: 'transport',
@@ -118,11 +122,11 @@ const DETAILED_MAP: Record<string, SpendingCategory> = {
   PERSONAL_CARE_GYMS_AND_FITNESS_CENTERS: 'personal',
   PERSONAL_CARE_HAIR_AND_BEAUTY: 'personal',
   // Loan payments from a chequing account are real spending (card payments are not; see isPlaidCardPayment).
-  LOAN_PAYMENTS_MORTGAGE_PAYMENT: 'home',
-  LOAN_PAYMENTS_CAR_PAYMENT: 'transport',
-  LOAN_PAYMENTS_PERSONAL_LOAN_PAYMENT: 'bills',
-  LOAN_PAYMENTS_STUDENT_LOAN_PAYMENT: 'bills',
-  LOAN_PAYMENTS_OTHER_PAYMENT: 'bills',
+  LOAN_PAYMENTS_MORTGAGE_PAYMENT: 'housing',
+  LOAN_PAYMENTS_CAR_PAYMENT: 'vehicle',
+  LOAN_PAYMENTS_PERSONAL_LOAN_PAYMENT: 'loans',
+  LOAN_PAYMENTS_STUDENT_LOAN_PAYMENT: 'loans',
+  LOAN_PAYMENTS_OTHER_PAYMENT: 'loans',
 };
 
 const PRIMARY_MAP: Record<string, SpendingCategory> = {
@@ -210,6 +214,17 @@ export const CATEGORY_RULES: ReadonlyArray<{ category: SpendingCategory; words: 
   { category: 'entertainment', words: ['ROGERS CENTRE', 'ROGERS ARENA', 'SCOTIABANK ARENA', 'BUDWEISER STAGE'] },
   { category: 'bills', words: ['ENBRIDGE'] },
   { category: 'transport', words: ['CANADIAN TIRE GAS', 'COSTCO GAS', 'COSTCO FUEL', 'INDIGO PARK'] },
+  { category: 'travel', words: ['ENTERPRISE RENT', 'BUDGET RENT', 'RENT CAR', 'CAR RENTAL'] },
+  {
+    category: 'vehicle',
+    words: [
+      'CAR LOAN', 'CAR LEASE', 'CAR PAYMENT', 'CAR FINANC*', 'AUTO LOAN', 'AUTO LEASE', 'AUTO LEASING', 'AUTO FINANC*', 'AUTOMOTIVE FINANC*', 'MOTOR FINANC*',
+      'VEHICLE LOAN', 'VEHICLE LEASE', 'VEHICLE LEASING', 'VEHICLE FINANC*',
+    ],
+  },
+  { category: 'housing', words: ['MORTGAGE*', 'MTG', 'HYPOTHEQUE', 'RENT', 'CONDO*', 'STRATA', 'LANDLORD', 'PROPERTY MANAGEMENT', 'PROPERTY MGMT'] },
+  { category: 'loans', words: ['LOAN', 'LOANS', 'LENDING'] },
+  { category: 'childcare', words: ['DAYCARE', 'DAY CARE', 'CHILDCARE', 'CHILD CARE', 'PRESCHOOL', 'MONTESSORI', 'TUITION'] },
   { category: 'dining', words: ['UBER EATS', 'UBEREATS', 'DOORDASH', 'SKIP THE DISHES', 'SKIPTHEDISHES', 'FANTUAN', 'RITUAL'] },
   {
     category: 'subscriptions',
@@ -278,7 +293,7 @@ export const CATEGORY_RULES: ReadonlyArray<{ category: SpendingCategory; words: 
       'HYDRO', 'ENBRIDGE', 'ALECTRA', 'RELIANCE', 'ENERCARE', 'ROGERS', 'BELL CANADA', 'BELL MOBILITY', 'TELUS',
       'FIDO', 'KOODO', 'VIRGIN PLUS', 'VIRGIN MOBILE', 'FREEDOM MOBILE', 'PUBLIC MOBILE', 'CHATR', 'LUCKY MOBILE',
       'TEKSAVVY', 'INSURANCE', 'INSUR*', 'UTILIT*', 'TELECOM', 'INTERNET', 'CITY OF', 'TAX', 'SERVICEONTARIO',
-      'SERVICE ONTARIO', 'RECEIVER GENERAL', 'CRA', 'LOAN', 'ELECTRIC*', 'POWER', 'ENERGY', 'WATER', 'BROADBAND', 'WIRELESS', 'AIRTEL', 'JIO', 'MUNICIPAL*',
+      'SERVICE ONTARIO', 'RECEIVER GENERAL', 'CRA', 'ELECTRIC*', 'POWER', 'ENERGY', 'WATER', 'BROADBAND', 'WIRELESS', 'AIRTEL', 'JIO', 'MUNICIPAL*',
     ],
   },
   {
@@ -294,7 +309,7 @@ export const CATEGORY_RULES: ReadonlyArray<{ category: SpendingCategory; words: 
     words: [
       'HOME DEPOT', 'RONA', 'LOWES', 'IKEA', 'CANADIAN TIRE', 'HOME HARDWARE', 'STRUCTUBE', 'WAYFAIR', 'HARDWARE',
       'FURNITURE', 'HOMESENSE', 'BED BATH', 'LEON*', 'THE BRICK', 'SLEEP COUNTRY', 'LUMBER', 'GARDEN*', 'NURSERY',
-      'PLUMB*', 'MORTGAGE*', 'MTG', 'HYPOTHEQUE', 'RENT', 'CONDO*', 'STRATA', 'LANDLORD', 'PROPERTY MANAGEMENT', 'PROPERTY MGMT', 'CLEANING', 'MOVING', 'STORAGE', 'PAINT*',
+      'PLUMB*', 'CLEANING', 'MOVING', 'STORAGE', 'PAINT*',
     ],
   },
   {

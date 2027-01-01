@@ -201,7 +201,7 @@ export type NearAlerts = { sure: Array<{ id: string; duplicateOf: string }>; ask
  * the card is used; the bank settles later, with a tip, at another exchange
  * rate, or split in two. `settled`: rows that already found their other half
  * at the same amount, which always goes first. A charge dated before its alert
- * is another purchase; one day is allowed for time zones.
+ * is another purchase; the day before is asked about, because of time zones.
  *
  * The names agree and the posted amount is a little higher, or two charges of
  * that shop add up to the alert: one purchase. The amounts are close and the
@@ -216,29 +216,30 @@ export function nearAlerts(rows: readonly ReconcileRow[], settled: ReadonlySet<s
   const posted = rows.filter((r) => (r.source === 'plaid' || r.source === 'statement') && r.direction === 'debit' && !r.isDuplicate && !r.pairedWith);
   const agree = (a: ReconcileRow, b: ReconcileRow) => wordOverlap(a.merchant, b.merchant).share >= 0.5;
   const gapOf = (a: ReconcileRow, b: ReconcileRow) => Math.abs(dayNumber(a.date) - dayNumber(b.date));
+  const early = (alert: ReconcileRow, p: ReconcileRow) => dayNumber(p.date) < dayNumber(alert.date);
   const open = (alert: ReconcileRow) => posted.filter((p) => !taken.has(p.id) && isCard(p) && sameCard(alert, p) && dayNumber(p.date) >= dayNumber(alert.date) - 1 && !separate.has(decisionKey(alert.id, p.id)));
 
   const pairs = alerts.flatMap((alert) =>
     open(alert)
-      .map((p) => ({ alert, p, more: p.amountCents - alert.amountCents, named: agree(alert, p) }))
+      .map((p) => ({ alert, p, more: p.amountCents - alert.amountCents, named: agree(alert, p), sure: agree(alert, p) && !early(alert, p) }))
       .filter(({ p, more, named }) => {
         if (more === 0) return false;
         const fx = Math.abs(more) <= Math.round(p.amountCents * FX_SHARE);
         return named ? fx || (more > 0 && more <= Math.min(Math.round(p.amountCents * 0.2), 2500)) : fx && more > 0;
       }),
   );
-  pairs.sort((a, b) => Number(b.named) - Number(a.named) || Math.abs(a.more) - Math.abs(b.more) || gapOf(a.alert, a.p) - gapOf(b.alert, b.p) || (a.p.id < b.p.id ? -1 : 1));
+  pairs.sort((a, b) => Number(b.sure) - Number(a.sure) || Number(b.named) - Number(a.named) || Math.abs(a.more) - Math.abs(b.more) || gapOf(a.alert, a.p) - gapOf(b.alert, b.p) || (a.p.id < b.p.id ? -1 : 1));
   const done = new Set<string>();
-  for (const { alert, p, named } of pairs) {
+  for (const { alert, p, sure } of pairs) {
     if (done.has(alert.id) || taken.has(p.id)) continue;
     done.add(alert.id);
     taken.add(p.id);
-    if (named) out.sure.push({ id: alert.id, duplicateOf: p.id });
+    if (sure) out.sure.push({ id: alert.id, duplicateOf: p.id });
     else out.ask.push({ id: alert.id, other: p.id });
   }
   for (const alert of alerts) {
     if (done.has(alert.id)) continue;
-    const parts = open(alert).filter((p) => agree(alert, p) && p.amountCents < alert.amountCents);
+    const parts = open(alert).filter((p) => agree(alert, p) && !early(alert, p) && p.amountCents < alert.amountCents);
     for (const [i, a] of parts.entries()) {
       const b = parts.slice(i + 1).find((x) => x.accountId === a.accountId && a.amountCents + x.amountCents === alert.amountCents);
       if (!b) continue;
