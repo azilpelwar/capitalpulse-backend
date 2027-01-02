@@ -14,6 +14,7 @@
  */
 import { BUILT_IN_KINDS, type AccountKind } from './accountKinds.js';
 import type { SpendingDb } from './db.js';
+import { withoutRailWords } from './payeeName.js';
 
 export type OwnMoneyHints = {
   /** Lower-case words or phrases that name investing. */
@@ -22,6 +23,8 @@ export type OwnMoneyHints = {
   brokerNames: readonly string[];
   /** Abbreviations of broker names, matched as a whole word only. */
   brokerCodes?: readonly string[];
+  /** Every other institution, as written in the list. */
+  bankNames?: readonly string[];
 };
 
 const compact = (text: string) => text.toUpperCase().replace(/[^\p{L}\p{N}]/gu, '');
@@ -70,6 +73,13 @@ function isShortForm(alias: string, name: string): boolean {
   let i = 0;
   for (const ch of n) if (ch === a[i]) i += 1;
   return i === a.length;
+}
+
+/** True when a payee is a bank, so a transfer to it doesn't say who got the money. */
+export function isBankName(payee: string, hints: OwnMoneyHints = BUILT_IN_HINTS): boolean {
+  if (/\bBANK\b/i.test(payee)) return true;
+  const name = withoutRailWords(payee);
+  return name !== '' && (hints.bankNames ?? []).some((b) => compact(b) === compact(name));
 }
 
 /** True when a statement line names investing or a broker. */
@@ -156,5 +166,5 @@ export async function loadOwnMoneyHints(db: SpendingDb, kinds: readonly AccountK
     // Older database: the words still work, and what was read so far is kept.
     console.error('own money hints incomplete', { name: (error as Error)?.name });
   }
-  return { investingWords: investingWordsOf(kinds), brokerNames: [...new Set(brokerNames)], brokerCodes: [...new Set(brokerCodes)] };
+  return { investingWords: investingWordsOf(kinds), brokerNames: [...new Set(brokerNames)], brokerCodes: [...new Set(brokerCodes)], bankNames: [...new Set(banks)] };
 }

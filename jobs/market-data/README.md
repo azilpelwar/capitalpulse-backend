@@ -6,7 +6,7 @@ Nightly sync and historical backfill for securities, prices, and FX rates.
 
 - `securities`
 - `security_prices`
-- `fx_rates`
+- `fx_rates` (every run also fills the days of older bank transactions that have no rate yet, so an imported statement needs no backfill)
 - `job_runs`
 - `holdings.security_id`
 - `investment_transactions.security_id` (backend migration 010; skipped while the table does not exist)

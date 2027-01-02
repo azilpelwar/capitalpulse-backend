@@ -54,6 +54,20 @@ Plaid Link (purpose 'spending')
   detail) are `other`, so a card's purchases are never counted a second time
   when the card is paid. Money in is `other` (income, deposits) unless Plaid
   gives it a spend category, which makes it a `refund`.
+- **Money in, read from the bank's text** (`creditKind`, statementKind.ts). Pay, benefits, interest and
+  government payments (also a tax refund or a carbon rebate) are income. A fee or a purchase given back is a
+  refund. A transfer (e-transfer, wire, NEFT, UPI) counts as a transfer, not as income, unless a business sent
+  it; that, and a cash or cheque deposit, is `unsure` and asked about. The user's answer always wins. Stored
+  rows follow after a deploy and once a day (`spendingRules`).
+- **Money out over a bank rail** (NEFT, RTGS, a wire) is spending when the line names who got it, like an
+  e-transfer to a person, and asked about when it names nobody,
+  or only a bank. Sweeps, term deposits and fund redemptions are the user's own investments, in both directions.
+- **Answers are about names.** A line that names nobody is answered alone. Older answers stored under such text
+  (`WIRE TRANSFER`) are removed: one that fits a single row becomes that row's answer, the rows of the others
+  are read from their text and asked about again.
+- **An alert and its charge at another amount** (`nearAlerts`, reconcile.ts): with names that agree, a charge up
+  to 4% away, or up to 20% (at most 25) higher, is the same purchase, and so are two charges that add up to the
+  alert. When only the amounts are close it is asked about.
 - **Payments to people.** An unpaired e-transfer (or Zelle, UPI P2P...) to
   someone else is a `purchase`, from any source, named without its changing
   reference code ("E-transfer EXAMPLE PERSON"). One that was cancelled or
@@ -95,7 +109,8 @@ Plaid Link (purpose 'spending')
   at count too, listed or not. The rule runs on every reconcile, for alert and
   statement rows alike; a payee choice by the user wins. The fee for a transfer or a wire is spending.
 - **Category.** User override (`merchant_categories`) → Plaid
-  `personal_finance_category` → learned (the category Plaid gave the same
+  `personal_finance_category` → what the line says it is (`moneyOutCategory`: a
+  bank's charge, cash taken out, money sent to a person) → learned (the category Plaid gave the same
   merchant on another of the user's Plaid accounts, `category_source =
   'learned'`) → database keyword rules (`category_keyword_rules`: the user's
   own, then global rows with `user_id` NULL) → built-in keyword rules
@@ -104,7 +119,10 @@ Plaid Link (purpose 'spending')
   "UNCLE JACKS TORONTO"; single words under 4 letters match exactly). To fix a
   whole class of merchants without a deploy, insert a keyword rule (normalized
   upper-case words, optional trailing `*` stem) and press Re-run. No AI: Gmail-derived
-  merchant text only meets our own rules. Overrides are keyed by a normalized
+  merchant text only meets our own rules. Stored rows follow new
+  rules by themselves (`spendingRules`, after a deploy and daily). A category
+  picked for single rows (`category_source = 'user'`) is never changed by a run,
+  and moves to the statement line that replaces an alert. Overrides are keyed by a normalized
   merchant key (`normalizeMerchantKey`). A row the user re-categorized keeps
   its category when Plaid later modifies it.
 - **Custom categories.** Users add their own (`user_categories`, migration

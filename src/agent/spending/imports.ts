@@ -526,7 +526,7 @@ const isoDay = (n: number) => new Date(n * 86_400_000).toISOString().slice(0, 10
  * taken from the first and last row is not, because a quiet account has
  * nothing on its first and last days. Such a hole counts only when it is
  * longer than the account usually goes between transactions (`quietDays`,
- * at least 10 days).
+ * at least 14 days).
  */
 export function findGaps(periods: readonly Period[], quietDays = 0): Gap[] {
   const sorted = [...periods].sort((a, b) => a.from.localeCompare(b.from) || a.to.localeCompare(b.to));
@@ -536,7 +536,7 @@ export function findGaps(periods: readonly Period[], quietDays = 0): Gap[] {
     const [from, to] = [dayNumber(p.from), dayNumber(p.to)];
     if (end !== null) {
       const hole = from - end.day - 1;
-      const allowed = end.printed && p.printed ? 3 : Math.max(10, Math.min(60, quietDays));
+      const allowed = end.printed && p.printed ? 3 : Math.max(14, Math.min(60, quietDays));
       if (hole > allowed) gaps.push({ from: isoDay(end.day + 1), to: isoDay(from - 1) });
     }
     if (end === null || to > end.day) end = { day: to, printed: p.printed === true };
@@ -544,12 +544,12 @@ export function findGaps(periods: readonly Period[], quietDays = 0): Gap[] {
   return gaps;
 }
 
-/** Three times the usual number of days between days that have a transaction. */
+/** How long the account goes without a transaction: three times the usual step, or nearly the longest one. */
 export function quietDaysOf(dates: readonly string[]): number {
   const days = [...new Set(dates)].map(dayNumber).sort((a, b) => a - b);
   if (days.length < 4) return 0;
   const steps = days.slice(1).map((d, i) => d - days[i]!).sort((a, b) => a - b);
-  return 3 * steps[Math.floor(steps.length / 2)]!;
+  return Math.max(3 * steps[Math.floor(steps.length / 2)]!, steps[Math.floor((steps.length - 1) * 0.95)]!);
 }
 
 export type ImportAccountView = {
@@ -1015,6 +1015,8 @@ export type AccountCoverage = {
   periods: Period[];
   gaps: Gap[];
   files: number;
+  /** Newest transaction from anywhere, a bank email included. */
+  latest?: string;
 };
 
 /** By account: the days its statements (and its link, if it has one) cover, and the holes. */
@@ -1029,13 +1031,13 @@ export async function coverage(db: SpendingDb, userId: string): Promise<AccountC
   const days = await db.query(
     `SELECT bank_account_id AS account_id, source, array_agg(DISTINCT transaction_date::text) AS dates
        FROM bank_transactions
-      WHERE user_id = $1 AND source IN ('statement', 'plaid') AND pending IS NOT TRUE
+      WHERE user_id = $1 AND source IN ('statement', 'plaid', 'gmail', 'shortcut') AND pending IS NOT TRUE
       GROUP BY 1, 2`,
     [userId],
   );
-  const byAccount = new Map<string, { periods: Period[]; files: Set<string>; dates: string[] }>();
+  const byAccount = new Map<string, { periods: Period[]; files: Set<string>; dates: string[]; latest: string }>();
   const slot = (id: string) => {
-    if (!byAccount.has(id)) byAccount.set(id, { periods: [], files: new Set(), dates: [] });
+    if (!byAccount.has(id)) byAccount.set(id, { periods: [], files: new Set(), dates: [], latest: '' });
     return byAccount.get(id)!;
   };
   for (const p of parts.rows as Array<Record<string, unknown>>) {
@@ -1043,15 +1045,17 @@ export async function coverage(db: SpendingDb, userId: string): Promise<AccountC
     s.periods.push({ from: String(p.from), to: String(p.to), printed: p.period_printed === true });
     s.files.add(String(p.file_id));
   }
+  const recorded = new Set(byAccount.keys());
   for (const d of days.rows as Array<Record<string, unknown>>) {
     const dates = ((d.dates as string[] | null) ?? []).sort();
     if (dates.length === 0) continue;
     const s = slot(String(d.account_id));
+    if (dates[dates.length - 1]! > s.latest) s.latest = dates[dates.length - 1]!;
     if (d.source === 'statement') {
       s.dates = dates;
       // Rows imported before imports were recorded still count as covered.
-      if (s.periods.length === 0) s.periods.push({ from: dates[0]!, to: dates[dates.length - 1]! });
-    } else {
+      if (!recorded.has(String(d.account_id))) s.periods.push({ from: dates[0]!, to: dates[dates.length - 1]! });
+    } else if (d.source === 'plaid') {
       // A link is complete from its first transaction on.
       s.periods.push({ from: dates[0]!, to: dates[dates.length - 1]!, printed: true });
     }
@@ -1065,6 +1069,7 @@ export async function coverage(db: SpendingDb, userId: string): Promise<AccountC
       periods: s.periods.sort((a, b) => a.from.localeCompare(b.from)),
       gaps: findGaps(s.periods, quietDaysOf(s.dates)),
       files: s.files.size,
+      ...(s.latest ? { latest: s.latest } : {}),
     }));
 }
 

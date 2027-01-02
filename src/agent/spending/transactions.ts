@@ -6,13 +6,15 @@
  * Totals here use the counting rules of periods.ts, so a list filtered to a
  * month adds up to that month on the page.
  */
+import { unnamedPayments, type UnnamedPayment } from './unnamedPayments.js';
 import { normalizeMerchantKey } from './categories.js';
+import { categoryOptions } from './categoryLookup.js';
 import { countsAs, loadCountContext, type CountContext, type CountReason, type CountsAs } from './countsAs.js';
 import type { SpendingDb, SpendingPool } from './db.js';
 import { isGenericPayee } from './payeeName.js';
 import { setPayeeRule, setRowChoice, type TreatAs } from './payees.js';
 import { isIsoDate, merchantGroupKey } from './periods.js';
-import { personTransferName, isPersonTransfer } from './personTransfer.js';
+import { payeeOf } from './personTransfer.js';
 import { applyPayeeRulesForUser } from './reconcile.js';
 import { fromCents, loadSpendData, parseExclude, toCategoryKey, toCents, type AccountFilter, type SpendData, type SpendRow } from './rows.js';
 import { cardLabel, primaryCurrency, type SpendingRowSource } from './summary.js';
@@ -20,12 +22,17 @@ import { cardLabel, primaryCurrency, type SpendingRowSource } from './summary.js
 export const DEFAULT_PAGE_SIZE = 50;
 /** Large enough to export a filtered list in one request. */
 export const MAX_PAGE_SIZE = 5000;
-export const ATTENTION_LIMIT = 100;
+export const ATTENTION_LIMIT = 1000;
 export const MAX_IDS = 100;
 
 /** Filter values: 'spending' also shows refunds, since they are part of the same total. */
 export const TYPE_FILTERS = ['all', 'spending', 'income', 'transfer', 'investment', 'unsure'] as const;
 export type TypeFilter = (typeof TYPE_FILTERS)[number];
+
+export const SORTS = ['date', 'amount', 'name', 'category', 'account'] as const;
+export type Sort = (typeof SORTS)[number];
+export type SortDirection = 'asc' | 'desc';
+const FIRST_DIRECTION: Record<Sort, SortDirection> = { date: 'desc', amount: 'desc', name: 'asc', category: 'asc', account: 'asc' };
 
 export type TransactionItem = {
   id: string;
@@ -63,6 +70,10 @@ export type TransactionList = {
   totals: { spending: number; income: number };
   unconverted: number;
   accounts: { id: string; label: string }[];
+  /** Currencies the user's accounts are in: what totals can be shown in. */
+  currencies: string[];
+  /** Categories in this list, whatever category it is narrowed to. */
+  categories: string[];
   transactions: TransactionItem[];
 };
 
@@ -75,6 +86,8 @@ export type TransactionFilter = {
   merchant?: string | null;
   /** Only these transactions. */
   ids?: readonly string[] | null;
+  sort?: Sort;
+  direction?: SortDirection;
   page: number;
   pageSize: number;
 };
@@ -112,34 +125,62 @@ const inType = (t: TransactionItem, type: TypeFilter) =>
   type === 'all' || t.countsAs === type || (type === 'spending' && t.countsAs === 'refund');
 
 /** Words must all appear; a number also finds amounts ("1,240" or "86.4"). */
-function matcher(q: string): (t: TransactionItem) => boolean {
+function matcher(q: string, data: SpendData): (t: TransactionItem) => boolean {
   const words = q.toLowerCase().split(/\s+/).filter(Boolean).slice(0, 10);
   if (words.length === 0) return () => true;
+  const labels = new Map(categoryOptions(data.customCategories).map((o) => [o.key, o.label]));
   return (t) => {
-    const hay = `${t.merchant} ${t.description} ${t.cardLabel} ${t.category.replace(/^c_/, '').replace(/_/g, ' ')}`.toLowerCase();
+    const spending = t.countsAs === 'spending' || t.countsAs === 'refund';
+    const day = new Date(`${t.date}T00:00:00Z`);
+    const written = day.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' }).replace(',', '');
+    const hay = `${t.merchant} ${t.description} ${t.cardLabel} ${spending ? (labels.get(t.category) ?? '') : ''} ${t.countsAs === 'unsure' ? 'not sure' : t.countsAs} ${t.date} ${written}`.toLowerCase();
     return words.every((w) => {
       if (hay.includes(w)) return true;
-      const n = w.replace(/[$₹€£,]/g, '');
+      const n = w.replace(/^[a-z]{0,3}[$₹€£]/, '').replace(/,/g, '');
       return /^\d+(\.\d{0,2})?$/.test(n) && [t.amount, t.original?.amount].some((a) => a !== undefined && a.toFixed(2).startsWith(n));
     });
   };
 }
 
+/** Same order every time: ties keep the list's own order, newest first. */
+function sorted(items: TransactionItem[], data: SpendData, sort: Sort, direction: SortDirection): TransactionItem[] {
+  const sign = direction === 'asc' ? 1 : -1;
+  if (sort === 'date') {
+    return direction === 'desc' ? items : [...items].sort((a, b) => a.date.localeCompare(b.date));
+  }
+  if (sort === 'amount') {
+    const currency = primaryCurrency(data.accounts, data.pinnedCurrency);
+    // An amount with no exchange rate can't be ranked against the rest: last either way.
+    return [...items].sort((a, b) => Number(b.currency === currency) - Number(a.currency === currency) || sign * (a.amount - b.amount));
+  }
+  const labels = new Map(categoryOptions(data.customCategories).map((o) => [o.key, o.label]));
+  const spending = (t: TransactionItem) => t.countsAs === 'spending' || t.countsAs === 'refund';
+  const text = (t: TransactionItem) =>
+    sort === 'name' ? t.merchant : sort === 'account' ? t.cardLabel : spending(t) ? (labels.get(t.category) ?? '') : t.countsAs;
+  // Only spending has a category; the rest follows it, by what it counts as.
+  const group = (t: TransactionItem) => (sort === 'category' && !spending(t) ? 1 : 0);
+  const compare = new Intl.Collator('en', { sensitivity: 'base', numeric: true }).compare;
+  return [...items].sort((a, b) => group(a) - group(b) || sign * compare(text(a), text(b)));
+}
+
 /** Pure. `data` must already cover the wanted dates. */
 export function buildTransactionList(data: SpendData, ctx: CountContext, filter: TransactionFilter): TransactionList {
-  const currency = primaryCurrency(data.accounts);
-  const matches = matcher(filter.q);
+  const currency = primaryCurrency(data.accounts, data.pinnedCurrency);
+  const matches = matcher(filter.q, data);
   const ids = filter.ids ? new Set(filter.ids) : null;
-  const base = itemsOf(data, ctx).filter(
+  const everyCategory = itemsOf(data, ctx).filter(
     (t) =>
       (!ids || ids.has(t.id)) &&
       (!filter.merchant || merchantGroupKey(t.merchant) === filter.merchant) &&
       (!filter.account || t.cardId === filter.account) &&
-      (!filter.category || (t.category === filter.category && (t.countsAs === 'spending' || t.countsAs === 'refund'))) &&
       matches(t),
   );
+  const isSpending = (t: TransactionItem) => t.countsAs === 'spending' || t.countsAs === 'refund';
+  const categories = [...new Set(everyCategory.filter(isSpending).map((t) => t.category))].sort();
+  const base = filter.category ? everyCategory.filter((t) => t.category === filter.category && isSpending(t)) : everyCategory;
   const counts = Object.fromEntries(TYPE_FILTERS.map((type) => [type, base.filter((t) => inType(t, type)).length])) as Record<TypeFilter, number>;
-  const shown = base.filter((t) => inType(t, filter.type));
+  const sort = filter.sort ?? 'date';
+  const shown = sorted(base.filter((t) => inType(t, filter.type)), data, sort, filter.direction ?? FIRST_DIRECTION[sort]);
   let spending = 0;
   let income = 0;
   let unconverted = 0;
@@ -163,6 +204,8 @@ export function buildTransactionList(data: SpendData, ctx: CountContext, filter:
     totals: { spending: fromCents(spending), income: fromCents(income) },
     unconverted,
     accounts: data.accounts.map((a) => ({ id: a.id, label: cardLabel(a) })),
+    currencies: [...new Set(data.accounts.map((a) => a.currency))].sort(),
+    categories,
     transactions: shown.slice(start, start + filter.pageSize),
   };
 }
@@ -185,7 +228,13 @@ export type AttentionItem = {
   namesPayee: boolean;
 };
 
-export type Attention = { currency: string; total: number; items: AttentionItem[] };
+export type Attention = {
+  currency: string;
+  total: number;
+  items: AttentionItem[];
+  /** Payments that repeat and have no category that says what they are for. */
+  repeating?: UnnamedPayment[];
+};
 
 /** Pure. Rows whose answer would change a total, one item per payee, largest first. */
 export function buildAttention(data: SpendData, ctx: CountContext): Attention {
@@ -201,7 +250,7 @@ export function buildAttention(data: SpendData, ctx: CountContext): Attention {
     else groups.set(key, { first: t, rows: [t] });
   }
   const sum = (values: readonly number[]) => fromCents(values.reduce((a, v) => a + toCents(v), 0));
-  const currency = primaryCurrency(data.accounts);
+  const currency = primaryCurrency(data.accounts, data.pinnedCurrency);
   const items = [...groups.values()].map(({ first, rows }): AttentionItem => {
     const dates = rows.map((r) => r.date).sort();
     return {
@@ -242,6 +291,10 @@ export function parseTransactionQuery(q: TransactionQuery): { ok: true; value: P
   if (from > to) return { ok: false, message: 'from must not be after to' };
   const type = (q.type || 'all') as TypeFilter;
   if (!TYPE_FILTERS.includes(type)) return { ok: false, message: `type must be one of ${TYPE_FILTERS.join(', ')}` };
+  const sort = (q.sort || 'date') as Sort;
+  if (!SORTS.includes(sort)) return { ok: false, message: `sort must be one of ${SORTS.join(', ')}` };
+  const direction = (q.direction || FIRST_DIRECTION[sort]) as SortDirection;
+  if (direction !== 'asc' && direction !== 'desc') return { ok: false, message: 'direction must be asc or desc' };
   const page = Number(q.page || 1);
   const pageSize = Number(q.pageSize || DEFAULT_PAGE_SIZE);
   if (!Number.isInteger(page) || page < 1) return { ok: false, message: 'page must be a whole number from 1' };
@@ -257,6 +310,8 @@ export function parseTransactionQuery(q: TransactionQuery): { ok: true; value: P
     account: q.account || null,
     merchant: q.merchant || null,
     ids,
+    sort,
+    direction,
     page,
     pageSize,
   };
@@ -268,9 +323,12 @@ export async function loadTransactions(db: SpendingDb, userId: string, query: Pa
   return buildTransactionList(data, await loadCountContext(db, userId, data.accounts), query.filter);
 }
 
-export async function loadAttention(db: SpendingDb, userId: string, exclude?: AccountFilter): Promise<Attention> {
+export async function loadAttention(db: SpendingDb, userId: string, exclude?: AccountFilter, now: Date = new Date()): Promise<Attention> {
   const data = await loadSpendData(db, userId, '1900-01-01', '9999-12-31', { exclude });
-  return buildAttention(data, await loadCountContext(db, userId, data.accounts));
+  return {
+    ...buildAttention(data, await loadCountContext(db, userId, data.accounts)),
+    repeating: unnamedPayments(data, now.toISOString().slice(0, 10)),
+  };
 }
 
 /**
@@ -294,7 +352,7 @@ export async function setCountsAs(
   const row = found.rows[0] as { merchant: string; description: string; transaction_type: string } | undefined;
   if (!row) return null;
   const apply = (db: SpendingDb) => applyPayeeRulesForUser(db, userId);
-  const payee = isPersonTransfer(row.description) ? personTransferName(row.description) : row.merchant;
+  const payee = payeeOf(row);
   if (applyTo === 'all' && !isGenericPayee(payee)) {
     const updated = await setPayeeRule(pool, userId, payee, row.transaction_type === 'credit' ? 'credit' : 'debit', treatAs, async (db) => {
       // This row follows its payee from now on.

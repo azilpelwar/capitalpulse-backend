@@ -310,6 +310,18 @@ describe('handlers without a DB', () => {
     expect(s.daily).toHaveLength(30);
   });
 
+  it('merchant-category: refuses a name that names nobody, so unrelated payments keep their category', async () => {
+    await seedCardRow(SPEND_USER.A, 'bt_spend_w1', 'WIRE TRANSFER 000111', 5, daysAgo(1));
+    await seedCardRow(SPEND_USER.A, 'bt_spend_w2', 'WIRE TRANSFER 000112', 6, daysAgo(2));
+    const res = await handleMerchantCategory(
+      event({ method: 'PUT', path: '/spending/merchant-category', userId: SPEND_USER.A, body: { merchant: 'WIRE TRANSFER 000112', category: 'home' } }),
+      { pool: db },
+    );
+    expect(res.statusCode).toBe(400);
+    const rows = await db.query(`SELECT 1 FROM bank_transactions WHERE id LIKE 'bt_spend_w%' AND category_source = 'user'`, []);
+    expect(rows.rows).toEqual([]);
+  });
+
   it('merchant-category: upserts override and re-labels only the caller’s matching rows', async () => {
     await seedCardRow(SPEND_USER.A, 'bt_spend_m1', 'EXAMPLE GROCER #12', 5, daysAgo(1));
     await seedCardRow(SPEND_USER.A, 'bt_spend_m2', 'Example Grocer 99', 6, daysAgo(2));

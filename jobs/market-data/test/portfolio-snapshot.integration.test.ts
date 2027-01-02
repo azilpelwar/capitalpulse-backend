@@ -3,6 +3,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { createPool } from '../src/db.js';
+import { daysWithoutFx } from '../src/fx.js';
 import { shiftDays, todayToronto } from '../src/dates.js';
 import { runPortfolioSnapshot } from '../src/snapshot/run.js';
 
@@ -269,6 +271,42 @@ describeDb('portfolio-snapshot integration', () => {
     const written = await client.query<{ n: number }>(`SELECT count(*)::int AS n FROM holding_snapshots`);
     expect(written.rows[0]?.n).toBe(8);
     expect(before.holdingSnapshots).toBe(0);
+  });
+
+  it('finds the days of imported transactions that have no usable rate', async () => {
+    await execFile(client, 'src/database/migrations/007_card_spending.sql');
+    const at = async (day: string) => {
+      await client.query(`INSERT INTO users (user_id, email) VALUES ('fx-user', 'fx@example.invalid') ON CONFLICT DO NOTHING`);
+      await client.query(
+        `INSERT INTO bank_accounts (id, user_id, bank_name, account_type, currency, source) VALUES ('fx-acc', 'fx-user', 'Example Bank', 'savings', 'INR', 'statement') ON CONFLICT DO NOTHING`,
+      );
+      await client.query(
+        `INSERT INTO bank_transactions (id, user_id, bank_account_id, transaction_date, amount, transaction_type, description, category, spend_kind)
+         VALUES ($1::text, 'fx-user', 'fx-acc', $2, 10, 'debit', 'SAMPLE', 'other', 'purchase')`,
+        [`fx-${day}`, day],
+      );
+    };
+    const rate = (day: string, quote: string) =>
+      client.query(`INSERT INTO fx_rates (base, quote, rate_date, rate, source) VALUES ('USD', $2, $1, 80, 'fx-test') ON CONFLICT DO NOTHING`, [day, quote]);
+    const pool = createPool({ ...process.env, DB_PORT: Number(process.env.DB_PORT), DB_SSL: false } as never);
+    try {
+      expect(await daysWithoutFx(pool, ['INR'], '2024-06-30')).toBeNull();
+      await at('2024-01-10');
+      await at('2024-02-10');
+      await at('2024-03-10');
+      await rate('2024-01-05', 'INR');
+      expect(await daysWithoutFx(pool, ['INR'], '2024-06-30')).toEqual({ from: '2024-02-10', to: '2024-03-10' });
+      await rate('2024-02-09', 'INR');
+      // One currency is enough to need the day, and a rate 6 days old is too old.
+      await rate('2024-03-04', 'INR');
+      expect(await daysWithoutFx(pool, ['INR'], '2024-06-30')).toEqual({ from: '2024-03-10', to: '2024-03-10' });
+      await rate('2024-03-10', 'INR');
+      expect(await daysWithoutFx(pool, ['INR'], '2024-06-30')).toBeNull();
+      expect(await daysWithoutFx(pool, ['CAD', 'INR'], '2024-06-30')).toEqual({ from: '2024-01-10', to: '2024-03-10' });
+    } finally {
+      await pool.end();
+      await client.query(`DELETE FROM fx_rates WHERE source = 'fx-test'`);
+    }
   });
 
   it('succeeds when every holding is priced or unsupported', async () => {

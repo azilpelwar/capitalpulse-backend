@@ -142,6 +142,13 @@ export async function loadCategoryContext(db: SpendingDb, userId: string): Promi
 export type CustomCategory = { key: string; label: string };
 
 /** A user's own categories, oldest first. */
+/** The currency settled for this user's spending totals, or null (primaryCurrency then goes by the accounts). */
+export async function loadPinnedCurrency(db: SpendingDb, userId: string): Promise<string | null> {
+  const r = await db.query(`SELECT spending_currency FROM users WHERE user_id = $1`, [userId]);
+  const value = (r.rows[0] as { spending_currency?: unknown } | undefined)?.spending_currency;
+  return typeof value === 'string' && /^[A-Z]{3}$/.test(value) ? value : null;
+}
+
 export async function loadCustomCategories(db: SpendingDb, userId: string): Promise<CustomCategory[]> {
   const result = await db.query(
     `SELECT key, label FROM user_categories WHERE user_id = $1 ORDER BY created_at, id`,

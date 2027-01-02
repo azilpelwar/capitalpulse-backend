@@ -10,6 +10,6 @@ It also pairs a payment to your credit card with the payment that the card recei
 
 ## Fix a wrong match
 
-On **Spending**, a possible match is asked about under **Needs your answer**. To undo one, select the transaction, or open **Rules and matches** on the **Transactions** tab. Your answer is remembered.
+On **Spending**, a possible match is asked about under **Needs your answer**. To undo one, select the transaction, or open **Rules, currency and matches** on the **Transactions** tab. Your answer is remembered.
 
 If a card hold is reversed or changes amount, the first alert is dropped when Plaid or a statement covering those dates shows the final charge.

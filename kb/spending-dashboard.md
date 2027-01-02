@@ -34,7 +34,10 @@ When a transaction can't be settled from what the bank says, and your answer wou
 ## Finding a transaction
 
 - On **Transactions**, search by name, account or amount. A search covers every date unless you pick dates.
-- Narrow the list by dates or category, or with the buttons for spending, income, transfers, investments and the ones that are not sure.
+- Sort by date, amount, name, category or account with **Sort by**.
+- The dates at the top of the page apply to the list; pick **All dates** there to see everything. A search looks in all dates.
+- Tick several transactions to give them one category, or change how they count, in one go.
+- Narrow the list by category, or with the buttons for spending, income, transfers, investments and the ones that are not sure.
 - **Export CSV** downloads the transactions that are listed.
 - Pick a category to see what it came to in the period, its usual month, and the merchants inside it.
 
@@ -54,13 +57,15 @@ Select **Ask AI** and ask, for example, "Why is Dining up?" or "Show my spending
 - A refund is subtracted from spending.
 - Transfers between your own accounts and credit card payments don't count, because the purchases on the card are already counted.
 - Money you put into your own investments doesn't count.
-- Income is money you earned or were given. **Saved** is what you earned minus what you spent, so it includes money you invested.
+- Money you receive by transfer from a person counts as a transfer, not as income. Money you send to people counts as spending.
+- A cash or cheque deposit doesn't say where the money came from, so the page asks.
+- Income is money you earned: pay, benefits, interest and payments from the government, such as a tax refund or a rebate. **Saved** is what you earned minus what you spent, so it includes money you invested.
 - Purchases in another currency are converted at that day's exchange rate. If there is no rate for the day, the purchase is left out of the totals and the page says so.
 
 ## Correcting it
 
 - Select a transaction to see why it counts the way it does. Under **Counts as**, pick what it really was. You can change just that one, or everything with the same name.
-- Under **Rules and matches** on the **Transactions** tab you can choose whether payments to people count, and undo a match.
+- Under **Rules, currency and matches** on the **Transactions** tab you can choose whether payments to people count, undo a match, and pick the currency of every total with **Show totals in** (shown when your accounts are in more than one).
 - **Worth a look** points out things like unusual or duplicate-looking charges. Insights with a small **AI** mark are worded by AI from numbers the app worked out.
 
 ## Why a purchase is missing

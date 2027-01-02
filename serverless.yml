@@ -1754,6 +1754,21 @@ functions:
               - Content-Type
               - Authorization
             allowCredentials: false
+      # The currency totals are in (same handler).
+      - http:
+          path: /spending/period
+          method: put
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
       # Month-by-month spending per category (same handler, routed by path).
       - http:
           path: /spending/monthly

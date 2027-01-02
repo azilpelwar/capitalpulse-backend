@@ -15,7 +15,7 @@ import { choiceFor, loadPayeeRules, type PayeeRules, type TreatAs } from './paye
 import { isPersonTransfer } from './personTransfer.js';
 import { loadUserName, namesUser } from './reconcile.js';
 import type { SpendRow } from './rows.js';
-import { movesOwnMoney } from './statementKind.js';
+import { isTransferIn, movesOwnMoney } from './statementKind.js';
 
 export const COUNTS_AS = ['spending', 'refund', 'income', 'transfer', 'investment', 'unsure'] as const;
 export type CountsAs = (typeof COUNTS_AS)[number];
@@ -31,6 +31,8 @@ export type CountReason =
   | 'own_name'
   /** The line names a fund, a broker or a plan. */
   | 'investing'
+  /** Money in that its own text calls a transfer. */
+  | 'transfer_in'
   /** The user turned off counting payments to people. */
   | 'people_off'
   /** A move on a card, a credit line or a loan: nothing was bought. */
@@ -97,6 +99,7 @@ export function countsAs(row: SpendRow, ctx: CountContext): { countsAs: CountsAs
       ? { countsAs: 'transfer', reason: 'card_payment' }
       : { countsAs: 'unsure', reason: 'unknown_card' };
   }
+  if (!debit && isTransferIn(text)) return { countsAs: 'transfer', reason: 'transfer_in' };
   if (debit && isPersonTransfer(text)) return { countsAs: 'transfer', reason: 'people_off' };
   return { countsAs: 'unsure', reason: 'unknown_transfer' };
 }

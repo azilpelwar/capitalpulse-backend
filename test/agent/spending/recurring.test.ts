@@ -654,3 +654,34 @@ describe('one merchant written several ways', () => {
     expect(detected.map((s) => s.merchantKey).sort()).toEqual(['EXAMPLE GARDEN', 'EXAMPLE GYM']);
   });
 });
+
+describe('payments that repeat without a fixed gap', () => {
+  const found = (rows: SpendRow[]) => detectRecurring({ rows, accounts: dataOf([]).accounts, customCategories: [] }, TODAY).map((s) => [s.merchant, s.cadence, s.amountType, s.chargeCount]);
+  const on = (dates: string[], amount: number | ((i: number) => number), merchant: string) => dates.map((d, i) => row(d, typeof amount === 'function' ? amount(i) : amount, merchant));
+
+  it('finds a payment every two weeks', () => {
+    const rows = every(14, '2026-12-18', 8, 310, 'EXAMPLE LENDING');
+    expect(found(rows)).toEqual([['EXAMPLE LENDING', 'biweekly', 'fixed', 8]]);
+    const [s] = detectRecurring({ rows, accounts: dataOf([]).accounts, customCategories: [] }, TODAY);
+    expect(s).toMatchObject({ yearlyCost: 8060, monthlyEquivalent: 671.67, status: 'active', expectedNextDate: '2027-01-01' });
+  });
+
+  it('finds rent sent by hand, on a day that moves', () => {
+    const rent = ['2026-04-01', '2026-05-04', '2026-05-29', '2026-07-05', '2026-07-31', '2026-09-01', '2026-10-06', '2026-10-30', '2026-12-02'];
+    expect(found(on(rent, 1800, 'E-transfer EXAMPLE PERSON'))).toEqual([['E-transfer EXAMPLE PERSON', 'monthly', 'fixed', 9]]);
+    // The same days at any price are visits.
+    expect(found(on(rent, (i) => [20, 95, 41, 300, 12, 77, 160, 33, 58][i]!, 'EXAMPLE SHOP'))).toEqual([]);
+  });
+
+  it('finds a utility that costs several times more in winter', () => {
+    const days = ['2026-02-12', '2026-03-13', '2026-04-10', '2026-05-13', '2026-06-12', '2026-07-13', '2026-08-12', '2026-09-11', '2026-10-13', '2026-11-12', '2026-12-11'];
+    expect(found(on(days, (i) => [210, 180, 120, 70, 42, 38, 36, 40, 66, 120, 190][i]!, 'EXAMPLE GAS CO'))).toEqual([['EXAMPLE GAS', 'monthly', 'variable', 11]]);
+  });
+
+  it('keeps a phone bill together when the bank adds a city to its name', () => {
+    const rows = every(30, '2026-11-15', 6, 55, 'EXAMPLE TELECOM').concat(row('2026-12-15', 55, 'EXAMPLE TELECOM SPRINGFIELD'));
+    expect(found(rows)).toEqual([['EXAMPLE TELECOM', 'monthly', 'fixed', 7]]);
+    // Another business with a longer name stays its own.
+    expect(found(every(30, '2026-12-15', 6, 55, 'EXAMPLE TELECOM').concat(row('2026-12-03', 9, 'EXAMPLE TELECOM CAFE')))).toEqual([['EXAMPLE TELECOM', 'monthly', 'fixed', 6]]);
+  });
+});

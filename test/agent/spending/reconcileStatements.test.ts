@@ -6,7 +6,7 @@ import type { APIGatewayProxyEvent } from 'aws-lambda';
 import { handleGmail, oauthEnabled, parseSelection } from '../../../src/agent/handlers/gmail';
 import { BankCatalog } from '../../../src/agent/spending/gmail/banks';
 import type { SpendingDb } from '../../../src/agent/spending/db';
-import { findDuplicates, findPairs, findSuperseded, rowsMatch, type ReconcileRow } from '../../../src/agent/spending/reconcile';
+import { findDuplicates, findPairs, findSuperseded, nearAlerts, rowsMatch, type ReconcileRow } from '../../../src/agent/spending/reconcile';
 import {
   checkBalances,
   matchKnownRows,
@@ -43,6 +43,51 @@ describe('reconcile', () => {
     expect(rowsMatch(a, row({ id: 'p1', source: 'plaid', currency: 'USD' }))).toBe(false);
     expect(rowsMatch(a, row({ id: 'p1', source: 'plaid', last4: '9999' }))).toBe(false);
     expect(rowsMatch(a, row({ id: 'p1', source: 'plaid', last4: null }))).toBe(true);
+  });
+
+  describe('an alert whose purchase posted at another amount', () => {
+    const card = { accountType: 'credit_card', accountId: 'card' };
+    const alert = (over: Partial<ReconcileRow> = {}) => row({ id: 'g1', source: 'gmail', amountCents: 10000, merchant: 'EXAMPLE BISTRO', ...card, ...over });
+    const charge = (id: string, amountCents: number, over: Partial<ReconcileRow> = {}) => row({ id, source: 'statement', amountCents, merchant: 'EXAMPLE BISTRO SPRINGFIELD', date: '2026-12-11', ...card, ...over });
+
+    it.each([
+      ['a rate and a card fee', 10250],
+      ['a tip', 11800],
+    ])('is that purchase: %s', (_, posted) => {
+      expect(findDuplicates([alert(), charge('s1', posted)])).toEqual([{ id: 'g1', duplicateOf: 's1' }]);
+    });
+
+    it('leaves a charge dated before the alert alone: it is an earlier purchase', () => {
+      expect(findDuplicates([alert({ date: '2026-12-13' }), charge('s1', 10250)])).toEqual([]);
+      expect(findDuplicates([alert({ date: '2026-12-13' }), charge('s1', 4000), charge('s2', 6000)])).toEqual([]);
+      expect(nearAlerts([alert({ date: '2026-12-13' }), charge('s1', 10250, { merchant: 'OTHER NAME' })], new Set()).ask).toEqual([]);
+      // An alert sent late in the evening can carry the next day's date, and so can the next day's purchase: asked.
+      const nextDay = [alert({ date: '2026-12-12' }), charge('s1', 10250)];
+      expect(findDuplicates(nextDay)).toEqual([]);
+      expect(nearAlerts(nextDay, new Set()).ask).toEqual([{ id: 'g1', other: 's1' }]);
+    });
+
+    it('leaves each charge to the alert with its own amount first', () => {
+      const dups = findDuplicates([alert(), alert({ id: 'g2', amountCents: 10250 }), charge('s1', 10250)]);
+      expect(dups).toEqual([{ id: 'g2', duplicateOf: 's1' }]);
+      // Also when that alert was settled on an earlier day.
+      expect(findDuplicates([alert(), alert({ id: 'g2', amountCents: 10250, isDuplicate: true, duplicateOf: 's1' }), charge('s1', 10250)])).toEqual([]);
+    });
+
+    it('can be two charges, also on a card with no number', () => {
+      expect(findDuplicates([alert({ last4: null }), charge('s1', 4000), charge('s2', 6000)])).toEqual([{ id: 'g1', duplicateOf: 's1' }]);
+      expect(findDuplicates([alert({ last4: null }), charge('s1', 4000), charge('s2', 5900)])).toEqual([]);
+    });
+
+    it('is asked about when the names do not agree, and not again after the answer', () => {
+      const rows = [alert(), charge('s1', 10250, { merchant: 'OTHER NAME' })];
+      expect(findDuplicates(rows)).toEqual([]);
+      expect(nearAlerts(rows, new Set())).toEqual({ sure: [], ask: [{ id: 'g1', other: 's1' }] });
+      expect(nearAlerts(rows, new Set(), new Set(['g1|s1'])).ask).toEqual([]);
+      // Too far apart, or on another card: two purchases.
+      expect(nearAlerts([alert(), charge('s1', 13000)], new Set())).toEqual({ sure: [], ask: [] });
+      expect(nearAlerts([alert(), charge('s1', 10250, { last4: '9999' })], new Set())).toEqual({ sure: [], ask: [] });
+    });
   });
 
   it('flags the lower source and points gmail at plaid, not at the statement row', () => {

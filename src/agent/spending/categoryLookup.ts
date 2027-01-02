@@ -9,18 +9,24 @@ import type { CustomCategory } from './db.js';
 
 /** Same labels as the web app's Spending page. */
 export const BUILT_IN_CATEGORY_LABELS: Record<SpendingCategory, string> = {
+  housing: 'Rent & mortgage',
   groceries: 'Groceries',
   dining: 'Dining',
   transport: 'Transport',
+  vehicle: 'Car loan & lease',
   shopping: 'Shopping',
   bills: 'Bills & utilities',
   subscriptions: 'Subscriptions',
+  loans: 'Loans',
+  childcare: 'Childcare & school',
   travel: 'Travel',
   health: 'Health',
   entertainment: 'Entertainment',
   home: 'Home',
   personal: 'Personal care',
   fees: 'Fees & interest',
+  cash: 'Cash withdrawals',
+  people: 'Payments to people',
   other: 'Other',
 };
 

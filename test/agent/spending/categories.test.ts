@@ -221,3 +221,42 @@ describe('generalizing beyond exact merchants', () => {
     expect(isRuleKeyword('*')).toBe(false);
   });
 });
+
+describe('what a line says about itself', () => {
+  const category = (description: string) => resolveCategory({ merchant: description, description }).category;
+  it.each([
+    ['ATM WITHDRAWAL - AB123456', 'cash'],
+    ['ABM WITHDRAWAL 0001', 'cash'],
+    ['ATM/CASH WDL/000111/SAMPLE CITY', 'cash'],
+    ['NFS*CASH WDL*01-01-26', 'cash'],
+    ['CASH ADVANCE SAMPLE CITY', 'cash'],
+    ['PLUS - SC', 'fees'],
+    ['CIRRUS - SC', 'fees'],
+    ['INTERAC - SC-1234', 'fees'],
+    ['NETWORK TRANSACTION FEE', 'fees'],
+    ['CASH ADVANCE FEE', 'fees'],
+    ['INTERAC E-TRANSFER FEE', 'fees'],
+    ['MONTHLY ACCOUNT FEE', 'fees'],
+    ['E-TRANSFER SENT ROBIN SAMPLE A1B2C3', 'people'],
+    ['MORTGAGE PAYMENT 000111', 'housing'],
+    ['EXAMPLE CONDO CORP 12', 'housing'],
+    ['EXAMPLE AUTO FINANCE 0042', 'vehicle'],
+    ['STUDENT LOAN 0042', 'loans'],
+    ['SAMPLE DAYCARE', 'childcare'],
+    ['EXAMPLE RENT A CAR', 'travel'],
+    ['PERSONAL LOAN 000111', 'loans'],
+    // Not what they first look like.
+    ['EXAMPLE PLUS CHARLESTON SC', 'other'],
+    ['INTERAC PURCHASE SCHOOL FEES', 'other'],
+    ['EXAMPLE PLUS COFFEE', 'dining'],
+    ['BUDGET RENT A CAR', 'travel'],
+  ])('%s: %s', (text, expected) => {
+    expect(category(text)).toBe(expected);
+  });
+
+  it('never beats the user or the bank', () => {
+    const line = { merchant: 'Robin Sample', description: 'E-TRANSFER SENT ROBIN SAMPLE A1B2C3' };
+    expect(resolveCategory({ ...line, overrides: new Map([['ROBIN SAMPLE', 'home']]) })).toEqual({ category: 'home', source: 'user' });
+    expect(resolveCategory({ ...line, plaid: { primary: 'MEDICAL' } }).category).toBe('health');
+  });
+});

@@ -7,7 +7,7 @@
  * uses, so every spending endpoint lists and accepts the same keys.
  */
 export { toCategoryKey } from './categories.js';
-import { loadCustomCategories, toIsoOrNull, type CustomCategory, type SpendingDb } from './db.js';
+import { loadCustomCategories, loadPinnedCurrency, toIsoOrNull, type CustomCategory, type SpendingDb } from './db.js';
 import { convertRows, type Convertible } from './fxRows.js';
 import type { TreatAs } from './payees.js';
 import type { SpendKind } from './plaidSync.js';
@@ -25,6 +25,8 @@ export type SpendRow = Convertible & {
   amount: number;
   kind: SpendKind | null;
   category: string | null;
+  /** 'user' when the user picked it. */
+  categorySource?: string | null;
   merchant: string;
   accountId: string;
   pending: boolean;
@@ -45,6 +47,8 @@ export type SpendData = {
   accounts: SummaryAccount[];
   rows: SpendRow[];
   customCategories: CustomCategoryRef[];
+  /** See primaryCurrency. */
+  pinnedCurrency?: string | null;
   /** Earliest spending row the user has at all ('YYYY-MM-DD'), or null. */
   earliestDate: string | null;
 };
@@ -119,7 +123,7 @@ export async function loadSpendData(
 
   const rowsResult = await db.query(
     `SELECT bt.id, bt.transaction_date::text AS date, bt.amount, bt.transaction_type,
-            bt.spend_kind, bt.category, COALESCE(bt.merchant_name, bt.description, '') AS merchant,
+            bt.spend_kind, bt.category, bt.category_source, COALESCE(bt.merchant_name, bt.description, '') AS merchant,
             bt.bank_account_id, bt.pending, bt.is_duplicate, bt.created_at, bt.source,
             COALESCE(bt.description, '') AS description, bt.paired_with, bt.user_treat_as
        FROM bank_transactions bt
@@ -140,6 +144,7 @@ export async function loadSpendData(
       amount: r.transaction_type === 'credit' ? -amount : amount,
       kind: (r.spend_kind as SpendKind | null) ?? null,
       category: r.category == null ? null : String(r.category),
+      categorySource: r.category_source == null ? null : String(r.category_source),
       merchant: String(r.merchant ?? '').slice(0, 200),
       accountId: String(r.bank_account_id),
       pending: r.pending === true,
@@ -151,11 +156,12 @@ export async function loadSpendData(
       choice: (r.user_treat_as as TreatAs | null) ?? null,
     };
   });
+  const pinnedCurrency = await loadPinnedCurrency(db, userId);
   const currencyById = new Map(accounts.map((a) => [a.id, a.currency]));
   const rows =
     options.convert === false
       ? loaded
-      : await convertRows(db, loaded, (r) => currencyById.get(r.accountId) ?? '', primaryCurrency(accounts));
+      : await convertRows(db, loaded, (r) => currencyById.get(r.accountId) ?? '', primaryCurrency(accounts, pinnedCurrency));
 
   const earliest = await db.query(
     `SELECT MIN(bt.transaction_date)::text AS d
@@ -168,7 +174,7 @@ export async function loadSpendData(
   const earliestDate = (earliest.rows[0] as { d: string | null } | undefined)?.d ?? null;
 
   return withoutAccounts(
-    { accounts, rows, customCategories: await loadCustomCategories(db, userId), earliestDate },
+    { accounts, rows, pinnedCurrency, customCategories: await loadCustomCategories(db, userId), earliestDate },
     options.exclude,
   );
 }
